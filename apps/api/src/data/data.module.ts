@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { ModelsModule } from '../models/models.module.js';
 import { AnyPermissionGuard } from './any-permission.guard.js';
 import { ControlledQueryConcurrencyService } from './controlled-query-concurrency.service.js';
 import { ControlledQueryService } from './controlled-query.service.js';
@@ -30,8 +31,10 @@ import { PostgresqlAdapter } from './dialects/postgresql/postgresql.adapter.js';
 import { ExternalPoolManagerService } from './pool-manager/external-pool-manager.service.js';
 import { SemanticCatalogController } from './semantic-catalog.controller.js';
 import { SemanticCatalogService } from './semantic-catalog.service.js';
+import { SemanticSuggestionService } from './semantic-suggestion.service.js';
 
 @Module({
+  imports: [ModelsModule],
   controllers: [DataSourcesController, SemanticCatalogController],
   providers: [
     AnyPermissionGuard,
@@ -59,6 +62,7 @@ import { SemanticCatalogService } from './semantic-catalog.service.js';
     DataSourcesService,
     DataSourceSchemaService,
     SemanticCatalogService,
+    SemanticSuggestionService,
     DemoSourceService,
     EgressGateService,
     {
@@ -75,6 +79,7 @@ import { SemanticCatalogService } from './semantic-catalog.service.js';
     DataSourcesService,
     DataSourceSchemaService,
     SemanticCatalogService,
+    SemanticSuggestionService,
     DemoSourceService,
     EgressGateService,
     ControlledQueryConcurrencyService,

@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  AiSemanticSuggestionPayloadSchema,
   ConfirmSemanticEntriesRequestSchema,
   ConfirmedSemanticCatalogResponseSchema,
   CreateSemanticRelationRequestSchema,
   CreateSemanticTermRequestSchema,
+  GenerateSemanticSuggestionsRequestSchema,
+  GenerateSemanticSuggestionsResponseSchema,
   SEMANTIC_DRIFT_STATUSES,
   SEMANTIC_ENTRY_STATUSES,
   SEMANTIC_SOURCE_ORIGINS,
@@ -193,6 +196,110 @@ describe('semantic catalog shared contracts', () => {
             ],
           },
         ],
+      }).success,
+    ).toBe(false);
+  });
+
+  it('validates AI semantic suggestion request, model payload, and response contracts', () => {
+    const dsId = '11111111-1111-4111-8111-111111111111';
+    const modelId = '22222222-2222-4222-8222-222222222222';
+    const usageId = '33333333-3333-4333-8333-333333333333';
+    const entryId = '44444444-4444-4444-8444-444444444444';
+
+    const req = GenerateSemanticSuggestionsRequestSchema.parse({
+      modelId,
+      tables: [{ database: 'abi_demo', schema: 'public', table: 'orders' }],
+    });
+    expect(req.modelId).toBe(modelId);
+    expect(
+      GenerateSemanticSuggestionsRequestSchema.safeParse({
+        modelId,
+        extra: true,
+      }).success,
+    ).toBe(false);
+    expect(
+      GenerateSemanticSuggestionsRequestSchema.safeParse({
+        modelId,
+        tables: [{ database: 'abi_demo', schema: 'public', table: '*' }],
+      }).success,
+    ).toBe(false);
+
+    const payload = AiSemanticSuggestionPayloadSchema.parse({
+      tables: [
+        {
+          database: 'abi_demo',
+          schema: 'public',
+          table: 'orders',
+          displayName: '订单表',
+          description: '客户订单主表',
+          aliases: ['订单'],
+        },
+      ],
+      columns: [
+        {
+          database: 'abi_demo',
+          schema: 'public',
+          table: 'orders',
+          column: 'status',
+          displayName: '订单状态',
+          description: '订单生命周期状态',
+          semanticRole: 'status',
+          enumValues: [{ value: 'completed', label: '已完成' }],
+        },
+      ],
+      relations: [
+        {
+          source: { database: 'abi_demo', schema: 'public', table: 'orders', column: 'customer_id' },
+          target: { database: 'abi_demo', schema: 'public', table: 'customers', column: 'id' },
+          joinType: 'left',
+          cardinality: 'many_to_one',
+          description: '订单所属客户',
+        },
+      ],
+      terms: [
+        {
+          kind: 'metric',
+          code: 'valid_order_count',
+          name: '有效订单数',
+          definition: '状态为 completed 的订单数量',
+          filterSql: "orders.status = 'completed'",
+          aggregationSql: 'COUNT(orders.id)',
+          referencedColumns: [
+            { database: 'abi_demo', schema: 'public', table: 'orders', column: 'id' },
+            { database: 'abi_demo', schema: 'public', table: 'orders', column: 'status' },
+          ],
+          unit: '单',
+        },
+      ],
+    });
+    expect(payload.tables).toHaveLength(1);
+    expect(payload.terms[0]?.aliases).toEqual([]);
+
+    const resp = GenerateSemanticSuggestionsResponseSchema.parse({
+      dataSourceId: dsId,
+      modelId,
+      usageId,
+      usage: {
+        usageAvailable: true,
+        inputTokens: 120,
+        outputTokens: 250,
+        estimatedCost: '0.00120000',
+        currency: 'CNY',
+      },
+      createdCount: 2,
+      updatedDraftCount: 1,
+      skippedConfirmedCount: 3,
+      skippedManualDraftCount: 0,
+      rejectedOutOfScopeCount: 1,
+      created: { tables: 1, columns: 1, relations: 0, terms: 0 },
+      updatedDrafts: { tables: 0, columns: 0, relations: 0, terms: 1 },
+      entries: [{ entryType: 'table', id: entryId }],
+    });
+    expect(resp.createdCount).toBe(2);
+    expect(
+      GenerateSemanticSuggestionsResponseSchema.safeParse({
+        ...resp,
+        secret: 'oops',
       }).success,
     ).toBe(false);
   });

@@ -3,7 +3,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
 import { PlatformDatabaseService } from '../core/database/platform-database.service.js';
 
-export type ModelUsagePurpose = 'capability_probe' | 'chat';
+export type ModelUsagePurpose = 'capability_probe' | 'chat' | 'semantic_suggestion';
 export type ModelUsageStatus =
   | 'pending'
   | 'succeeded'
