@@ -32,6 +32,7 @@ import {
   syncAuthAndCapabilities,
 } from '@/features/auth/auth-api';
 import { ProfileSettingsPage } from '@/features/profile';
+import { ResourceGrantsManagementPage } from '@/features/resource-grants';
 import { RolesManagementPage } from '@/features/roles/RolesManagementPage';
 import { AppSidebar } from '@/features/shell/AppSidebar';
 import { ForbiddenPage } from '@/features/shell/ForbiddenPage';
@@ -385,10 +386,7 @@ function ResourceGrantsSettingsRoutePage() {
   const allowed = useAuthStore((state) => Boolean(state.capabilities?.settings.resourceGrants));
   return (
     <CapabilityGate allowed={allowed}>
-      <SettingsSlotPlaceholder
-        titleKey="settings:grantsTab"
-        descriptionKey="settings:grantsSlotDescription"
-      />
+      <ResourceGrantsManagementPage />
     </CapabilityGate>
   );
 }
