@@ -214,14 +214,14 @@ describe('M1-4 Authorization engine, builtin/custom roles, 403 denied audit & na
     const creatorSession = await loginAs('creator_one', 'UserPassword!99');
     const viewerSession = await loginAs('viewer_one', 'UserPassword!99');
 
-    // 2. Permission catalog returns all 13 canonical permissions localized in en and zh-CN
+    // 2. Permission catalog returns all 14 canonical permissions localized in en and zh-CN
     const permsEnRes = await fetch(`${baseUrl}/api/v1/permissions`, {
       headers: { Authorization: `Bearer ${adminToken}`, 'Accept-Language': 'en' },
     });
     expect(permsEnRes.status).toBe(200);
     const permsEnBody = (await permsEnRes.json()) as { data: unknown };
     const parsedPermsEn = PermissionCatalogResponseSchema.parse(permsEnBody.data);
-    expect(parsedPermsEn.items).toHaveLength(13);
+    expect(parsedPermsEn.items).toHaveLength(14);
     expect(parsedPermsEn.items.map((item) => item.code)).toEqual([...FUNCTION_PERMISSIONS]);
     expect(parsedPermsEn.items.find((i) => i.code === 'role.manage')?.label).toBe(
       'Manage Roles & Grants',

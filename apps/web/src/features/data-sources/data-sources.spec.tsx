@@ -132,6 +132,8 @@ function makeDataSource(overrides: Partial<DataSourceSummary> = {}): DataSourceS
     dialect: 'postgresql',
     status: 'active',
     isDemo: false,
+    egressPolicy: 'controlled_aggregate',
+    allowExport: true,
     connectionConfig: {
       host: 'orders.internal',
       port: 5432,
@@ -633,5 +635,83 @@ describe('DataSourcesPage (fetch boundary)', () => {
     });
     // Must not call /api/v1/resource-grants when lacking role.manage
     expect(grantListQueries).toHaveLength(0);
+  });
+
+  it('defaults new data source egress policy to controlled_aggregate and persists metadata_only + allowExport toggle', async () => {
+    const user = userEvent.setup();
+    const patchBodies: Array<Record<string, unknown>> = [];
+    let currentDs = makeDataSource({ egressPolicy: 'controlled_aggregate', allowExport: true });
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+
+      if (url.endsWith('/api/v1/data-sources/dialects')) {
+        return jsonEnvelope({ dialects: DIALECTS });
+      }
+      if (url.startsWith('/api/v1/data-sources?') || url.endsWith('/api/v1/data-sources')) {
+        return jsonEnvelope({
+          items: [currentDs],
+          total: 1,
+          page: 1,
+          pageSize: 50,
+        });
+      }
+      if (url.endsWith(`/api/v1/data-sources/${DS_1_ID}`) && method === 'PATCH') {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        patchBodies.push(body);
+        currentDs = {
+          ...currentDs,
+          egressPolicy: (body.egressPolicy as DataSourceSummary['egressPolicy']) ?? currentDs.egressPolicy,
+          allowExport: typeof body.allowExport === 'boolean' ? body.allowExport : currentDs.allowExport,
+          configVersion: currentDs.configVersion + 1,
+        };
+        return jsonEnvelope(currentDs);
+      }
+      return jsonEnvelope({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    useAuthStore.setState({
+      status: 'authenticated',
+      accessToken: 'test-token',
+      user: ADMIN_USER,
+      sessionId: 'sess-1',
+      capabilities: projectNavigationCapabilities(BUILTIN_ROLE_PERMISSIONS.admin),
+      capabilitiesLoaded: true,
+      forbiddenNotice: null,
+      sessionGeneration: 1,
+      sessionExpiredNotice: false,
+    });
+
+    render(
+      <ThemeProvider defaultTheme="light">
+        <App initialPath="/data-sources" />
+      </ThemeProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Orders PG' })).toBeInTheDocument();
+    });
+
+    const egressSelect = screen.getByLabelText('模型外发策略（Egress Policy）');
+    expect(egressSelect).toHaveValue('controlled_aggregate');
+    const allowExportCheckbox = screen.getByRole('checkbox', {
+      name: /允许从此数据源导出探索结果/,
+    });
+    expect(allowExportCheckbox).toBeChecked();
+
+    await user.selectOptions(egressSelect, 'metadata_only');
+    await user.click(allowExportCheckbox);
+    await user.click(screen.getByRole('button', { name: '保存更改' }));
+
+    await waitFor(() => {
+      expect(patchBodies).toHaveLength(1);
+    });
+    expect(patchBodies[0]).toMatchObject({
+      egressPolicy: 'metadata_only',
+      allowExport: false,
+    });
+    expect((await screen.findAllByText('禁止导出')).length).toBeGreaterThanOrEqual(1);
   });
 });

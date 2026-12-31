@@ -2,6 +2,7 @@ import {
   DATA_SOURCE_DIALECTS,
   translateSharedMessage,
   type DataSourceDialect,
+  type DataSourceEgressPolicy,
   type DataSourceStatus,
   type DataSourceSummary,
 } from '@abi/shared';
@@ -208,6 +209,16 @@ export function DataSourcesPage() {
     return <Badge variant="secondary">{t('dataSources:statusUnverified')}</Badge>;
   }
 
+  function egressPolicyBadge(policy: DataSourceEgressPolicy) {
+    if (policy === 'metadata_only') {
+      return <Badge variant="warning">{t('dataSources:egressBadgeMetadataOnly')}</Badge>;
+    }
+    if (policy === 'controlled_detail') {
+      return <Badge variant="outline">{t('dataSources:egressBadgeControlledDetail')}</Badge>;
+    }
+    return <Badge variant="secondary">{t('dataSources:egressBadgeControlledAggregate')}</Badge>;
+  }
+
   const detailTabs: Array<{ id: DetailTabId; label: string }> = [
     { id: 'connection', label: t('dataSources:tabConnection') },
     ...(effectiveSelected?.canManage
@@ -396,6 +407,10 @@ export function DataSourcesPage() {
                           </Badge>
                         )}
                         {verificationBadge(ds)}
+                        {egressPolicyBadge(ds.egressPolicy)}
+                        {!ds.allowExport && (
+                          <Badge variant="outline">{t('dataSources:exportDisabledBadge')}</Badge>
+                        )}
                       </div>
                     </button>
                   );
@@ -447,6 +462,10 @@ export function DataSourcesPage() {
                       )}
                       {effectiveSelected.canUse && (
                         <Badge variant="outline">{t('dataSources:capUse')}</Badge>
+                      )}
+                      {egressPolicyBadge(effectiveSelected.egressPolicy)}
+                      {!effectiveSelected.allowExport && (
+                        <Badge variant="outline">{t('dataSources:exportDisabledBadge')}</Badge>
                       )}
                     </div>
                     <CardDescription className="font-mono text-xs">

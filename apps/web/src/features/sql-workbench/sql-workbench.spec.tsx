@@ -63,6 +63,8 @@ function makeSource(
     dialect: 'postgresql',
     status: options?.status ?? 'active',
     isDemo: false,
+    egressPolicy: 'controlled_aggregate',
+    allowExport: true,
     connectionConfig: {
       host: '127.0.0.1',
       port: 5432,

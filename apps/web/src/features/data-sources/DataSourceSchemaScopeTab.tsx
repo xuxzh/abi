@@ -1,6 +1,12 @@
 import {
+  COLUMN_EGRESS_MODES,
+  COLUMN_MASKING_RULES,
+  DEFAULT_COLUMN_MASKING_RULE,
   isSensitiveColumnName,
   type ApprovedScopeColumnRef,
+  type ApprovedScopeColumnUpdate,
+  type ColumnEgressMode,
+  type ColumnMaskingRule,
   type DataSourceSummary,
   type SnapshotColumn,
   type SnapshotTable,
@@ -51,6 +57,14 @@ function extractErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+const COMPACT_SELECT_CLASS_NAME =
+  'h-7 rounded-sm border border-input bg-card px-2 py-0.5 text-xs text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50';
+
+interface DraftScopeEntry extends ApprovedScopeColumnRef {
+  egressMode: ColumnEgressMode;
+  maskingRule: ColumnMaskingRule | null;
+}
+
 export interface DataSourceSchemaScopeTabProps {
   readonly dataSource: DataSourceSummary;
 }
@@ -61,7 +75,7 @@ export function DataSourceSchemaScopeTab({ dataSource }: DataSourceSchemaScopeTa
 
   const [filterText, setFilterText] = useState('');
   const [expandedTables, setExpandedTables] = useState<Set<string>>(() => new Set());
-  const [draftSelection, setDraftSelection] = useState<Map<string, ApprovedScopeColumnRef>>(
+  const [draftSelection, setDraftSelection] = useState<Map<string, DraftScopeEntry>>(
     () => new Map(),
   );
   const [isDirty, setIsDirty] = useState(false);
@@ -90,15 +104,17 @@ export function DataSourceSchemaScopeTab({ dataSource }: DataSourceSchemaScopeTa
   useEffect(() => {
     if (!serverData) return;
     if (initializedForSourceId !== dataSource.id || !isDirty) {
-      const next = new Map<string, ApprovedScopeColumnRef>();
+      const next = new Map<string, DraftScopeEntry>();
       for (const entry of serverData.approvedColumns) {
-        const ref: ApprovedScopeColumnRef = {
+        const draftEntry: DraftScopeEntry = {
           database: entry.database,
           schema: entry.schema,
           table: entry.table,
           column: entry.column,
+          egressMode: entry.egressMode,
+          maskingRule: entry.maskingRule,
         };
-        next.set(refKey(ref), ref);
+        next.set(refKey(draftEntry), draftEntry);
       }
       setDraftSelection(next);
       setIsDirty(false);
@@ -147,22 +163,24 @@ export function DataSourceSchemaScopeTab({ dataSource }: DataSourceSchemaScopeTa
   });
 
   const saveMutation = useMutation({
-    mutationFn: (columns: ApprovedScopeColumnRef[]) =>
+    mutationFn: (columns: ApprovedScopeColumnUpdate[]) =>
       updateApprovedScope(dataSource.id, columns),
     onSuccess: (saved) => {
       setFeedbackError(null);
       setFeedbackSuccess(
         t('dataSources:scopeSaveSuccess', { count: saved.entries.length }),
       );
-      const next = new Map<string, ApprovedScopeColumnRef>();
+      const next = new Map<string, DraftScopeEntry>();
       for (const entry of saved.entries) {
-        const ref: ApprovedScopeColumnRef = {
+        const draftEntry: DraftScopeEntry = {
           database: entry.database,
           schema: entry.schema,
           table: entry.table,
           column: entry.column,
+          egressMode: entry.egressMode,
+          maskingRule: entry.maskingRule,
         };
-        next.set(refKey(ref), ref);
+        next.set(refKey(draftEntry), draftEntry);
       }
       setDraftSelection(next);
       setIsDirty(false);
@@ -207,15 +225,55 @@ export function DataSourceSchemaScopeTab({ dataSource }: DataSourceSchemaScopeTa
     return Array.from(groups.entries()).sort(([a], [b]) => a.localeCompare(b));
   }, [snapshot, filterText]);
 
-  function toggleColumn(ref: ApprovedScopeColumnRef) {
+  function toggleColumn(ref: ApprovedScopeColumnRef, sensitive: boolean) {
     const key = refKey(ref);
     setDraftSelection((prev) => {
       const next = new Map(prev);
       if (next.has(key)) {
         next.delete(key);
       } else {
-        next.set(key, ref);
+        next.set(key, {
+          ...ref,
+          egressMode: sensitive ? 'block_egress' : 'inherit',
+          maskingRule: null,
+        });
       }
+      return next;
+    });
+    setIsDirty(true);
+    setFeedbackSuccess(null);
+  }
+
+  function updateColumnEgressMode(ref: ApprovedScopeColumnRef, egressMode: ColumnEgressMode) {
+    const key = refKey(ref);
+    setDraftSelection((prev) => {
+      const existing = prev.get(key);
+      if (!existing) return prev;
+      const next = new Map(prev);
+      next.set(key, {
+        ...existing,
+        egressMode,
+        maskingRule:
+          egressMode === 'masked'
+            ? (existing.maskingRule ?? DEFAULT_COLUMN_MASKING_RULE)
+            : null,
+      });
+      return next;
+    });
+    setIsDirty(true);
+    setFeedbackSuccess(null);
+  }
+
+  function updateColumnMaskingRule(ref: ApprovedScopeColumnRef, maskingRule: ColumnMaskingRule) {
+    const key = refKey(ref);
+    setDraftSelection((prev) => {
+      const existing = prev.get(key);
+      if (!existing || existing.egressMode !== 'masked') return prev;
+      const next = new Map(prev);
+      next.set(key, {
+        ...existing,
+        maskingRule,
+      });
       return next;
     });
     setIsDirty(true);
@@ -235,7 +293,14 @@ export function DataSourceSchemaScopeTab({ dataSource }: DataSourceSchemaScopeTa
           table: table.name,
           column: column.name,
         };
-        next.set(refKey(ref), ref);
+        const key = refKey(ref);
+        if (!next.has(key)) {
+          next.set(key, {
+            ...ref,
+            egressMode: 'inherit',
+            maskingRule: null,
+          });
+        }
       }
       return next;
     });
@@ -299,19 +364,30 @@ export function DataSourceSchemaScopeTab({ dataSource }: DataSourceSchemaScopeTa
   }
 
   function handleSave() {
-    saveMutation.mutate(Array.from(draftSelection.values()));
-  }
-
-  function handleResetDraft() {
-    const next = new Map<string, ApprovedScopeColumnRef>();
-    for (const entry of approvedColumns) {
-      const ref: ApprovedScopeColumnRef = {
+    saveMutation.mutate(
+      Array.from(draftSelection.values()).map((entry) => ({
         database: entry.database,
         schema: entry.schema,
         table: entry.table,
         column: entry.column,
+        egressMode: entry.egressMode,
+        maskingRule: entry.egressMode === 'masked' ? entry.maskingRule : null,
+      })),
+    );
+  }
+
+  function handleResetDraft() {
+    const next = new Map<string, DraftScopeEntry>();
+    for (const entry of approvedColumns) {
+      const draftEntry: DraftScopeEntry = {
+        database: entry.database,
+        schema: entry.schema,
+        table: entry.table,
+        column: entry.column,
+        egressMode: entry.egressMode,
+        maskingRule: entry.maskingRule,
       };
-      next.set(refKey(ref), ref);
+      next.set(refKey(draftEntry), draftEntry);
     }
     setDraftSelection(next);
     setIsDirty(false);
@@ -381,6 +457,12 @@ export function DataSourceSchemaScopeTab({ dataSource }: DataSourceSchemaScopeTa
       </div>
 
       <p className="text-xs text-muted-foreground">{t('dataSources:scopeDefaultDenyHint')}</p>
+
+      {dataSource.egressPolicy === 'metadata_only' && (
+        <Alert className="border-warning/40 bg-warning/10 text-xs text-warning">
+          {t('dataSources:scopeEgressMetadataOnlyNotice')}
+        </Alert>
+      )}
 
       {dataSource.status !== 'active' && (
         <Alert className="border-warning/40 bg-warning/10 text-xs text-warning">
@@ -551,21 +633,22 @@ export function DataSourceSchemaScopeTab({ dataSource }: DataSourceSchemaScopeTa
                                       table: table.name,
                                       column: column.name,
                                     };
-                                    const checked = draftSelection.has(refKey(ref));
+                                    const draftEntry = draftSelection.get(refKey(ref));
+                                    const checked = draftEntry !== undefined;
                                     const sensitive = isColumnSensitive(column);
                                     const checkboxLabel = `${table.name}.${column.name}`;
 
                                     return (
-                                      <label
+                                      <div
                                         key={column.name}
-                                        className="flex cursor-pointer items-center justify-between gap-3 px-3 py-2 text-sm hover:bg-muted/20"
+                                        className="flex flex-wrap items-center justify-between gap-3 px-3 py-2 text-sm hover:bg-muted/20"
                                       >
-                                        <div className="flex min-w-0 items-center gap-2.5">
+                                        <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5">
                                           <input
                                             type="checkbox"
                                             aria-label={checkboxLabel}
                                             checked={checked}
-                                            onChange={() => toggleColumn(ref)}
+                                            onChange={() => toggleColumn(ref, sensitive)}
                                             className="h-4 w-4 rounded-sm border-input accent-primary"
                                           />
                                           <div className="min-w-0">
@@ -589,14 +672,77 @@ export function DataSourceSchemaScopeTab({ dataSource }: DataSourceSchemaScopeTa
                                               </p>
                                             )}
                                           </div>
-                                        </div>
+                                        </label>
 
-                                        {!column.nullable && (
-                                          <span className="shrink-0 text-[11px] text-muted-foreground">
-                                            NOT NULL
-                                          </span>
-                                        )}
-                                      </label>
+                                        <div className="flex shrink-0 flex-wrap items-center gap-2">
+                                          {checked && draftEntry && (
+                                            <>
+                                              <select
+                                                aria-label={t('dataSources:scopeColumnEgressModeLabel', {
+                                                  column: checkboxLabel,
+                                                })}
+                                                className={COMPACT_SELECT_CLASS_NAME}
+                                                value={draftEntry.egressMode}
+                                                onChange={(e) =>
+                                                  updateColumnEgressMode(
+                                                    ref,
+                                                    e.target.value as ColumnEgressMode,
+                                                  )
+                                                }
+                                              >
+                                                {COLUMN_EGRESS_MODES.map((mode) => (
+                                                  <option
+                                                    key={mode}
+                                                    value={mode}
+                                                    disabled={
+                                                      dataSource.egressPolicy === 'metadata_only' &&
+                                                      mode === 'masked'
+                                                    }
+                                                  >
+                                                    {mode === 'inherit'
+                                                      ? t('dataSources:columnEgressInherit')
+                                                      : mode === 'masked'
+                                                        ? t('dataSources:columnEgressMasked')
+                                                        : t('dataSources:columnEgressBlock')}
+                                                  </option>
+                                                ))}
+                                              </select>
+
+                                              {draftEntry.egressMode === 'masked' && (
+                                                <select
+                                                  aria-label={t('dataSources:scopeColumnMaskingRuleLabel', {
+                                                    column: checkboxLabel,
+                                                  })}
+                                                  className={COMPACT_SELECT_CLASS_NAME}
+                                                  value={draftEntry.maskingRule ?? DEFAULT_COLUMN_MASKING_RULE}
+                                                  onChange={(e) =>
+                                                    updateColumnMaskingRule(
+                                                      ref,
+                                                      e.target.value as ColumnMaskingRule,
+                                                    )
+                                                  }
+                                                >
+                                                  {COLUMN_MASKING_RULES.map((rule) => (
+                                                    <option key={rule} value={rule}>
+                                                      {rule === 'partial_mask'
+                                                        ? t('dataSources:maskingRulePartialMask')
+                                                        : rule === 'hash'
+                                                          ? t('dataSources:maskingRuleHash')
+                                                          : t('dataSources:maskingRuleRedact')}
+                                                    </option>
+                                                  ))}
+                                                </select>
+                                              )}
+                                            </>
+                                          )}
+
+                                          {!column.nullable && (
+                                            <span className="text-[11px] text-muted-foreground">
+                                              NOT NULL
+                                            </span>
+                                          )}
+                                        </div>
+                                      </div>
                                     );
                                   })}
                                 </div>

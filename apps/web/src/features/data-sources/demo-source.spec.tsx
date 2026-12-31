@@ -77,6 +77,8 @@ function makeRealDs(): DataSourceSummary {
     dialect: 'postgresql',
     status: 'active',
     isDemo: false,
+    egressPolicy: 'controlled_aggregate',
+    allowExport: true,
     connectionConfig: {
       host: '10.0.0.10',
       port: 5432,
@@ -112,6 +114,8 @@ function makeDemoDs(configVersion = 1): DataSourceSummary {
     dialect: 'postgresql',
     status: 'active',
     isDemo: true,
+    egressPolicy: 'controlled_aggregate',
+    allowExport: true,
     connectionConfig: {
       host: 'postgres',
       port: 5432,

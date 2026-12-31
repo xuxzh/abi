@@ -1,7 +1,7 @@
 import {
   BUILTIN_ROLE_PERMISSIONS,
   projectNavigationCapabilities,
-  type ApprovedScopeColumnRef,
+  type ApprovedScopeColumnUpdate,
   type AuthTokenResponse,
   type AuthUser,
   type DataSourceSummary,
@@ -75,6 +75,8 @@ function makeDataSource(overrides: Partial<DataSourceSummary> = {}): DataSourceS
     dialect: 'postgresql',
     status: 'active',
     isDemo: false,
+    egressPolicy: 'controlled_aggregate',
+    allowExport: true,
     connectionConfig: {
       host: 'db.internal',
       port: 5432,
@@ -179,7 +181,7 @@ describe('DataSourceSchemaScopeTab (fetch boundary)', () => {
       approvedColumns: [],
       driftedEntries: [],
     };
-    const savedBodies: Array<{ columns: ApprovedScopeColumnRef[] }> = [];
+    const savedBodies: Array<{ columns: ApprovedScopeColumnUpdate[] }> = [];
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
@@ -208,10 +210,15 @@ describe('DataSourceSchemaScopeTab (fetch boundary)', () => {
         return jsonEnvelope(SYNCED_SNAPSHOT);
       }
       if (url.endsWith(`/api/v1/data-sources/${DS_ID}/approved-scope`) && method === 'PUT') {
-        const body = JSON.parse(String(init?.body)) as { columns: ApprovedScopeColumnRef[] };
+        const body = JSON.parse(String(init?.body)) as { columns: ApprovedScopeColumnUpdate[] };
         savedBodies.push(body);
         const entries = body.columns.map((c) => ({
-          ...c,
+          database: c.database,
+          schema: c.schema,
+          table: c.table,
+          column: c.column,
+          egressMode: c.egressMode ?? 'inherit',
+          maskingRule: c.egressMode === 'masked' ? (c.maskingRule ?? 'partial_mask') : null,
           approvedBy: ADMIN_USER_ID,
           approvedAt: '2026-12-31T14:06:00.000Z',
           driftStatus: 'active' as const,
@@ -260,9 +267,15 @@ describe('DataSourceSchemaScopeTab (fetch boundary)', () => {
     expect(emailCheckbox).not.toBeChecked();
     expect(screen.getByText('未保存变更')).toBeInTheDocument();
 
-    // Admin can still manually check individual sensitive column
+    // Admin can still manually check individual sensitive column (defaults to block_egress)
     await user.click(emailCheckbox);
     expect(emailCheckbox).toBeChecked();
+    expect(screen.getByLabelText('orders.customer_email 外发模式')).toHaveValue('block_egress');
+    expect(screen.getByLabelText('orders.id 外发模式')).toHaveValue('inherit');
+
+    // Configure amount as masked with hash rule
+    await user.selectOptions(screen.getByLabelText('orders.amount 外发模式'), 'masked');
+    await user.selectOptions(screen.getByLabelText('orders.amount 脱敏规则'), 'hash');
 
     // Save approved scope
     await user.click(screen.getByRole('button', { name: '保存审核范围' }));
@@ -274,6 +287,14 @@ describe('DataSourceSchemaScopeTab (fetch boundary)', () => {
       'customer_email',
       'id',
     ]);
+    expect(savedBodies[0]?.columns.find((c) => c.column === 'customer_email')).toMatchObject({
+      egressMode: 'block_egress',
+      maskingRule: null,
+    });
+    expect(savedBodies[0]?.columns.find((c) => c.column === 'amount')).toMatchObject({
+      egressMode: 'masked',
+      maskingRule: 'hash',
+    });
     expect(await screen.findByText(/审核范围已保存/)).toBeInTheDocument();
   });
 
@@ -290,6 +311,8 @@ describe('DataSourceSchemaScopeTab (fetch boundary)', () => {
           approvedBy: ADMIN_USER_ID,
           approvedAt: '2026-12-31T14:00:00.000Z',
           driftStatus: 'active',
+          egressMode: 'inherit',
+          maskingRule: null,
         },
         {
           database: 'orders_db',
@@ -299,6 +322,8 @@ describe('DataSourceSchemaScopeTab (fetch boundary)', () => {
           approvedBy: ADMIN_USER_ID,
           approvedAt: '2026-12-31T14:00:00.000Z',
           driftStatus: 'missing_column',
+          egressMode: 'inherit',
+          maskingRule: null,
         },
       ],
       driftedEntries: [
@@ -310,10 +335,12 @@ describe('DataSourceSchemaScopeTab (fetch boundary)', () => {
           approvedBy: ADMIN_USER_ID,
           approvedAt: '2026-12-31T14:00:00.000Z',
           driftStatus: 'missing_column',
+          egressMode: 'inherit',
+          maskingRule: null,
         },
       ],
     };
-    const savedBodies: Array<{ columns: ApprovedScopeColumnRef[] }> = [];
+    const savedBodies: Array<{ columns: ApprovedScopeColumnUpdate[] }> = [];
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
@@ -334,10 +361,15 @@ describe('DataSourceSchemaScopeTab (fetch boundary)', () => {
         return jsonEnvelope(currentRaw);
       }
       if (url.endsWith(`/api/v1/data-sources/${DS_ID}/approved-scope`) && method === 'PUT') {
-        const body = JSON.parse(String(init?.body)) as { columns: ApprovedScopeColumnRef[] };
+        const body = JSON.parse(String(init?.body)) as { columns: ApprovedScopeColumnUpdate[] };
         savedBodies.push(body);
         const entries = body.columns.map((c) => ({
-          ...c,
+          database: c.database,
+          schema: c.schema,
+          table: c.table,
+          column: c.column,
+          egressMode: c.egressMode ?? 'inherit',
+          maskingRule: c.egressMode === 'masked' ? (c.maskingRule ?? 'partial_mask') : null,
           approvedBy: ADMIN_USER_ID,
           approvedAt: '2026-12-31T14:06:00.000Z',
           driftStatus: 'active' as const,
@@ -385,7 +417,67 @@ describe('DataSourceSchemaScopeTab (fetch boundary)', () => {
         schema: 'public',
         table: 'orders',
         column: 'id',
+        egressMode: 'inherit',
+        maskingRule: null,
       },
     ]);
+  });
+
+  it('disables masked option on metadata_only data sources and shows ceiling notice', async () => {
+    const user = userEvent.setup();
+    const currentRaw: RawSchemaWithScopeResponse = {
+      snapshot: SYNCED_SNAPSHOT,
+      approvedColumns: [
+        {
+          database: 'orders_db',
+          schema: 'public',
+          table: 'orders',
+          column: 'id',
+          approvedBy: ADMIN_USER_ID,
+          approvedAt: '2026-12-31T14:00:00.000Z',
+          driftStatus: 'active',
+          egressMode: 'inherit',
+          maskingRule: null,
+        },
+      ],
+      driftedEntries: [],
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/api/v1/data-sources/dialects')) {
+        return jsonEnvelope({ dialects: DIALECTS });
+      }
+      if (url.startsWith('/api/v1/data-sources?') || url.endsWith('/api/v1/data-sources')) {
+        return jsonEnvelope({
+          items: [makeDataSource({ egressPolicy: 'metadata_only', lastSyncedAt: '2026-12-31T14:05:00.000Z' })],
+          total: 1,
+          page: 1,
+          pageSize: 50,
+        });
+      }
+      if (url.endsWith(`/api/v1/data-sources/${DS_ID}/schema/raw`)) {
+        return jsonEnvelope(currentRaw);
+      }
+      return jsonEnvelope({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    seedSession(makeAdminUser());
+    render(
+      <ThemeProvider>
+        <App initialPath="/data-sources" />
+      </ThemeProvider>,
+    );
+
+    const scopeTab = await screen.findByRole('tab', { name: '元数据与审核范围' });
+    await user.click(scopeTab);
+
+    expect(
+      await screen.findByText(/当前数据源为「仅元数据」策略/),
+    ).toBeInTheDocument();
+    const idModeSelect = screen.getByLabelText('orders.id 外发模式') as HTMLSelectElement;
+    const maskedOption = Array.from(idModeSelect.options).find((opt) => opt.value === 'masked');
+    expect(maskedOption?.disabled).toBe(true);
   });
 });

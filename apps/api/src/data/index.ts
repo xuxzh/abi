@@ -28,6 +28,8 @@ export {
   buildRedactedSqlSnippet,
   computeSqlFingerprint,
   type ControlledQueryAuditExecutionStatus,
+  type ControlledQueryChannel,
+  type ExecuteControlledQueryOptions,
 } from './controlled-query.service.js';
 export {
   validateSqlApprovedScope,
@@ -51,6 +53,7 @@ export {
   computeSchemaFingerprint,
   diffApprovedScope,
   normalizeApprovedScopeRefs,
+  planApprovedScopeEgress,
   projectActiveCatalogTables,
   scopeRefKey,
   snapshotTableKey,
@@ -58,7 +61,10 @@ export {
   type ApprovedActiveCatalogProjection,
   type ApprovedScopeComparison,
   type ApprovedScopeDiff,
+  type ApprovedScopeEgressPlanResult,
   type ApprovedScopeRowInput,
+  type PlannedApprovedScopeAdd,
+  type PlannedApprovedScopeEgressUpdate,
 } from './data-source-schema.service.js';
 export { DataSourceSecretService } from './data-source-secret.service.js';
 export {

@@ -5,6 +5,7 @@ import {
   computeSchemaFingerprint,
   diffApprovedScope,
   normalizeApprovedScopeRefs,
+  planApprovedScopeEgress,
   projectActiveCatalogTables,
   validateApprovedScopeSelection,
 } from './data-source-schema.service.js';
@@ -237,5 +238,186 @@ describe('data-source-schema pure helpers', () => {
     const diff = diffApprovedScope(before, normalized);
     expect(diff.added.map((r) => r.column)).toEqual(['amount']);
     expect(diff.removed.map((r) => r.column)).toEqual(['old_col']);
+  });
+
+  it('preserves column egressMode and maskingRule when comparing approved scope entries', () => {
+    const tables = makeTables();
+    const comparison = compareApprovedScopeWithSnapshot(
+      [
+        {
+          database: 'biz_db',
+          schema: 'public',
+          table: 'orders',
+          column: 'id',
+          approvedBy: null,
+          approvedAt: new Date('2026-12-31T10:00:00.000Z'),
+          egressMode: 'inherit',
+          maskingRule: null,
+        },
+        {
+          database: 'biz_db',
+          schema: 'public',
+          table: 'orders',
+          column: 'customer_email',
+          approvedBy: null,
+          approvedAt: new Date('2026-12-31T10:00:00.000Z'),
+          egressMode: 'block_egress',
+          maskingRule: null,
+        },
+        {
+          database: 'biz_db',
+          schema: 'public',
+          table: 'orders',
+          column: 'amount',
+          approvedBy: null,
+          approvedAt: new Date('2026-12-31T10:00:00.000Z'),
+          egressMode: 'masked',
+          maskingRule: 'hash',
+        },
+      ],
+      tables,
+    );
+
+    expect(
+      comparison.entries.map((entry) => ({
+        column: entry.column,
+        egressMode: entry.egressMode,
+        maskingRule: entry.maskingRule,
+      })),
+    ).toEqual([
+      { column: 'amount', egressMode: 'masked', maskingRule: 'hash' },
+      { column: 'customer_email', egressMode: 'block_egress', maskingRule: null },
+      { column: 'id', egressMode: 'inherit', maskingRule: null },
+    ]);
+  });
+
+  it('defaults newly added sensitive columns to block_egress, preserves existing settings, and rejects relaxing metadata_only', () => {
+    const existing = [
+      {
+        database: 'biz_db',
+        schema: 'public',
+        table: 'orders',
+        column: 'amount',
+        approvedBy: null,
+        approvedAt: new Date('2026-12-31T10:00:00.000Z'),
+        egressMode: 'masked' as const,
+        maskingRule: 'hash' as const,
+      },
+    ];
+
+    const plan = planApprovedScopeEgress(
+      'controlled_aggregate',
+      [
+        { database: 'biz_db', schema: 'public', table: 'orders', column: 'id' },
+        { database: 'biz_db', schema: 'public', table: 'orders', column: 'amount' },
+        { database: 'biz_db', schema: 'public', table: 'orders', column: 'customer_email' },
+      ],
+      existing,
+    );
+    expect(plan.ok).toBe(true);
+    if (plan.ok) {
+      expect(plan.added).toEqual([
+        {
+          ref: { database: 'biz_db', schema: 'public', table: 'orders', column: 'customer_email' },
+          egressMode: 'block_egress',
+          maskingRule: null,
+        },
+        {
+          ref: { database: 'biz_db', schema: 'public', table: 'orders', column: 'id' },
+          egressMode: 'inherit',
+          maskingRule: null,
+        },
+      ]);
+      // Omitting egressMode/maskingRule for existing column preserves it
+      expect(plan.egressUpdated).toEqual([]);
+      expect(plan.removed).toEqual([]);
+    }
+
+    // Omitting maskingRule while keeping egressMode=masked preserves existing rule ('hash')
+    const preserveRulePlan = planApprovedScopeEgress(
+      'controlled_detail',
+      [
+        {
+          database: 'biz_db',
+          schema: 'public',
+          table: 'orders',
+          column: 'amount',
+          egressMode: 'masked',
+        },
+      ],
+      existing,
+    );
+    expect(preserveRulePlan.ok).toBe(true);
+    if (preserveRulePlan.ok) {
+      expect(preserveRulePlan.egressUpdated).toEqual([]);
+    }
+
+    // Explicit maskingRule: null while egressMode=masked resets to default partial_mask
+    const updatePlan = planApprovedScopeEgress(
+      'controlled_detail',
+      [
+        {
+          database: 'biz_db',
+          schema: 'public',
+          table: 'orders',
+          column: 'amount',
+          egressMode: 'masked',
+          maskingRule: null,
+        },
+      ],
+      existing,
+    );
+    expect(updatePlan.ok).toBe(true);
+    if (updatePlan.ok) {
+      expect(updatePlan.egressUpdated).toEqual([
+        {
+          ref: { database: 'biz_db', schema: 'public', table: 'orders', column: 'amount' },
+          previousMode: 'masked',
+          previousMaskingRule: 'hash',
+          nextMode: 'masked',
+          nextMaskingRule: 'partial_mask',
+        },
+      ]);
+    }
+
+    // metadata_only source forbids masked column egress
+    const relaxAttempt = planApprovedScopeEgress(
+      'metadata_only',
+      [
+        {
+          database: 'biz_db',
+          schema: 'public',
+          table: 'orders',
+          column: 'id',
+          egressMode: 'masked',
+          maskingRule: 'redact',
+        },
+      ],
+      [],
+    );
+    expect(relaxAttempt.ok).toBe(false);
+    if (!relaxAttempt.ok) {
+      expect(relaxAttempt.reason).toBe('cannot_relax_metadata_only');
+    }
+
+    // maskingRule without masked mode is rejected
+    const badRuleAttempt = planApprovedScopeEgress(
+      'controlled_detail',
+      [
+        {
+          database: 'biz_db',
+          schema: 'public',
+          table: 'orders',
+          column: 'id',
+          egressMode: 'inherit',
+          maskingRule: 'hash',
+        },
+      ],
+      [],
+    );
+    expect(badRuleAttempt.ok).toBe(false);
+    if (!badRuleAttempt.ok) {
+      expect(badRuleAttempt.reason).toBe('masking_rule_not_allowed');
+    }
   });
 });

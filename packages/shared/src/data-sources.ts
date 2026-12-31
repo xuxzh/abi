@@ -8,6 +8,85 @@ export type DataSourceDialect = z.infer<typeof DataSourceDialectSchema>;
 export const DataSourceStatusSchema = z.enum(['active', 'disabled']);
 export type DataSourceStatus = z.infer<typeof DataSourceStatusSchema>;
 
+export const DATA_SOURCE_EGRESS_POLICIES = [
+  'metadata_only',
+  'controlled_aggregate',
+  'controlled_detail',
+] as const;
+export const DataSourceEgressPolicySchema = z.enum(DATA_SOURCE_EGRESS_POLICIES);
+export type DataSourceEgressPolicy = z.infer<typeof DataSourceEgressPolicySchema>;
+export const DEFAULT_DATA_SOURCE_EGRESS_POLICY: DataSourceEgressPolicy = 'controlled_aggregate';
+
+export const COLUMN_EGRESS_MODES = ['inherit', 'masked', 'block_egress'] as const;
+export const ColumnEgressModeSchema = z.enum(COLUMN_EGRESS_MODES);
+export type ColumnEgressMode = z.infer<typeof ColumnEgressModeSchema>;
+
+export const COLUMN_MASKING_RULES = ['partial_mask', 'hash', 'redact'] as const;
+export const ColumnMaskingRuleSchema = z.enum(COLUMN_MASKING_RULES);
+export type ColumnMaskingRule = z.infer<typeof ColumnMaskingRuleSchema>;
+export const DEFAULT_COLUMN_MASKING_RULE: ColumnMaskingRule = 'partial_mask';
+
+export type ColumnEgressValidationResult =
+  | {
+      readonly ok: true;
+      readonly egressMode: ColumnEgressMode;
+      readonly maskingRule: ColumnMaskingRule | null;
+    }
+  | {
+      readonly ok: false;
+      readonly reason: 'cannot_relax_metadata_only' | 'masking_rule_not_allowed';
+    };
+
+/**
+ * Validates that a column-level egress override strictly tightens (and never relaxes)
+ * the data source's egress policy ceiling, and that masking rules are only set for `masked`.
+ */
+export function validateColumnEgressTightening(
+  dataSourcePolicy: DataSourceEgressPolicy,
+  egressMode: ColumnEgressMode,
+  maskingRule: ColumnMaskingRule | null | undefined,
+): ColumnEgressValidationResult {
+  if (dataSourcePolicy === 'metadata_only' && egressMode === 'masked') {
+    return { ok: false, reason: 'cannot_relax_metadata_only' };
+  }
+  if (egressMode !== 'masked') {
+    if (maskingRule !== null && maskingRule !== undefined) {
+      return { ok: false, reason: 'masking_rule_not_allowed' };
+    }
+    return { ok: true, egressMode, maskingRule: null };
+  }
+  return {
+    ok: true,
+    egressMode: 'masked',
+    maskingRule: maskingRule ?? DEFAULT_COLUMN_MASKING_RULE,
+  };
+}
+
+/**
+ * Resolves the effective column egress behavior under the current data source ceiling.
+ * Even if a column was previously configured as `masked`, switching the source to
+ * `metadata_only` always clamps the effective behavior to `block_egress`.
+ */
+export function resolveEffectiveColumnEgress(
+  dataSourcePolicy: DataSourceEgressPolicy,
+  egressMode: ColumnEgressMode,
+  maskingRule: ColumnMaskingRule | null | undefined,
+): {
+  readonly effectiveMode: ColumnEgressMode;
+  readonly maskingRule: ColumnMaskingRule | null;
+} {
+  if (dataSourcePolicy === 'metadata_only' || egressMode === 'block_egress') {
+    return { effectiveMode: 'block_egress', maskingRule: null };
+  }
+  if (egressMode === 'masked') {
+    return {
+      effectiveMode: 'masked',
+      maskingRule: maskingRule ?? DEFAULT_COLUMN_MASKING_RULE,
+    };
+  }
+  return { effectiveMode: 'inherit', maskingRule: null };
+}
+
 export const DataSourceSecretKindSchema = z.enum(['database_password', 'tls_private_key']);
 export type DataSourceSecretKind = z.infer<typeof DataSourceSecretKindSchema>;
 
@@ -475,6 +554,8 @@ export const CreateDataSourceRequestSchema = z
     dialect: DataSourceDialectSchema,
     connectionConfig: StructuredConnectionConfigSchema,
     password: DataSourcePasswordSchema.optional(),
+    egressPolicy: DataSourceEgressPolicySchema.optional(),
+    allowExport: z.boolean().optional(),
   })
   .strict();
 export type CreateDataSourceRequest = z.infer<typeof CreateDataSourceRequestSchema>;
@@ -485,13 +566,17 @@ export const UpdateDataSourceRequestSchema = z
     connectionConfig: StructuredConnectionConfigSchema.optional(),
     /** Write-only: omit or leave undefined to preserve the existing encrypted password. */
     password: DataSourcePasswordSchema.optional(),
+    egressPolicy: DataSourceEgressPolicySchema.optional(),
+    allowExport: z.boolean().optional(),
   })
   .strict()
   .superRefine((value, ctx) => {
     if (
       value.name === undefined &&
       value.connectionConfig === undefined &&
-      value.password === undefined
+      value.password === undefined &&
+      value.egressPolicy === undefined &&
+      value.allowExport === undefined
     ) {
       ctx.addIssue({
         code: 'custom',
@@ -536,6 +621,8 @@ export const DataSourceSummarySchema = z
     dialect: DataSourceDialectSchema,
     status: DataSourceStatusSchema,
     isDemo: z.boolean(),
+    egressPolicy: DataSourceEgressPolicySchema,
+    allowExport: z.boolean(),
     connectionConfig: z
       .object({
         host: z.string().min(1),
