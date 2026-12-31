@@ -75,6 +75,8 @@ function makeDataSource(): DataSourceSummary {
     dialect: 'postgresql',
     status: 'active',
     isDemo: true,
+    egressPolicy: 'controlled_aggregate',
+    allowExport: true,
     connectionConfig: {
       host: '127.0.0.1',
       port: 5432,
