@@ -1,6 +1,7 @@
 import {
   ApiErrorCodeSchema,
   FieldErrorSchema,
+  SqlErrorLocationSchema,
   getDefaultErrorMessage,
   resolveLocale,
   translateSharedMessage,
@@ -8,6 +9,7 @@ import {
   type ApiErrorEnvelope,
   type FieldError,
   type Locale,
+  type SqlErrorLocation,
 } from '@abi/shared';
 import {
   ArgumentsHost,
@@ -105,6 +107,7 @@ export class ApiExceptionFilter implements ExceptionFilter {
     let messageKey: string | undefined = 'error.INTERNAL_ERROR';
     let message = getDefaultErrorMessage(locale, 'INTERNAL_ERROR');
     let errors: FieldError[] | undefined;
+    let sqlLocation: SqlErrorLocation | undefined;
     let auditDetail: Record<string, unknown> | undefined;
 
     if (exception instanceof HttpException) {
@@ -171,6 +174,11 @@ export class ApiExceptionFilter implements ExceptionFilter {
           }));
         }
 
+        const parsedSqlLocation = SqlErrorLocationSchema.safeParse(record.sqlLocation);
+        if (parsedSqlLocation.success) {
+          sqlLocation = parsedSqlLocation.data;
+        }
+
         if (
           record.auditContext &&
           typeof record.auditContext === 'object' &&
@@ -192,6 +200,7 @@ export class ApiExceptionFilter implements ExceptionFilter {
       ...(messageKey ? { messageKey } : {}),
       message,
       ...(errors ? { errors } : {}),
+      ...(sqlLocation ? { sqlLocation } : {}),
       ...(traceId ? { traceId } : {}),
       timestamp,
     };

@@ -36,6 +36,7 @@ describe('web i18n resources parity', () => {
       'users',
       'settings',
       'dataSources',
+      'sqlWorkbench',
     ]);
 
     for (const locale of SUPPORTED_LOCALES) {

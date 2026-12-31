@@ -1,5 +1,7 @@
 import { Module } from '@nestjs/common';
 import { AnyPermissionGuard } from './any-permission.guard.js';
+import { ControlledQueryConcurrencyService } from './controlled-query-concurrency.service.js';
+import { ControlledQueryService } from './controlled-query.service.js';
 import {
   ConnectionSecurityGuardService,
   DNS_LOOKUP,
@@ -54,6 +56,11 @@ import { ExternalPoolManagerService } from './pool-manager/external-pool-manager
     DataSourcesService,
     DataSourceSchemaService,
     DemoSourceService,
+    {
+      provide: ControlledQueryConcurrencyService,
+      useFactory: () => new ControlledQueryConcurrencyService(),
+    },
+    ControlledQueryService,
   ],
   exports: [
     DataSourceSecretService,
@@ -63,6 +70,8 @@ import { ExternalPoolManagerService } from './pool-manager/external-pool-manager
     DataSourcesService,
     DataSourceSchemaService,
     DemoSourceService,
+    ControlledQueryConcurrencyService,
+    ControlledQueryService,
     PostgresqlAdapter,
     MysqlAdapter,
     MssqlAdapter,

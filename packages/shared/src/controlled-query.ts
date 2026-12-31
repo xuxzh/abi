@@ -4,6 +4,7 @@ import {
   DataSourceDialectSchema,
   LogicalColumnTypeSchema,
 } from './data-sources.js';
+import { SqlErrorLocationSchema, type SqlErrorLocation } from './http.js';
 
 export const NAMED_PARAM_NAME_REGEX = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 
@@ -75,14 +76,8 @@ export const ControlledQueryCellValueSchema = z.union([
 ]);
 export type ControlledQueryCellValue = z.infer<typeof ControlledQueryCellValueSchema>;
 
-export const ControlledQueryErrorLocationSchema = z
-  .object({
-    line: z.number().int().min(1).optional(),
-    column: z.number().int().min(1).optional(),
-    position: z.number().int().min(1).optional(),
-  })
-  .strict();
-export type ControlledQueryErrorLocation = z.infer<typeof ControlledQueryErrorLocationSchema>;
+export const ControlledQueryErrorLocationSchema = SqlErrorLocationSchema;
+export type ControlledQueryErrorLocation = SqlErrorLocation;
 
 export const ControlledQueryExecutionStatusSchema = z.enum([
   'completed',
