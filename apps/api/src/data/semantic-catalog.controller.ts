@@ -2,15 +2,19 @@ import {
   ConfirmSemanticEntriesRequestSchema,
   CreateSemanticRelationRequestSchema,
   CreateSemanticTermRequestSchema,
+  GenerateSemanticSuggestionsRequestSchema,
   UpdateSemanticRelationRequestSchema,
   UpdateSemanticTermRequestSchema,
   UpsertSemanticColumnRequestSchema,
   UpsertSemanticTableRequestSchema,
+  type AvailableModelCatalogResponse,
   type ConfirmSemanticEntriesRequest,
   type ConfirmSemanticEntriesResponse,
   type ConfirmedSemanticCatalogResponse,
   type CreateSemanticRelationRequest,
   type CreateSemanticTermRequest,
+  type GenerateSemanticSuggestionsRequest,
+  type GenerateSemanticSuggestionsResponse,
   type SemanticCatalogManageResponse,
   type SemanticColumnEntry,
   type SemanticRelationEntry,
@@ -43,6 +47,7 @@ import { ZodValidationPipe } from '../core/http/zod-validation.pipe.js';
 import { AuthGuard, CurrentAuth, type AuthContext } from '../identity/index.js';
 import { AnyPermissionGuard, RequireAnyPermission } from './any-permission.guard.js';
 import { SemanticCatalogService } from './semantic-catalog.service.js';
+import { SemanticSuggestionService } from './semantic-suggestion.service.js';
 
 const UuidParamSchema = z.string().uuid('Invalid UUID');
 
@@ -52,6 +57,8 @@ export class SemanticCatalogController {
   constructor(
     @Inject(SemanticCatalogService)
     private readonly semantics: SemanticCatalogService,
+    @Inject(SemanticSuggestionService)
+    private readonly suggestions: SemanticSuggestionService,
   ) {}
 
   @Get()
@@ -207,5 +214,27 @@ export class SemanticCatalogController {
     @Req() request: Request,
   ): Promise<ConfirmSemanticEntriesResponse> {
     return this.semantics.confirmEntries(id, body, auth, buildMutationMeta(request));
+  }
+
+  @Get('models')
+  @RequireAnyPermission('data_source.manage')
+  async listSuggestionModels(
+    @Param('id', new ZodValidationPipe(UuidParamSchema)) id: string,
+    @CurrentAuth() auth: AuthContext,
+  ): Promise<AvailableModelCatalogResponse> {
+    return this.suggestions.listAuthorizedModels(id, auth);
+  }
+
+  @Post('suggestions')
+  @HttpCode(HttpStatus.OK)
+  @RequireAnyPermission('data_source.manage')
+  async generateSuggestions(
+    @Param('id', new ZodValidationPipe(UuidParamSchema)) id: string,
+    @Body(new ZodValidationPipe(GenerateSemanticSuggestionsRequestSchema))
+    body: GenerateSemanticSuggestionsRequest,
+    @CurrentAuth() auth: AuthContext,
+    @Req() request: Request,
+  ): Promise<GenerateSemanticSuggestionsResponse> {
+    return this.suggestions.generateSuggestions(id, body, auth, buildMutationMeta(request));
   }
 }
