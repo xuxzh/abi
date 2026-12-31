@@ -17,7 +17,7 @@ _Avoid_: Admin Seed, Root Password, Default Credentials
 _Avoid_: Invite Code, Registration Link, Signup Ticket
 
 **Session**:
-某一 **User** 通过本地认证建立的服务端可撤销登录状态，关联签发给客户端的短期访问凭证与可轮换的续期凭证。
+某一 **User** 通过本地认证建立的服务端可撤销登录状态。正常续期会轮换续期凭证，同一次登录的身份保持不变。
 _Avoid_: Login State, Auth Cookie, JWT Session
 
 **Role**:
@@ -29,7 +29,7 @@ _Avoid_: Group, Permission Group, Super Admin
 _Avoid_: Feature Flag, Menu Permission, Access Code
 
 **Resource Grant**:
-针对特定类型资源（单个资源或同类全部资源）授予某 **Role** 或 **User** 的细粒度操作资格；实际访问必须同时满足对应的 **Function Permission** 与 **Resource Grant**（角色与个人授权取并集）。
+授予 **Role** 或 **User** 的资源操作资格，适用的主体和范围由资源类型决定。实际访问须同时满足对应的 **Function Permission** 与 **Resource Grant**，在允许的范围内合并角色和个人授权。
 _Avoid_: ACL Entry, Whitelist, Share Rule
 
 **Navigation Capability**:
@@ -58,7 +58,71 @@ _Avoid_: Ad-hoc Query, Playground Query, Raw SQL
 与平台数据及真实 **Data Source** 严格隔离的可选合成只读 **Data Source**，支持独立启用、重建与移除。
 _Avoid_: Seed Data, Mock DB, Test Source
 
+## Conversations & Tasks
+
+**Conversation**:
+归属于单个 **User** 的多轮对话，保留相关消息与 **Task** 的上下文。同一用户可以在新的 **Session** 中继续自己的对话。
+_Avoid_: Chat Session, Agent Session
+
+**Task**:
+ABI 受理一次用户请求后，在一段 **Conversation** 内为完成本轮目标而执行的工作。一次任务可以包含多次 **Model Attempt**，同一对话同时至多有一个活跃任务。
+_Avoid_: Model Call, Chat Turn, Agent Run
+
+**Message**:
+**Conversation** 中的一条用户输入或助手回答，关联产生它的 **Task**。未完成的回答能否查看取决于任务终止原因和当前用户的访问资格。
+_Avoid_: Task Event, Model Output Fragment
+
+**Client Request ID**:
+客户端为一次提交选择的标识，在同一 **Conversation** 内指向同一请求。请求获受理后可凭它找回 **Receipt**，尚未受理的请求号一经封闭便不能再使用。
+_Avoid_: Task ID, Trace ID
+
+**Receipt**:
+一段 **Conversation** 内某次请求已获受理的记录，用于找回对应的 **Task**。收到收据只表示受理成功，任务仍可能失败、取消或中断。
+_Avoid_: Task Result, Completion Notice
+
+**Task Event**:
+某个 **Task** 执行期间发生的可观察事实，例如受理、工具开始执行或取消完成。
+_Avoid_: Message, Operation Audit
+
+**Model Context**:
+为完成本轮 **Task** 而允许发送给所选 **Model** 的内容，包括当前问题、适用规则、所选 **Skill** 和获准引用的近期 **Message**。对话中可见的历史可能超出本轮允许引用的范围。
+_Avoid_: Conversation History, Long-term Memory
+
+## Models, Tools & Skills
+
+**Model Provider**:
+管理员为一个模型服务接入目标登记的配置，明确服务地址、调用协议与认证方式，供其下的 **Model** 共用。同一厂商可以有多份独立配置。
+_Avoid_: Vendor, Model
+
+**Model**:
+归属于一个 **Model Provider** 的可选模型，使用权仅按具体模型显式授予 **Role**。每个 **Task** 在受理时选定本轮使用的主模型。
+_Avoid_: Provider, Endpoint
+
+**Capability Probe**:
+管理员针对 **Model** 的当前配置发起的验证，用于确认该模型在指定 **Model Provider** 上实际支持哪些能力。
+_Avoid_: Health Check, Model Declaration
+
+**Model Attempt**:
+向指定 **Model** 发起的一次调用尝试。**Task** 内的每次重试都是一次新的尝试，仍计入该任务的预算。
+_Avoid_: Task, Conversation Turn
+
+**Tool**:
+ABI 可为当前 **Task** 提供的受控操作。模型可以请求调用工具，实际执行仍受当前 **User** 的权限与任务预算约束。
+_Avoid_: Skill, Plugin
+
+**Skill**:
+为 **Task** 提供方法指导的版本化内容。技能可以指导如何使用 **Tool**，不能授予执行资格。
+_Avoid_: Tool, Script
+
 ## Audit & Governance
+
+**Execution Budget**:
+ABI 为单个 **Task** 或一次 **Capability Probe** 设定的调用次数、输出量和执行时间上限。重试与初次调用共用同一份预算。
+_Avoid_: Spending Limit, Usage Record
+
+**Usage Record**:
+单次 **Model Attempt** 的用量记录，包含已知的消耗、耗时和结果。仅在所需用量与价格齐备时才能估算本次费用。
+_Avoid_: Operation Audit, Invoice
 
 **Operation Audit**:
 对平台内管理变更、授权调整、安全敏感操作及越权拒绝事件的结构化不可抵赖记录，严禁包含任何明文凭据或会话令牌。
