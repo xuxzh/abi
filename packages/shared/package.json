@@ -86,6 +86,10 @@
     "./exploration": {
       "types": "./dist/exploration.d.ts",
       "default": "./dist/exploration.js"
+    },
+    "./exploration-export": {
+      "types": "./dist/exploration-export.d.ts",
+      "default": "./dist/exploration-export.js"
     }
   },
   "scripts": {

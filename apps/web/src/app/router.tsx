@@ -23,7 +23,11 @@ import {
   CardTitle,
 } from '@/components/ui';
 import { AuditLogsPage } from '@/features/audit';
-import { ConversationWorkbenchPage, RecentChatsPage } from '@/features/conversations';
+import {
+  ConversationWorkbenchPage,
+  RecentChatsPage,
+  useExplorationExportSlots,
+} from '@/features/conversations';
 import { DataSourcesPage } from '@/features/data-sources';
 import { ModelsManagementPage } from '@/features/models';
 import { SqlWorkbenchPage } from '@/features/sql-workbench';
@@ -371,9 +375,13 @@ function CapabilityGate({
 
 function WorkspaceRoutePage() {
   const allowed = useAuthStore((state) => Boolean(state.capabilities?.nav.chat));
+  const { renderPresentationActions, renderTableActions } = useExplorationExportSlots();
   return (
     <CapabilityGate allowed={allowed}>
-      <ConversationWorkbenchPage />
+      <ConversationWorkbenchPage
+        renderPresentationActions={renderPresentationActions}
+        renderTableActions={renderTableActions}
+      />
     </CapabilityGate>
   );
 }
@@ -381,9 +389,14 @@ function WorkspaceRoutePage() {
 function WorkspaceConversationRoutePage() {
   const { conversationId } = workspaceConversationRoute.useParams();
   const allowed = useAuthStore((state) => Boolean(state.capabilities?.nav.chat));
+  const { renderPresentationActions, renderTableActions } = useExplorationExportSlots();
   return (
     <CapabilityGate allowed={allowed}>
-      <ConversationWorkbenchPage conversationId={conversationId} />
+      <ConversationWorkbenchPage
+        conversationId={conversationId}
+        renderPresentationActions={renderPresentationActions}
+        renderTableActions={renderTableActions}
+      />
     </CapabilityGate>
   );
 }

@@ -11,6 +11,8 @@ import { DataRetentionController } from './data-retention.controller.js';
 import { DataRetentionService } from './data-retention.service.js';
 import { EXECUTION_LOCK_EXIT_HANDLER, ExecutionLockService } from './execution-lock.service.js';
 import { ExplorationController } from './exploration.controller.js';
+import { ExplorationExportController } from './exploration-export.controller.js';
+import { ExplorationExportService } from './exploration-export.service.js';
 import { ExplorationPersistenceService } from './exploration-persistence.service.js';
 import { ExplorationToolsService } from './exploration-tools.service.js';
 import { SkillCatalogService } from './skill-catalog.service.js';
@@ -29,6 +31,7 @@ import { ToolRegistry } from './tool-runtime.js';
     DataRetentionController,
     SkillsController,
     ExplorationController,
+    ExplorationExportController,
   ],
   providers: [
     TaskRecoveryService,
@@ -39,6 +42,7 @@ import { ToolRegistry } from './tool-runtime.js';
     AgentRunnerService,
     DataRetentionService,
     ExplorationPersistenceService,
+    ExplorationExportService,
     ExplorationToolsService,
     SkillCatalogService,
     ToolRegistry,
@@ -58,6 +62,7 @@ import { ToolRegistry } from './tool-runtime.js';
     AgentRunnerService,
     DataRetentionService,
     ExplorationPersistenceService,
+    ExplorationExportService,
     ExplorationToolsService,
     ExecutionLockService,
     TaskRecoveryService,

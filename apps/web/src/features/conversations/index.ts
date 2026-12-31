@@ -24,6 +24,7 @@ export type {
   RenderPresentationActions,
   RenderTableActions,
 } from './exploration-slots';
+export { useExplorationExportSlots } from './ExplorationExportButtons';
 export {
   NEW_CONVERSATION_KEY,
   useConversationStore,
