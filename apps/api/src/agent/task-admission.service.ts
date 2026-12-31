@@ -149,8 +149,14 @@ export class TaskAdmissionService {
     @Inject(PlatformDatabaseService) private readonly db: PlatformDatabaseService,
     @Inject(AuditWriteService) private readonly audit: AuditWriteService,
     @Inject(CLOCK) private readonly clock: Clock,
-    @Optional() @Inject(TASK_DISPATCHER) private readonly dispatcher?: TaskDispatcher,
+    @Optional() @Inject(TASK_DISPATCHER) private dispatcher?: TaskDispatcher,
   ) {}
+
+  setDispatcherIfUnset(dispatcher: TaskDispatcher): void {
+    if (!this.dispatcher) {
+      this.dispatcher = dispatcher;
+    }
+  }
 
   async submitTask(
     auth: AuthContext,

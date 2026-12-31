@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@abi/shared": "workspace:*",
+    "@earendil-works/pi-agent-core": "1.12.0",
     "@earendil-works/pi-ai": "1.12.0",
     "@nestjs/common": "^11.1.0",
     "@nestjs/core": "^11.1.0",

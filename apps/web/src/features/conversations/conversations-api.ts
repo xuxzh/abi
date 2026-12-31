@@ -1,13 +1,18 @@
 import {
   ConversationDetailSchema,
   ConversationListResponseSchema,
+  ConversationMessagesResponseSchema,
   CreateConversationResponseSchema,
+  SubmitTaskResponseSchema,
   type ConversationDetail,
   type ConversationListQuery,
   type ConversationListResponse,
+  type ConversationMessagesResponse,
   type CreateConversationRequest,
   type CreateConversationResponse,
   type RenameConversationRequest,
+  type SubmitTaskRequest,
+  type SubmitTaskResponse,
 } from '@abi/shared';
 import type { QueryClient } from '@tanstack/react-query';
 import { fetchApiData } from '@/lib/http';
@@ -25,6 +30,10 @@ export function conversationsListQueryKey(query: ConversationListQuery = DEFAULT
 
 export function conversationDetailQueryKey(conversationId: string) {
   return [...CONVERSATIONS_QUERY_KEY, 'detail', conversationId] as const;
+}
+
+export function conversationMessagesQueryKey(conversationId: string) {
+  return [...CONVERSATIONS_QUERY_KEY, 'messages', conversationId] as const;
 }
 
 export async function fetchConversations(
@@ -76,6 +85,36 @@ export async function renameConversation(
     {
       method: 'PATCH',
       body: JSON.stringify(request),
+    },
+  );
+}
+
+export async function fetchConversationMessages(
+  conversationId: string,
+  signal?: AbortSignal,
+): Promise<ConversationMessagesResponse> {
+  return fetchApiData(
+    `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages`,
+    ConversationMessagesResponseSchema,
+    {
+      method: 'GET',
+      signal,
+    },
+  );
+}
+
+export async function submitTask(
+  conversationId: string,
+  request: SubmitTaskRequest,
+  signal?: AbortSignal,
+): Promise<SubmitTaskResponse> {
+  return fetchApiData(
+    `/api/v1/conversations/${encodeURIComponent(conversationId)}/tasks`,
+    SubmitTaskResponseSchema,
+    {
+      method: 'POST',
+      body: JSON.stringify(request),
+      signal,
     },
   );
 }

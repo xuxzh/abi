@@ -1,4 +1,5 @@
 export { AgentModule } from './agent.module.js';
+export { AgentRunnerService } from './agent-runner.service.js';
 export { ConversationsService } from './conversations.service.js';
 export {
   TASK_DISPATCHER,

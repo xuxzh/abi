@@ -5,6 +5,7 @@ import {
   type ConversationDetail,
   type ConversationListQuery,
   type ConversationListResponse,
+  type ConversationMessagesResponse,
   type CreateConversationRequest,
   type CreateConversationResponse,
   type RenameConversationRequest,
@@ -75,6 +76,20 @@ export class ConversationsController {
     @Req() request: Request,
   ): Promise<ConversationDetail> {
     return this.conversations.getConversation(auth, conversationId, buildMutationMeta(request));
+  }
+
+  @Get(':conversationId/messages')
+  async listConversationMessages(
+    @Param('conversationId', new ZodValidationPipe(ConversationIdParamSchema))
+    conversationId: string,
+    @CurrentAuth() auth: AuthContext,
+    @Req() request: Request,
+  ): Promise<ConversationMessagesResponse> {
+    return this.conversations.listConversationMessages(
+      auth,
+      conversationId,
+      buildMutationMeta(request),
+    );
   }
 
   @Patch(':conversationId')
