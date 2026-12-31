@@ -1,12 +1,14 @@
 import {
   TASK_MAX_MODEL_CALLS,
   TASK_MAX_OUTPUT_TOKENS,
+  TASK_MAX_TOOL_CALLS,
   TASK_MODEL_REQUEST_TIMEOUT_MS,
   TASK_TIMEOUT_MS,
   TASK_UPSTREAM_IDLE_TIMEOUT_MS,
   type ModelCurrency,
   type ModelProviderAuthMode,
   type ModelProviderProtocol,
+  type PinnedSkillSnapshot,
   type TaskStatus,
   type TaskTerminationCategory,
   type TaskUsageSummary,
@@ -50,6 +52,7 @@ import {
   extractSafeAssistantText,
   type CompletedQaPair,
 } from './agent-prompt.js';
+import { SkillCatalogService } from './skill-catalog.service.js';
 import {
   EXECUTION_SHUTDOWN_BUDGET_MS,
   ExecutionLockService,
@@ -59,6 +62,11 @@ import {
   type TaskAborter,
   type TaskDispatcher,
 } from './task-admission.service.js';
+import {
+  ToolRegistry,
+  createGuardedAgentTools,
+  type SanitizedToolEvent,
+} from './tool-runtime.js';
 
 interface TaskSnapshotRow {
   id: string;
@@ -69,6 +77,7 @@ interface TaskSnapshotRow {
   execution_id: string | null;
   input_snapshot: {
     content: string;
+    effectiveContent?: string;
     action?: string;
     explicitSkillId?: string | null;
     historyMode?: string | null;
@@ -92,8 +101,10 @@ interface TaskSnapshotRow {
     outputPricePerMillion: string | null;
     cacheReadPricePerMillion: string | null;
     cacheWritePricePerMillion: string | null;
+    skill?: PinnedSkillSnapshot | null;
     budgets?: {
       maxModelCalls?: number;
+      maxToolCalls?: number;
       maxOutputTokens?: number;
       timeoutMs?: number;
     };
@@ -196,6 +207,9 @@ function mapErrorCodeToMessageKey(errorCode: string, category: TaskTerminationCa
     if (errorCode === 'USER_ACCESS_REVOKED') {
       return 'task.userAccessRevoked';
     }
+    if (errorCode === 'SKILL_INTEGRITY_FAILED') {
+      return 'task.skillIntegrityFailed';
+    }
     return 'task.securityTerminated';
   }
   switch (errorCode) {
@@ -243,6 +257,8 @@ export class AgentRunnerService
     @Inject(ModelUsageService) private readonly usageService: ModelUsageService,
     @Inject(PiAiClientService) private readonly piAi: PiAiClientService,
     @Inject(CLOCK) private readonly clock: Clock,
+    @Optional() @Inject(SkillCatalogService) private readonly skillCatalog?: SkillCatalogService,
+    @Optional() @Inject(ToolRegistry) private readonly toolRegistry?: ToolRegistry,
     @Optional()
     @Inject(SecurityInvalidationService)
     private readonly invalidation?: SecurityInvalidationService,
@@ -571,6 +587,79 @@ export class AgentRunnerService
         return msgId;
       });
 
+      // On-demand skill loading with strict SHA-256 & path containment re-verification.
+      let systemPrompt = PLAIN_CHAT_SYSTEM_PROMPT;
+      const effectiveUserContent = task.input_snapshot.effectiveContent ?? task.input_snapshot.content;
+      if (cfg.skill) {
+        if (!this.skillCatalog) {
+          guardedFailure = {
+            code: 'SKILL_INTEGRITY_FAILED',
+            messageKey: 'task.skillIntegrityFailed',
+            terminationCategory: 'security',
+            nextStatus: 'failed',
+          };
+          return await this.finalizeTask({
+            taskId: task.id,
+            conversationId: task.conversation_id,
+            executionId,
+            assistantMessageId,
+            nextStatus: 'failed',
+            terminationCategory: 'security',
+            reasonCode: guardedFailure.code,
+            errorCode: guardedFailure.code,
+            errorMessageKey: guardedFailure.messageKey,
+            assistantContent: '',
+            assistantStatus: 'hidden',
+            modelCallsUsed,
+            durationMs: this.clock.now().getTime() - startedMs,
+            usageSummary: {
+              usageAvailable: false,
+              inputTokens: null,
+              outputTokens: null,
+              cacheReadTokens: null,
+              cacheWriteTokens: null,
+              currency,
+              estimatedCost: null,
+            },
+          });
+        }
+        try {
+          const verifiedBody = this.skillCatalog.loadVerifiedSkillBody(cfg.skill);
+          systemPrompt = `${PLAIN_CHAT_SYSTEM_PROMPT}\n\n## Active Skill: ${cfg.skill.id}@${cfg.skill.version}\n\n${verifiedBody}`;
+        } catch {
+          guardedFailure = {
+            code: 'SKILL_INTEGRITY_FAILED',
+            messageKey: 'task.skillIntegrityFailed',
+            terminationCategory: 'security',
+            nextStatus: 'failed',
+          };
+          return await this.finalizeTask({
+            taskId: task.id,
+            conversationId: task.conversation_id,
+            executionId,
+            assistantMessageId,
+            nextStatus: 'failed',
+            terminationCategory: 'security',
+            reasonCode: guardedFailure.code,
+            errorCode: guardedFailure.code,
+            errorMessageKey: guardedFailure.messageKey,
+            assistantContent: '',
+            assistantStatus: 'hidden',
+            modelCallsUsed,
+            durationMs: this.clock.now().getTime() - startedMs,
+            usageSummary: {
+              usageAvailable: false,
+              inputTokens: null,
+              outputTokens: null,
+              cacheReadTokens: null,
+              cacheWriteTokens: null,
+              currency,
+              estimatedCost: null,
+            },
+          });
+        }
+      }
+
       // Load compliant completed Q&A history strictly scoped to this conversation and context epoch.
       const historyPairs =
         task.input_snapshot.historyMode === 'current_turn_only'
@@ -579,9 +668,9 @@ export class AgentRunnerService
 
       // Pre-flight context window enforcement (reserves output + safety margin, trims oldest whole pairs).
       const contextResult = buildModelContextMessages({
-        systemPrompt: PLAIN_CHAT_SYSTEM_PROMPT,
+        systemPrompt,
         historyPairs,
-        currentUserContent: task.input_snapshot.content,
+        currentUserContent: effectiveUserContent,
         contextWindowTokens: cfg.contextWindowTokens,
         maxOutputTokens,
         maxHistoryPairs: MAX_CONTEXT_QA_PAIRS,
@@ -970,6 +1059,24 @@ export class AgentRunnerService
         return out;
       };
 
+      const maxToolCalls = Math.min(cfg.budgets?.maxToolCalls ?? TASK_MAX_TOOL_CALLS, TASK_MAX_TOOL_CALLS);
+      const filteredSpecs = this.toolRegistry
+        ? this.toolRegistry.filterForTask({
+            permissions: ['chat.use'],
+            resourceScopes: [],
+            allowTestTools: process.env.NODE_ENV === 'test',
+          })
+        : [];
+      const guardedTools = createGuardedAgentTools({
+        specs: filteredSpecs,
+        permissions: () => ['chat.use'],
+        resourceScopes: () => [],
+        maxToolCalls,
+        reserveBudget: async (cap) => this.reserveToolCallBudget(task.id, executionId, cap),
+        recordEvent: async (evt) => this.recordToolEvent(task.conversation_id, task.id, evt),
+        signal: taskAbort.signal,
+      });
+
       const nowTs = Date.now();
       const contextMessages: AgentMessage[] = contextResult.messages
         .slice(0, -1)
@@ -994,14 +1101,14 @@ export class AgentRunnerService
 
       const context: AgentContext = {
         messages: contextMessages,
-        // Plain chat never loads business tools, data catalogs, or SQL tools.
-        tools: [],
+        // Production registry is empty (no data catalogs, SQL, shell, or arbitrary code tools).
+        tools: guardedTools.tools,
       };
 
       const prompts: AgentMessage[] = [
         {
           role: 'user',
-          content: task.input_snapshot.content,
+          content: effectiveUserContent,
           timestamp: nowTs,
         },
       ];
@@ -1028,6 +1135,7 @@ export class AgentRunnerService
           model: piModel,
           maxTokens: maxOutputTokens,
           convertToLlm: (messages) => messages,
+          beforeToolCall: guardedTools.beforeToolCall,
         },
         onEvent,
         taskAbort.signal,
@@ -1426,6 +1534,54 @@ export class AgentRunnerService
     return typeof used === 'number' ? used : null;
   }
 
+  private async reserveToolCallBudget(
+    taskId: string,
+    executionId: string,
+    maxToolCalls: number,
+  ): Promise<number | null> {
+    const rows = extractRows<{ tool_calls_used: number }>(
+      await this.db.query(
+        `UPDATE abi_agent_task
+         SET tool_calls_used = tool_calls_used + 1,
+             updated_at = $4
+         WHERE id = $1
+           AND execution_id = $2
+           AND status = 'running'
+           AND tool_calls_used < $3
+         RETURNING tool_calls_used`,
+        [taskId, executionId, maxToolCalls, this.clock.now().toISOString()],
+      ),
+    );
+    const used = rows[0]?.tool_calls_used;
+    return typeof used === 'number' ? used : null;
+  }
+
+  private async recordToolEvent(
+    conversationId: string,
+    taskId: string,
+    event: SanitizedToolEvent,
+  ): Promise<void> {
+    const nowIso = this.clock.now().toISOString();
+    await this.db.runInTransaction(async (manager) => {
+      const seqRows = extractRows<{ next_event_seq: number }>(
+        await manager.query(
+          `UPDATE abi_agent_task
+           SET next_event_seq = next_event_seq + 1,
+               updated_at = $2
+           WHERE id = $1
+           RETURNING next_event_seq`,
+          [taskId, nowIso],
+        ),
+      );
+      const seq = Number(seqRows[0]?.next_event_seq ?? 2) - 1;
+      await manager.query(
+        `INSERT INTO abi_agent_task_event (conversation_id, task_id, seq, event_type, payload, created_at)
+         VALUES ($1, $2, $3, $4, $5::jsonb, $6)`,
+        [conversationId, taskId, seq, event.eventType, JSON.stringify(event.payload), nowIso],
+      );
+    });
+  }
+
   private async finalizeTask(input: {
     readonly taskId: string;
     readonly conversationId: string;
@@ -1566,7 +1722,7 @@ function sanitizeAssistantMessage(message: AssistantMessage): AssistantMessage {
   return {
     ...message,
     content: Array.isArray(message.content)
-      ? message.content.filter((part) => part && part.type === 'text')
+      ? message.content.filter((part) => part && (part.type === 'text' || part.type === 'toolCall'))
       : [],
   };
 }

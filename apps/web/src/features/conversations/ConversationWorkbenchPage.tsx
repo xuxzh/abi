@@ -39,6 +39,7 @@ import {
 import {
   CONVERSATIONS_QUERY_KEY,
   DEFAULT_RECENT_CONVERSATIONS_QUERY,
+  SKILLS_QUERY_KEY,
   conversationDetailQueryKey,
   conversationMessagesQueryKey,
   conversationsListQueryKey,
@@ -46,6 +47,7 @@ import {
   fetchConversationDetail,
   fetchConversationMessages,
   fetchConversations,
+  fetchSkills,
   lookupTaskReceipt,
   renameConversation,
   sealTaskRequest,
@@ -183,6 +185,12 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
   const availableModelsQuery = useQuery({
     queryKey: AVAILABLE_MODELS_QUERY_KEY,
     queryFn: ({ signal }) => fetchAvailableModels(signal),
+    retry: false,
+  });
+
+  const skillsQuery = useQuery({
+    queryKey: SKILLS_QUERY_KEY,
+    queryFn: ({ signal }) => fetchSkills(signal),
     retry: false,
   });
 
@@ -550,6 +558,7 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
     : t('conversations:newChatTitle');
 
   const availableModels = availableModelsQuery.data?.items ?? [];
+  const availableSkills = skillsQuery.data?.items ?? [];
   const lastRecipient = messagesQuery.data?.lastRecipient ?? null;
   const lastModelId = messagesQuery.data?.lastModelId ?? null;
   const lastModelUnavailable =
@@ -1080,7 +1089,11 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
                     className="h-8 rounded-sm border border-border bg-background px-2 text-xs text-foreground"
                   >
                     <option value="">{t('conversations:skillNoneOption')}</option>
-                    <option value="structured-answer">structured-answer</option>
+                    {availableSkills.map((skill) => (
+                      <option key={skill.id} value={skill.id} title={skill.description}>
+                        {skill.id}
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>

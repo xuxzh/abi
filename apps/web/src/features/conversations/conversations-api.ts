@@ -4,6 +4,7 @@ import {
   ConversationMessagesResponseSchema,
   CreateConversationResponseSchema,
   SealRequestResponseSchema,
+  SkillListResponseSchema,
   SubmitTaskResponseSchema,
   TaskReceiptSchema,
   type ConversationDetail,
@@ -14,6 +15,7 @@ import {
   type CreateConversationResponse,
   type RenameConversationRequest,
   type SealRequestResponse,
+  type SkillListResponse,
   type SubmitTaskRequest,
   type SubmitTaskResponse,
   type TaskReceipt,
@@ -38,6 +40,15 @@ export function conversationDetailQueryKey(conversationId: string) {
 
 export function conversationMessagesQueryKey(conversationId: string) {
   return [...CONVERSATIONS_QUERY_KEY, 'messages', conversationId] as const;
+}
+
+export const SKILLS_QUERY_KEY = ['skills'] as const;
+
+export async function fetchSkills(signal?: AbortSignal): Promise<SkillListResponse> {
+  return fetchApiData('/api/v1/skills', SkillListResponseSchema, {
+    method: 'GET',
+    signal,
+  });
 }
 
 export async function fetchConversations(

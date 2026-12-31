@@ -41,6 +41,7 @@ COPY --from=builder --chown=node:node /repo/packages/shared/node_modules ./packa
 COPY --from=builder --chown=node:node /repo/apps/api/package.json ./apps/api/
 COPY --from=builder --chown=node:node /repo/apps/api/dist ./apps/api/dist
 COPY --from=builder --chown=node:node /repo/apps/api/node_modules ./apps/api/node_modules
+COPY --chown=node:node skills ./skills
 
 WORKDIR /repo/apps/api
 
