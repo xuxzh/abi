@@ -593,6 +593,9 @@ export const DataRetentionPurgeResponseSchema = z
     deletedModelUsage: z.number().int().min(0),
     rateBucketCutoff: z.string().datetime({ offset: true }),
     deletedRateBuckets: z.number().int().min(0),
+    explorationResultRetentionDays: z.number().int().min(1).max(90).optional(),
+    explorationResultCutoff: z.string().datetime({ offset: true }).optional(),
+    purgedExplorationResults: z.number().int().min(0).optional(),
   })
   .strict();
 export type DataRetentionPurgeResponse = z.infer<typeof DataRetentionPurgeResponseSchema>;

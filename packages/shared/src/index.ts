@@ -15,3 +15,4 @@ export * from './tasks.js';
 export * from './models.js';
 export * from './skills.js';
 export * from './semantics.js';
+export * from './exploration.js';

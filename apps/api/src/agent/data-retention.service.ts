@@ -1,5 +1,7 @@
 import {
   DEFAULT_SYSTEM_SETTINGS,
+  EXPLORATION_RESULT_DEFAULT_RETENTION_DAYS,
+  ExplorationResultRetentionDaysSchema,
   SystemSettingValueSchemas,
   type DataRetentionPurgeResponse,
 } from '@abi/shared';
@@ -29,6 +31,7 @@ interface RetentionPolicy {
   readonly conversationRetentionDays: number;
   readonly taskEventRetentionDays: number;
   readonly modelUsageRetentionDays: number;
+  readonly explorationResultRetentionDays: number;
 }
 
 @Injectable()
@@ -81,11 +84,12 @@ export class DataRetentionService implements OnModuleInit, OnModuleDestroy {
           'conversation.retentionDays',
           'taskEvent.retentionDays',
           'modelUsage.retentionDays',
+          'explorationResult.retentionDays',
         ],
       })
       .getMany();
 
-    const byKey = new Map(rows.map((r) => [r.key, r.value]));
+    const byKey = new Map<string, unknown>(rows.map((r) => [r.key, r.value]));
 
     const convParsed = SystemSettingValueSchemas['conversation.retentionDays'].safeParse(
       byKey.get('conversation.retentionDays'),
@@ -95,6 +99,9 @@ export class DataRetentionService implements OnModuleInit, OnModuleDestroy {
     );
     const usageParsed = SystemSettingValueSchemas['modelUsage.retentionDays'].safeParse(
       byKey.get('modelUsage.retentionDays'),
+    );
+    const explorationParsed = ExplorationResultRetentionDaysSchema.safeParse(
+      byKey.get('explorationResult.retentionDays'),
     );
 
     return {
@@ -107,6 +114,9 @@ export class DataRetentionService implements OnModuleInit, OnModuleDestroy {
       modelUsageRetentionDays: usageParsed.success
         ? usageParsed.data
         : DEFAULT_SYSTEM_SETTINGS['modelUsage.retentionDays'],
+      explorationResultRetentionDays: explorationParsed.success
+        ? explorationParsed.data
+        : EXPLORATION_RESULT_DEFAULT_RETENTION_DAYS,
     };
   }
 
@@ -133,6 +143,9 @@ export class DataRetentionService implements OnModuleInit, OnModuleDestroy {
     );
     const taskEventCutoff = new Date(now.getTime() - policy.taskEventRetentionDays * DAY_MS);
     const modelUsageCutoff = new Date(now.getTime() - policy.modelUsageRetentionDays * DAY_MS);
+    const explorationResultCutoff = new Date(
+      now.getTime() - policy.explorationResultRetentionDays * DAY_MS,
+    );
     const rateBucketCutoff = new Date(now.getTime());
 
     let deletedConversations = 0;
@@ -265,6 +278,36 @@ export class DataRetentionService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
+    let purgedExplorationResults = 0;
+    for (let i = 0; i < MAX_BATCHES_PER_RUN; i++) {
+      const purgedInBatch = await this.db.runInTransaction(async (manager) => {
+        const raw = await manager.query(
+          `WITH candidates AS (
+             SELECT r.id
+             FROM abi_exploration_query_result r
+             WHERE r.rows_purged_at IS NULL
+               AND (r.expires_at <= $1 OR r.created_at < $2)
+             ORDER BY r.expires_at ASC, r.id ASC
+             LIMIT $3
+             FOR UPDATE SKIP LOCKED
+           )
+           UPDATE abi_exploration_query_result r
+           SET rows = NULL,
+               rows_byte_size = 0,
+               rows_purged_at = $1
+           FROM candidates
+           WHERE r.id = candidates.id
+           RETURNING r.id`,
+          [now.toISOString(), explorationResultCutoff.toISOString(), rowBatchSize],
+        );
+        return unpackMutationRows<{ id: string }>(raw).length;
+      });
+      purgedExplorationResults += purgedInBatch;
+      if (purgedInBatch < rowBatchSize) {
+        break;
+      }
+    }
+
     const result: DataRetentionPurgeResponse = {
       conversationRetentionDays: policy.conversationRetentionDays,
       conversationCutoff: conversationCutoff.toISOString(),
@@ -278,6 +321,9 @@ export class DataRetentionService implements OnModuleInit, OnModuleDestroy {
       deletedModelUsage,
       rateBucketCutoff: rateBucketCutoff.toISOString(),
       deletedRateBuckets,
+      explorationResultRetentionDays: policy.explorationResultRetentionDays,
+      explorationResultCutoff: explorationResultCutoff.toISOString(),
+      purgedExplorationResults,
     };
 
     if (options.actor) {

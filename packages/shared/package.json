@@ -78,6 +78,10 @@
     "./semantics": {
       "types": "./dist/semantics.d.ts",
       "default": "./dist/semantics.js"
+    },
+    "./exploration": {
+      "types": "./dist/exploration.d.ts",
+      "default": "./dist/exploration.js"
     }
   },
   "scripts": {

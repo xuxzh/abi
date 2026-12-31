@@ -7,6 +7,9 @@ import { DataSourceApprovedColumnEntity } from './data-source-approved-column.en
 import { DataSourceSchemaSnapshotEntity } from './data-source-schema-snapshot.entity.js';
 import { DataSourceSecretEntity } from './data-source-secret.entity.js';
 import { DataSourceEntity } from './data-source.entity.js';
+import { ExplorationClarificationEntity } from './exploration-clarification.entity.js';
+import { ExplorationPresentationEntity } from './exploration-presentation.entity.js';
+import { ExplorationQueryResultEntity } from './exploration-query-result.entity.js';
 import { InstanceMetaEntity } from './instance-meta.entity.js';
 import { ModelProviderSecretEntity } from './model-provider-secret.entity.js';
 import { ModelProviderEntity } from './model-provider.entity.js';
@@ -36,6 +39,9 @@ export {
   DataSourceEntity,
   DataSourceSchemaSnapshotEntity,
   DataSourceSecretEntity,
+  ExplorationClarificationEntity,
+  ExplorationPresentationEntity,
+  ExplorationQueryResultEntity,
   InstanceMetaEntity,
   ModelEntity,
   ModelProviderEntity,
@@ -81,6 +87,9 @@ export const PLATFORM_ENTITIES = [
   AgentTaskEntity,
   AgentMessageEntity,
   AgentTaskEventEntity,
+  ExplorationQueryResultEntity,
+  ExplorationPresentationEntity,
+  ExplorationClarificationEntity,
   ModelProviderEntity,
   ModelProviderSecretEntity,
   ModelEntity,

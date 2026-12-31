@@ -26,7 +26,7 @@ function makeConfig(nodeEnv: AppConfig['nodeEnv'] = 'test'): AppConfig {
 }
 
 describe('DataRetentionService', () => {
-  it('falls back to ADR 0004 defaults (180d / 30d / 365d) when settings rows are missing', async () => {
+  it('falls back to defaults (180d / 30d / 365d / exploration 7d) when settings rows are missing', async () => {
     const db = {
       getRepository: vi.fn(() => ({
         createQueryBuilder: () => ({
@@ -46,7 +46,27 @@ describe('DataRetentionService', () => {
       conversationRetentionDays: 180,
       taskEventRetentionDays: 30,
       modelUsageRetentionDays: 365,
+      explorationResultRetentionDays: 7,
     });
+  });
+
+  it('clamps out-of-range explorationResult.retentionDays back to default 7 days', async () => {
+    const db = {
+      getRepository: vi.fn(() => ({
+        createQueryBuilder: () => ({
+          where: () => ({
+            getMany: async () => [{ key: 'explorationResult.retentionDays', value: 120 }],
+          }),
+        }),
+      })),
+    } as unknown as PlatformDatabaseService;
+    const clock: Clock = { now: () => new Date('2026-12-31T12:00:00.000Z') };
+    const audit = { recordOperation: vi.fn() } as unknown as AuditWriteService;
+
+    const service = new DataRetentionService(db, clock, makeConfig('test'), audit);
+    const policy = await service.getRetentionPolicy();
+
+    expect(policy.explorationResultRetentionDays).toBe(7);
   });
 
   it('uses configured retention days and stops batching when a batch returns fewer rows than batchSize', async () => {
@@ -67,6 +87,9 @@ describe('DataRetentionService', () => {
         if (sql.includes('DELETE FROM abi_agent_rate_bucket')) {
           return [[{ scope: 'task_admission' }], 1];
         }
+        if (sql.includes('UPDATE abi_exploration_query_result')) {
+          return [[{ id: 'r1' }, { id: 'r2' }], 2];
+        }
         return [];
       }),
     };
@@ -78,6 +101,7 @@ describe('DataRetentionService', () => {
               { key: 'conversation.retentionDays', value: 60 },
               { key: 'taskEvent.retentionDays', value: 14 },
               { key: 'modelUsage.retentionDays', value: 90 },
+              { key: 'explorationResult.retentionDays', value: 10 },
             ],
           }),
         }),
@@ -94,14 +118,17 @@ describe('DataRetentionService', () => {
     expect(result.conversationRetentionDays).toBe(60);
     expect(result.taskEventRetentionDays).toBe(14);
     expect(result.modelUsageRetentionDays).toBe(90);
+    expect(result.explorationResultRetentionDays).toBe(10);
     expect(result.deletedConversations).toBe(2);
     expect(result.skippedActiveConversations).toBe(1);
     expect(result.deletedTaskEvents).toBe(1);
     expect(result.deletedModelUsage).toBe(3);
     expect(result.deletedRateBuckets).toBe(1);
+    expect(result.purgedExplorationResults).toBe(2);
     expect(result.conversationCutoff).toBe('2026-11-01T12:00:00.000Z');
     expect(result.taskEventCutoff).toBe('2026-12-17T12:00:00.000Z');
     expect(result.modelUsageCutoff).toBe('2026-10-02T12:00:00.000Z');
+    expect(result.explorationResultCutoff).toBe('2026-12-21T12:00:00.000Z');
     expect(result.rateBucketCutoff).toBe('2026-12-31T12:00:00.000Z');
     expect(audit.recordOperation).not.toHaveBeenCalled();
   });
