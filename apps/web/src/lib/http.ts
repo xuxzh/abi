@@ -187,6 +187,23 @@ function buildHeaders(init: RequestInit | undefined, accessToken: string | null)
   return headers;
 }
 
+export function jsonRequestInit(
+  method: 'POST' | 'PUT' | 'PATCH' | 'DELETE',
+  body: unknown,
+  init?: Omit<RequestInit, 'method' | 'body'>,
+): RequestInit {
+  const headers = new Headers(init?.headers);
+  if (!headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  return {
+    ...init,
+    method,
+    headers,
+    body: JSON.stringify(body),
+  };
+}
+
 export async function fetchApiData<T extends z.ZodTypeAny>(
   path: string,
   dataSchema: T,

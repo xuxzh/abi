@@ -7,6 +7,7 @@ This document holds judgement-call standards checked during `/code-review`. Mech
 - When probing a saved connection while reusing its stored secret (ID provided, secret omitted), verify `host`/`port`/`username` match the stored config and reject TLS downgrade *before* decrypting the secret.
 - Treat discrete env vars (like `POSTGRES_*`) as an explicit override only when a non-empty value is supplied; empty-string template placeholders must not shadow a valid URL.
 - Redact secrets, tokens, and multi-dialect DB URLs before emitting errors to clients or stderr.
+- When translating network/outbound errors in a wrapper (e.g., `createSafeFetch`), preserve a sanitized failure classification (`cause: { code }`) for downstream retry policy without leaking host/port/secrets.
 
 ## Module Ownership Inside `apps/api/src/core`
 - Place cross-cutting helpers in neutral modules (`core/security/`, `core/database/postgres-version.ts`, `core/database/pg-helpers.ts`, `core/http/mutation-meta.ts`), not inside HTTP filters, the migration runner, or business modules. Reuse existing helpers (`toIsoString`, `isPgUniqueViolation`, `escapeLikePattern`, `unpackMutationRows`, `buildMutationMeta`) instead of reimplementing them locally.
@@ -20,6 +21,8 @@ This document holds judgement-call standards checked during `/code-review`. Mech
 - Clear auth/refresh cookies only on explicit auth rejection (`UnauthorizedException`), never on transient DB or server errors.
 - Keep in-memory rate-limit maps bounded against active-key floods (sweep expired entries, then evict oldest).
 - Keep user-facing `i18n` copy aligned with `GLOSSARY.md` (`User`, not `Account`).
+- Emit SSE terminal events and in-process invalidation notifications only *after* `runInTransaction` commits; return the event payload from the transaction callback so rollbacks never leak phantom events.
+- When aggregating usage or cost across multiple model attempts, mark the summary `partial` or `unknown` if any attempt lacks usage/price; never silently omit missing attempts.
 
 ## Tests & Evidence
 - Integration tests must require an explicit isolated test DB env var (`ABI_TEST_DB_URL`) and strip ambient discrete DB env vars (`POSTGRES_*`) when spawning child CLI processes.
