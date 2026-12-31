@@ -1,4 +1,4 @@
-import type { PendingSubmissionRecord, TaskReceipt } from '@abi/shared';
+import type { DataSourceScope, PendingSubmissionRecord, TaskReceipt } from '@abi/shared';
 import { create } from 'zustand';
 import { registerFeatureStoreResetter } from '@/stores/session-reset';
 import {
@@ -21,12 +21,16 @@ export interface ConversationDraftState {
   readonly draft: string;
   readonly selectedModelId: string | null;
   readonly selectedSkillId: string | null;
+  readonly dataSourceScope: DataSourceScope;
+  readonly dataSourceScopeExplicit: boolean;
 }
 
 export const EMPTY_CONVERSATION_DRAFT: ConversationDraftState = {
   draft: '',
   selectedModelId: null,
   selectedSkillId: null,
+  dataSourceScope: { mode: 'none' },
+  dataSourceScopeExplicit: false,
 };
 
 interface ConversationStoreState {
@@ -39,6 +43,7 @@ interface ConversationStoreState {
   setDraft: (conversationKey: string, draft: string) => void;
   setSelectedModelId: (conversationKey: string, modelId: string | null) => void;
   setSelectedSkillId: (conversationKey: string, skillId: string | null) => void;
+  setDataSourceScope: (conversationKey: string, scope: DataSourceScope) => void;
   ensurePendingNewCreationId: () => string;
   clearPendingNewCreationId: () => void;
   migrateDraft: (fromKey: string, toKey: string) => void;
@@ -99,6 +104,19 @@ export const useConversationStore = create<ConversationStoreState>((set, get) =>
         [conversationKey]: {
           ...getDraftOrEmpty(state.draftsByKey, conversationKey),
           selectedSkillId,
+        },
+      },
+    }));
+  },
+
+  setDataSourceScope: (conversationKey, dataSourceScope) => {
+    set((state) => ({
+      draftsByKey: {
+        ...state.draftsByKey,
+        [conversationKey]: {
+          ...getDraftOrEmpty(state.draftsByKey, conversationKey),
+          dataSourceScope,
+          dataSourceScopeExplicit: true,
         },
       },
     }));

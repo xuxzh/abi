@@ -1,4 +1,5 @@
 import {
+  CancelTaskResponseSchema,
   ConversationDetailSchema,
   ConversationListResponseSchema,
   ConversationMessagesResponseSchema,
@@ -8,6 +9,7 @@ import {
   SubmitTaskResponseSchema,
   TaskReceiptSchema,
   TaskSnapshotResponseSchema,
+  type CancelTaskResponse,
   type ConversationDetail,
   type ConversationListQuery,
   type ConversationListResponse,
@@ -252,6 +254,21 @@ export async function submitConversationTask(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(request),
+      signal,
+    },
+  );
+}
+
+export async function cancelConversationTask(
+  conversationId: string,
+  taskId: string,
+  signal?: AbortSignal,
+): Promise<CancelTaskResponse> {
+  return fetchApiData(
+    `/api/v1/conversations/${encodeURIComponent(conversationId)}/tasks/${encodeURIComponent(taskId)}/cancel`,
+    CancelTaskResponseSchema,
+    {
+      method: 'POST',
       signal,
     },
   );

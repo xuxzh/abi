@@ -3,14 +3,18 @@ import {
   isActiveTaskStatus,
   isSameModelRecipient,
   isTerminalTaskStatus,
+  type AnalysisPresentation,
   type AvailableModelItem,
   type ConfirmedRecipient,
+  type DataSourceScope,
+  type ExplorationClarification,
+  type SubmitClarificationResponse,
   type TaskAction,
   type TaskSummaryItem,
 } from '@abi/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
-import { Check, Copy, MessageSquarePlus, Pencil, Play, RotateCw, Send, X } from 'lucide-react';
+import { Check, Copy, MessageSquarePlus, Pencil, Play, RotateCw, Send, Square, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -32,6 +36,11 @@ import {
 import { cn } from '@/lib/cn';
 import { StaleSessionError } from '@/lib/http';
 import { useAuthStore } from '@/stores/auth-store';
+import { AnalysisWorkspacePanel, WORKSPACE_DEFAULT_WIDTH } from './AnalysisWorkspacePanel';
+import { ConfirmedContextBar } from './ConfirmedContextBar';
+import { DataSourceScopeSelector } from './DataSourceScopeSelector';
+import { ExplorationClarificationCard } from './ExplorationClarificationCard';
+import { ExplorationPresentationCard } from './ExplorationPresentationCard';
 import { SafeMarkdown } from './SafeMarkdown';
 import {
   EMPTY_CONVERSATION_DRAFT,
@@ -42,6 +51,7 @@ import {
   CONVERSATIONS_QUERY_KEY,
   DEFAULT_RECENT_CONVERSATIONS_QUERY,
   SKILLS_QUERY_KEY,
+  cancelConversationTask,
   conversationDetailQueryKey,
   conversationMessagesQueryKey,
   conversationsListQueryKey,
@@ -58,10 +68,24 @@ import {
   submitTask,
   syncConversationIntoCaches,
 } from './conversations-api';
+import {
+  EXPLORATION_SOURCES_QUERY_KEY,
+  clearConfirmedContext,
+  confirmedContextQueryKey,
+  explorationSummaryQueryKey,
+  fetchAuthorizedExplorationSources,
+  fetchConversationExploration,
+} from './exploration-api';
+import type {
+  RenderPresentationActions,
+  RenderTableActions,
+} from './exploration-slots';
 import { subscribeToTaskEvents, type TaskSseSubscriptionHandle } from './task-sse-client';
 
 interface ConversationWorkbenchPageProps {
   readonly conversationId?: string;
+  readonly renderPresentationActions?: RenderPresentationActions;
+  readonly renderTableActions?: RenderTableActions;
 }
 
 function resolveTaskErrorKey(errorMessageKey: string | null): string {
@@ -123,7 +147,11 @@ function CopyAnswerButton({ text }: { readonly text: string }) {
   );
 }
 
-export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbenchPageProps) {
+export function ConversationWorkbenchPage({
+  conversationId,
+  renderPresentationActions,
+  renderTableActions,
+}: ConversationWorkbenchPageProps) {
   const { t } = useTranslation(['conversations', 'common']);
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -135,6 +163,7 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
   const setDraft = useConversationStore((state) => state.setDraft);
   const setSelectedModelId = useConversationStore((state) => state.setSelectedModelId);
   const setSelectedSkillId = useConversationStore((state) => state.setSelectedSkillId);
+  const setDataSourceScope = useConversationStore((state) => state.setDataSourceScope);
   const ensurePendingNewCreationId = useConversationStore(
     (state) => state.ensurePendingNewCreationId,
   );
@@ -153,6 +182,9 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
     (state) => state.clearPendingSubmissionState,
   );
   const currentUserId = useAuthStore((state) => state.user?.id ?? null);
+  const canUseDataSources = useAuthStore((state) =>
+    Boolean(state.user?.permissions.includes('data_source.use')),
+  );
 
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleInput, setTitleInput] = useState('');
@@ -169,13 +201,19 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
     readonly relatedTaskId: string;
     readonly content: string;
   } | null>(null);
+  const [expandedPresentationId, setExpandedPresentationId] = useState<string | null>(null);
+  const [workspaceWidth, setWorkspaceWidth] = useState<number>(WORKSPACE_DEFAULT_WIDTH);
+  const [dismissedClarificationIds, setDismissedClarificationIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const draftInputRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Hydrate strict ID-only recovery metadata from sessionStorage for the active user.
   useEffect(() => {
     hydratePendingSubmission(currentUserId);
   }, [currentUserId, hydratePendingSubmission]);
 
-  // Reset inline rename editor and switch confirmation when navigating to a different conversation.
+  // Reset inline rename editor, switch confirmation, and workspace drawer on conversation change.
   useEffect(() => {
     setEditingTitle(false);
     setTitleInput('');
@@ -184,6 +222,8 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
     setPendingSwitchModel(null);
     setConfirmedSwitch(null);
     setPendingTaskAction(null);
+    setExpandedPresentationId(null);
+    setDismissedClarificationIds(new Set());
   }, [conversationId]);
 
   const listQuery = useQuery({
@@ -204,6 +244,22 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
     retry: false,
   });
 
+  const authorizedSourcesQuery = useQuery({
+    queryKey: EXPLORATION_SOURCES_QUERY_KEY,
+    queryFn: ({ signal }) => fetchAuthorizedExplorationSources(signal),
+    enabled: canUseDataSources,
+    retry: false,
+  });
+
+  const explorationQuery = useQuery({
+    queryKey: conversationId
+      ? explorationSummaryQueryKey(conversationId)
+      : ['conversations', 'exploration', 'none'],
+    queryFn: ({ signal }) => fetchConversationExploration(conversationId!, signal),
+    enabled: Boolean(conversationId),
+    retry: false,
+  });
+
   const detailQuery = useQuery({
     queryKey: conversationId
       ? conversationDetailQueryKey(conversationId)
@@ -217,6 +273,7 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
     readonly taskId: string;
     readonly text: string;
     readonly pollingFallback: boolean;
+    readonly explorationStatus: string | null;
   } | null>(null);
   const sessionGeneration = useAuthStore((s) => s.sessionGeneration);
 
@@ -241,6 +298,80 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
     conversationId && detailQuery.data && detailQuery.data.id === conversationId
       ? detailQuery.data
       : null;
+
+  const authorizedSources = useMemo(
+    () => authorizedSourcesQuery.data ?? [],
+    [authorizedSourcesQuery.data],
+  );
+
+  const explorationSummary =
+    conversationId && explorationQuery.data?.conversationId === conversationId
+      ? explorationQuery.data
+      : null;
+
+  const effectiveDataSourceScope: DataSourceScope = useMemo(() => {
+    if (draftState.dataSourceScopeExplicit) {
+      return draftState.dataSourceScope;
+    }
+    if (explorationSummary) {
+      if (
+        explorationSummary.activeDataSourceMode === 'single' &&
+        explorationSummary.activeDataSourceId
+      ) {
+        return { mode: 'single', dataSourceId: explorationSummary.activeDataSourceId };
+      }
+      if (explorationSummary.activeDataSourceMode === 'authorized_all') {
+        return { mode: 'authorized_all' };
+      }
+    }
+    return { mode: 'none' };
+  }, [draftState.dataSourceScopeExplicit, draftState.dataSourceScope, explorationSummary]);
+
+  const presentationsByTaskId = useMemo(() => {
+    const map = new Map<string, AnalysisPresentation[]>();
+    for (const pres of explorationSummary?.presentations ?? []) {
+      const list = map.get(pres.taskId) ?? [];
+      list.push(pres);
+      map.set(pres.taskId, list);
+    }
+    return map;
+  }, [explorationSummary?.presentations]);
+
+  const clarificationsByTaskId = useMemo(() => {
+    const map = new Map<string, ExplorationClarification[]>();
+    for (const clar of explorationSummary?.clarifications ?? []) {
+      const list = map.get(clar.taskId) ?? [];
+      list.push(clar);
+      map.set(clar.taskId, list);
+    }
+    return map;
+  }, [explorationSummary?.clarifications]);
+
+  const allPresentations = useMemo(
+    () => explorationSummary?.presentations ?? [],
+    [explorationSummary?.presentations],
+  );
+
+  const taskIdsWithAssistantMessage = useMemo(() => {
+    const set = new Set<string>();
+    for (const msg of messagesQuery.data?.messages ?? []) {
+      if (msg.role === 'assistant') set.add(msg.taskId);
+    }
+    return set;
+  }, [messagesQuery.data?.messages]);
+
+  const orphanPresentations = useMemo(
+    () => allPresentations.filter((p) => !taskIdsWithAssistantMessage.has(p.taskId)),
+    [allPresentations, taskIdsWithAssistantMessage],
+  );
+
+  const orphanClarifications = useMemo(
+    () =>
+      (explorationSummary?.clarifications ?? []).filter(
+        (c) => !taskIdsWithAssistantMessage.has(c.taskId),
+      ),
+    [explorationSummary?.clarifications, taskIdsWithAssistantMessage],
+  );
 
   const taskById = useMemo(() => {
     const map = new Map<string, TaskSummaryItem>();
@@ -289,7 +420,12 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
     const initialText = existingAssistant?.content ?? '';
     const initialLastSeq = existingAssistant?.coveredEventSeq ?? 0;
 
-    setStreamingState({ taskId: activeTaskId, text: initialText, pollingFallback: false });
+    setStreamingState({
+      taskId: activeTaskId,
+      text: initialText,
+      pollingFallback: false,
+      explorationStatus: null,
+    });
 
     const sub = subscribeToTaskEvents({
       conversationId,
@@ -302,9 +438,55 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
         if (event.event === 'message.delta') {
           setStreamingState((prev) => {
             if (!prev || prev.taskId !== activeTaskId) {
-              return { taskId: activeTaskId, text: event.payload.delta, pollingFallback: false };
+              return {
+                taskId: activeTaskId,
+                text: event.payload.delta,
+                pollingFallback: false,
+                explorationStatus: null,
+              };
             }
             return { ...prev, text: prev.text + event.payload.delta, pollingFallback: false };
+          });
+        } else if (event.event === 'exploration.query_executed') {
+          setStreamingState((prev) =>
+            prev && prev.taskId === activeTaskId
+              ? {
+                  ...prev,
+                  explorationStatus: t('conversations:explorationStatusQueryExecuted', {
+                    rows: event.payload.rowCount,
+                    ms: event.payload.durationMs,
+                  }),
+                }
+              : prev,
+          );
+          void queryClient.invalidateQueries({
+            queryKey: explorationSummaryQueryKey(conversationId),
+          });
+        } else if (event.event === 'exploration.presentation_ready') {
+          setStreamingState((prev) =>
+            prev && prev.taskId === activeTaskId
+              ? {
+                  ...prev,
+                  explorationStatus: t('conversations:explorationStatusPresentationReady', {
+                    title: event.payload.title,
+                  }),
+                }
+              : prev,
+          );
+          void queryClient.invalidateQueries({
+            queryKey: explorationSummaryQueryKey(conversationId),
+          });
+        } else if (event.event === 'exploration.clarification_requested') {
+          setStreamingState((prev) =>
+            prev && prev.taskId === activeTaskId
+              ? {
+                  ...prev,
+                  explorationStatus: t('conversations:explorationStatusClarificationRequested'),
+                }
+              : prev,
+          );
+          void queryClient.invalidateQueries({
+            queryKey: explorationSummaryQueryKey(conversationId),
           });
         }
       },
@@ -324,6 +506,9 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
             void queryClient.invalidateQueries({
               queryKey: conversationMessagesQueryKey(conversationId),
             });
+            void queryClient.invalidateQueries({
+              queryKey: explorationSummaryQueryKey(conversationId),
+            });
             return {
               coveredEventSeq: snapshot.coveredEventSeq,
               terminal: true,
@@ -333,6 +518,7 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
             taskId: activeTaskId,
             text: snapshot.message?.content ?? '',
             pollingFallback: false,
+            explorationStatus: null,
           });
           return {
             coveredEventSeq: snapshot.coveredEventSeq,
@@ -350,6 +536,12 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
         void queryClient.invalidateQueries({
           queryKey: conversationMessagesQueryKey(conversationId),
         });
+        void queryClient.invalidateQueries({
+          queryKey: explorationSummaryQueryKey(conversationId),
+        });
+        void queryClient.invalidateQueries({
+          queryKey: confirmedContextQueryKey(conversationId),
+        });
       },
       onSecurityTerminated: () => {
         if (disposed || useAuthStore.getState().sessionGeneration !== expectedGen) {
@@ -358,6 +550,9 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
         setStreamingState(null);
         void queryClient.invalidateQueries({
           queryKey: conversationMessagesQueryKey(conversationId),
+        });
+        void queryClient.invalidateQueries({
+          queryKey: explorationSummaryQueryKey(conversationId),
         });
       },
       onForbidden: () => {
@@ -394,6 +589,9 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
         void queryClient.invalidateQueries({
           queryKey: conversationMessagesQueryKey(conversationId),
         });
+        void queryClient.invalidateQueries({
+          queryKey: explorationSummaryQueryKey(conversationId),
+        });
       },
     });
     sseSubscriptionRef.current = sub;
@@ -405,7 +603,7 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
         sseSubscriptionRef.current = null;
       }
     };
-  }, [conversationId, activeTaskId, queryClient, sessionGeneration]);
+  }, [conversationId, activeTaskId, queryClient, sessionGeneration, t]);
 
   const createMutation = useMutation({
     mutationFn: async (variables: {
@@ -451,6 +649,8 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
       readonly skillId: string | null;
       readonly historyMode?: 'include_history' | 'current_turn_only';
       readonly confirmedRecipient?: ConfirmedRecipient | null;
+      readonly dataSourceScope?: DataSourceScope;
+      readonly clarificationResponse?: SubmitClarificationResponse;
       readonly clientCreationId?: string;
       readonly clientRequestId: string;
       readonly sessionGeneration: number;
@@ -477,6 +677,10 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
         ...(variables.confirmedRecipient
           ? { confirmedRecipient: variables.confirmedRecipient }
           : {}),
+        ...(variables.dataSourceScope ? { dataSourceScope: variables.dataSourceScope } : {}),
+        ...(variables.clarificationResponse
+          ? { clarificationResponse: variables.clarificationResponse }
+          : {}),
       });
 
       return { convId, createdConversation, submitted };
@@ -494,17 +698,78 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
         clearPendingNewCreationId();
         setDraft(NEW_CONVERSATION_KEY, '');
         setDraft(result.convId, '');
+        if (variables.dataSourceScope) {
+          setDataSourceScope(result.convId, variables.dataSourceScope);
+        }
         void queryClient.invalidateQueries({ queryKey: [...CONVERSATIONS_QUERY_KEY, 'list'] });
         void navigate({
           to: '/workspace/$conversationId',
           params: { conversationId: result.convId },
           replace: true,
         });
-      } else if ((variables.action ?? 'send') === 'send') {
+      } else if ((variables.action ?? 'send') === 'send' && !variables.clarificationResponse) {
         setDraft(result.convId, '');
       }
       void queryClient.invalidateQueries({
         queryKey: conversationMessagesQueryKey(result.convId),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: explorationSummaryQueryKey(result.convId),
+      });
+      if (variables.historyMode === 'current_turn_only' || variables.clarificationResponse) {
+        void queryClient.invalidateQueries({
+          queryKey: confirmedContextQueryKey(result.convId),
+        });
+      }
+    },
+    onError: (error, variables) => {
+      if (useAuthStore.getState().sessionGeneration !== variables.sessionGeneration) {
+        return;
+      }
+      setActionError(error instanceof Error ? error.message : String(error));
+    },
+  });
+
+  const cancelTaskMutation = useMutation({
+    mutationFn: async (variables: {
+      readonly conversationId: string;
+      readonly taskId: string;
+      readonly sessionGeneration: number;
+    }) => {
+      return cancelConversationTask(variables.conversationId, variables.taskId);
+    },
+    onSuccess: (_, variables) => {
+      if (useAuthStore.getState().sessionGeneration !== variables.sessionGeneration) {
+        return;
+      }
+      void queryClient.invalidateQueries({
+        queryKey: conversationMessagesQueryKey(variables.conversationId),
+      });
+    },
+    onError: (error, variables) => {
+      if (useAuthStore.getState().sessionGeneration !== variables.sessionGeneration) {
+        return;
+      }
+      setActionError(error instanceof Error ? error.message : String(error));
+    },
+  });
+
+  const clearContextMutation = useMutation({
+    mutationFn: async (variables: {
+      readonly conversationId: string;
+      readonly sessionGeneration: number;
+    }) => {
+      return clearConfirmedContext(variables.conversationId);
+    },
+    onSuccess: (_, variables) => {
+      if (useAuthStore.getState().sessionGeneration !== variables.sessionGeneration) {
+        return;
+      }
+      void queryClient.invalidateQueries({
+        queryKey: explorationSummaryQueryKey(variables.conversationId),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: confirmedContextQueryKey(variables.conversationId),
       });
     },
     onError: (error, variables) => {
@@ -556,6 +821,13 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
     });
   }
 
+  function resolveScopeForSubmission(): DataSourceScope | undefined {
+    if (effectiveDataSourceScope.mode !== 'none' || draftState.dataSourceScopeExplicit) {
+      return effectiveDataSourceScope;
+    }
+    return undefined;
+  }
+
   function handleSendMessage(): void {
     const content = draftState.draft;
     if (!content.trim() || sendMutation.isPending || hasActiveTask) return;
@@ -565,6 +837,7 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
       confirmedSwitch && draftState.selectedModelId === confirmedSwitch.modelId
         ? confirmedSwitch
         : null;
+    const scopeToSend = resolveScopeForSubmission();
     sendMutation.mutate({
       targetConversationId: conversationId,
       action: 'send',
@@ -577,10 +850,50 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
             confirmedRecipient: matchingConfirmation.confirmedRecipient,
           }
         : {}),
+      ...(scopeToSend ? { dataSourceScope: scopeToSend } : {}),
       clientCreationId,
       clientRequestId: crypto.randomUUID(),
       sessionGeneration: useAuthStore.getState().sessionGeneration,
     });
+  }
+
+  function handleClarificationSubmit(
+    payload: SubmitClarificationResponse,
+    displayText: string,
+  ): void {
+    if (!conversationId || sendMutation.isPending || hasActiveTask) return;
+    setActionError(null);
+    const matchingConfirmation =
+      confirmedSwitch && draftState.selectedModelId === confirmedSwitch.modelId
+        ? confirmedSwitch
+        : null;
+    const scopeToSend = resolveScopeForSubmission();
+    sendMutation.mutate({
+      targetConversationId: conversationId,
+      action: 'send',
+      content: displayText,
+      modelId: draftState.selectedModelId,
+      skillId: draftState.selectedSkillId,
+      ...(matchingConfirmation
+        ? {
+            historyMode: matchingConfirmation.historyMode,
+            confirmedRecipient: matchingConfirmation.confirmedRecipient,
+          }
+        : {}),
+      ...(scopeToSend ? { dataSourceScope: scopeToSend } : {}),
+      clarificationResponse: payload,
+      clientRequestId: crypto.randomUUID(),
+      sessionGeneration: useAuthStore.getState().sessionGeneration,
+    });
+  }
+
+  function handleSkipClarification(clarificationId: string): void {
+    setDismissedClarificationIds((prev) => {
+      const next = new Set(prev);
+      next.add(clarificationId);
+      return next;
+    });
+    draftInputRef.current?.focus();
   }
 
   function handleRelatedTaskAction(
@@ -614,6 +927,7 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
       }
     }
 
+    const scopeToSend = resolveScopeForSubmission();
     sendMutation.mutate({
       targetConversationId: conversationId,
       action,
@@ -627,6 +941,7 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
             confirmedRecipient: matchingConfirmation.confirmedRecipient,
           }
         : {}),
+      ...(scopeToSend ? { dataSourceScope: scopeToSend } : {}),
       clientRequestId: crypto.randomUUID(),
       sessionGeneration: useAuthStore.getState().sessionGeneration,
     });
@@ -832,6 +1147,7 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
       setPendingSwitchModel(null);
       setPendingTaskAction(null);
       setConfirmedSwitch(null);
+      const scopeToSend = resolveScopeForSubmission();
       sendMutation.mutate({
         targetConversationId: conversationId,
         action: actionToRun.action,
@@ -841,6 +1157,7 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
         skillId: draftState.selectedSkillId,
         historyMode,
         confirmedRecipient: recipient,
+        ...(scopeToSend ? { dataSourceScope: scopeToSend } : {}),
         clientRequestId: crypto.randomUUID(),
         sessionGeneration: useAuthStore.getState().sessionGeneration,
       });
@@ -854,8 +1171,17 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
     setPendingSwitchModel(null);
   }
 
+  const activeWorkspacePresentation = expandedPresentationId
+    ? allPresentations.find((p) => p.id === expandedPresentationId) ?? null
+    : null;
+
   return (
-    <div className="mx-auto flex h-full w-full max-w-6xl gap-4">
+    <div
+      className={cn(
+        'mx-auto flex h-full w-full gap-4',
+        activeWorkspacePresentation ? 'max-w-[1600px]' : 'max-w-6xl',
+      )}
+    >
       <aside
         aria-label={t('conversations:recentListLabel')}
         className="flex w-64 shrink-0 flex-col gap-3 rounded-sm border border-border bg-card p-3"
@@ -911,7 +1237,7 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
         </div>
       </aside>
 
-      <section className="flex flex-1 flex-col gap-4">
+      <section className="flex min-w-0 flex-1 flex-col gap-4">
         <Card className="flex flex-1 flex-col">
           <CardHeader className="border-b border-split pb-3">
             {editingTitle && activeConversation ? (
@@ -1225,11 +1551,53 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
                       <Alert variant="destructive">{t('conversations:hiddenBySecurity')}</Alert>
                     ) : isStreaming && !displayContent ? (
                       <p className="text-sm text-muted-foreground">
-                        {t('conversations:taskRunningHint')}
+                        {streamingState?.taskId === msg.taskId && streamingState.explorationStatus
+                          ? streamingState.explorationStatus
+                          : t('conversations:taskRunningHint')}
                       </p>
                     ) : displayContent ? (
                       <SafeMarkdown content={displayContent} />
                     ) : null}
+
+                    {isStreaming &&
+                      !isHidden &&
+                      displayContent &&
+                      streamingState?.taskId === msg.taskId &&
+                      streamingState.explorationStatus && (
+                        <div className="text-xs text-muted-foreground">
+                          <Badge variant="outline" className="text-[11px]">
+                            {streamingState.explorationStatus}
+                          </Badge>
+                        </div>
+                      )}
+
+                    {!isHidden &&
+                      (presentationsByTaskId.get(msg.taskId) ?? []).map((presentation) => (
+                        <ExplorationPresentationCard
+                          key={presentation.id}
+                          presentation={presentation}
+                          mode="inline"
+                          isExpandedInWorkspace={expandedPresentationId === presentation.id}
+                          onExpandWorkspace={() => setExpandedPresentationId(presentation.id)}
+                          onCollapseWorkspace={() => setExpandedPresentationId(null)}
+                          renderPresentationActions={renderPresentationActions}
+                          renderTableActions={renderTableActions}
+                        />
+                      ))}
+
+                    {!isHidden &&
+                      (clarificationsByTaskId.get(msg.taskId) ?? [])
+                        .filter((c) => c.status !== 'open' || !dismissedClarificationIds.has(c.id))
+                        .map((clarification) => (
+                          <ExplorationClarificationCard
+                            key={clarification.id}
+                            clarification={clarification}
+                            disabled={hasActiveTask}
+                            submitting={sendMutation.isPending}
+                            onSubmit={handleClarificationSubmit}
+                            onSkip={() => handleSkipClarification(clarification.id)}
+                          />
+                        ))}
 
                     {isFailed && task && (
                       <Alert variant="destructive">
@@ -1289,6 +1657,26 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
                         )}
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
+                        {isStreaming && task && conversationId && (
+                          <Button
+                            type="button"
+                            variant="destructive"
+                            size="sm"
+                            disabled={task.status === 'cancelling' || cancelTaskMutation.isPending}
+                            onClick={() =>
+                              cancelTaskMutation.mutate({
+                                conversationId,
+                                taskId: task.id,
+                                sessionGeneration: useAuthStore.getState().sessionGeneration,
+                              })
+                            }
+                          >
+                            <Square className="h-3 w-3" aria-hidden="true" />
+                            {task.status === 'cancelling' || cancelTaskMutation.isPending
+                              ? t('conversations:cancellingTaskButton')
+                              : t('conversations:cancelTaskButton')}
+                          </Button>
+                        )}
                         {canContinue && task && (
                           <Button
                             type="button"
@@ -1327,9 +1715,50 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
                   </div>
                 );
               })}
+
+              {orphanPresentations.map((presentation) => (
+                <div key={presentation.id} className="mr-auto w-full max-w-[92%]">
+                  <ExplorationPresentationCard
+                    presentation={presentation}
+                    mode="inline"
+                    isExpandedInWorkspace={expandedPresentationId === presentation.id}
+                    onExpandWorkspace={() => setExpandedPresentationId(presentation.id)}
+                    onCollapseWorkspace={() => setExpandedPresentationId(null)}
+                    renderPresentationActions={renderPresentationActions}
+                    renderTableActions={renderTableActions}
+                  />
+                </div>
+              ))}
+
+              {orphanClarifications
+                .filter((c) => c.status !== 'open' || !dismissedClarificationIds.has(c.id))
+                .map((clarification) => (
+                  <div key={clarification.id} className="mr-auto w-full max-w-[92%]">
+                    <ExplorationClarificationCard
+                      clarification={clarification}
+                      disabled={hasActiveTask}
+                      submitting={sendMutation.isPending}
+                      onSubmit={handleClarificationSubmit}
+                      onSkip={() => handleSkipClarification(clarification.id)}
+                    />
+                  </div>
+                ))}
             </div>
 
             <div className="space-y-3 border-t border-split pt-4">
+              {conversationId && explorationSummary && (
+                <ConfirmedContextBar
+                  context={explorationSummary.confirmedContext}
+                  clearing={clearContextMutation.isPending}
+                  onClear={() =>
+                    clearContextMutation.mutate({
+                      conversationId,
+                      sessionGeneration: useAuthStore.getState().sessionGeneration,
+                    })
+                  }
+                />
+              )}
+
               {lastModelUnavailable && (
                 <Alert variant="destructive">
                   {t('conversations:modelReconfirmationNotice')}
@@ -1405,6 +1834,15 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
                 </div>
               )}
 
+              <DataSourceScopeSelector
+                canUseDataSources={canUseDataSources}
+                authorizedSources={authorizedSources}
+                sourcesLoaded={authorizedSourcesQuery.isSuccess}
+                scope={effectiveDataSourceScope}
+                disabled={isSending || hasActiveTask}
+                onChange={(nextScope) => setDataSourceScope(activeKey, nextScope)}
+              />
+
               <div className="flex flex-wrap gap-3">
                 <div className="flex items-center gap-2">
                   <Label
@@ -1462,11 +1900,16 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
                   {t('conversations:draftLabel')}
                 </Label>
                 <textarea
+                  ref={draftInputRef}
                   id="conversation-draft-input"
                   rows={3}
                   value={draftState.draft}
                   onChange={(event) => setDraft(activeKey, event.target.value)}
-                  placeholder={t('conversations:draftPlaceholder')}
+                  placeholder={
+                    effectiveDataSourceScope.mode === 'none'
+                      ? t('conversations:draftPlaceholder')
+                      : t('conversations:draftPlaceholderExplore')
+                  }
                   className="w-full resize-none rounded-sm border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
                 />
                 <div className="flex items-center justify-between gap-2">
@@ -1509,6 +1952,19 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
           </CardContent>
         </Card>
       </section>
+
+      {activeWorkspacePresentation && (
+        <AnalysisWorkspacePanel
+          presentations={allPresentations}
+          activePresentationId={activeWorkspacePresentation.id}
+          width={workspaceWidth}
+          onWidthChange={setWorkspaceWidth}
+          onSelectPresentation={setExpandedPresentationId}
+          onClose={() => setExpandedPresentationId(null)}
+          renderPresentationActions={renderPresentationActions}
+          renderTableActions={renderTableActions}
+        />
+      )}
     </div>
   );
 }
