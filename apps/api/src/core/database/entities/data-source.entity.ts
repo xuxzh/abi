@@ -1,6 +1,7 @@
 import type {
   ConnectionVerificationStatus,
   DataSourceDialect,
+  DataSourceEgressPolicy,
   DataSourceStatus,
   DialectErrorCode,
 } from '@abi/shared';
@@ -28,6 +29,12 @@ export class DataSourceEntity {
 
   @Column({ name: 'is_demo', type: 'boolean', default: false })
   isDemo!: boolean;
+
+  @Column({ name: 'egress_policy', type: 'varchar', length: 32, default: 'controlled_aggregate' })
+  egressPolicy!: DataSourceEgressPolicy;
+
+  @Column({ name: 'allow_export', type: 'boolean', default: true })
+  allowExport!: boolean;
 
   @Column({ type: 'varchar', length: 253 })
   host!: string;

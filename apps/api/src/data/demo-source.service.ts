@@ -1,7 +1,8 @@
-import type {
-  DemoSourceProvisionResponse,
-  DemoSourceRemoveResponse,
-  SnapshotTable,
+import {
+  isSensitiveColumnName,
+  type DemoSourceProvisionResponse,
+  type DemoSourceRemoveResponse,
+  type SnapshotTable,
 } from '@abi/shared';
 import { Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
 import pg from 'pg';
@@ -317,6 +318,8 @@ export class DemoSourceService {
             schemaName: ref.schema,
             tableName: ref.table,
             columnName: ref.column,
+            egressMode: isSensitiveColumnName(ref.column) ? 'block_egress' : 'inherit',
+            maskingRule: null,
             approvedBy: actor.userId,
             approvedAt: now,
           })),

@@ -1,8 +1,10 @@
 import {
+  DEFAULT_DATA_SOURCE_EGRESS_POLICY,
   defaultDialectSchema,
   type ConnectionVerificationStatus,
   type CreateDataSourceRequest,
   type DataSourceDialect,
+  type DataSourceEgressPolicy,
   type DataSourceListQuery,
   type DataSourceListResponse,
   type DataSourceStatus,
@@ -56,6 +58,8 @@ interface DataSourceDbRow {
   dialect: DataSourceDialect;
   status: DataSourceStatus;
   is_demo: boolean;
+  egress_policy: DataSourceEgressPolicy;
+  allow_export: boolean;
   host: string;
   port: number;
   database_name: string;
@@ -171,6 +175,8 @@ const DATA_SOURCE_COLUMNS = `
   ds.dialect,
   ds.status,
   ds.is_demo,
+  ds.egress_policy,
+  ds.allow_export,
   ds.host,
   ds.port,
   ds.database_name,
@@ -202,6 +208,8 @@ function rowToSummarySource(row: DataSourceDbRow): DataSourceSummarySource {
     dialect: row.dialect,
     status: row.status,
     isDemo: row.is_demo,
+    egressPolicy: row.egress_policy,
+    allowExport: Boolean(row.allow_export),
     host: row.host,
     port: row.port,
     databaseName: row.database_name,
@@ -230,6 +238,8 @@ function entityToSummarySource(entity: DataSourceEntity): DataSourceSummarySourc
     dialect: entity.dialect,
     status: entity.status,
     isDemo: entity.isDemo,
+    egressPolicy: entity.egressPolicy,
+    allowExport: entity.allowExport,
     host: entity.host,
     port: entity.port,
     databaseName: entity.databaseName,
@@ -453,6 +463,8 @@ export class DataSourcesService {
           dialect: input.dialect,
           status: 'active',
           isDemo: false,
+          egressPolicy: input.egressPolicy ?? DEFAULT_DATA_SOURCE_EGRESS_POLICY,
+          allowExport: input.allowExport ?? true,
           host: input.connectionConfig.host,
           port: input.connectionConfig.port,
           databaseName: input.connectionConfig.database,
@@ -535,6 +547,8 @@ export class DataSourcesService {
             tlsAllowSelfSigned: created.tlsAllowSelfSigned,
             connectTimeoutMs: created.connectTimeoutMs,
             poolMax: created.poolMax,
+            egressPolicy: created.egressPolicy,
+            allowExport: created.allowExport,
             hasPassword,
           },
         },
@@ -618,8 +632,16 @@ export class DataSourcesService {
       const nextConnectTimeoutMs =
         input.connectionConfig?.connectTimeoutMs ?? existing.connect_timeout_ms;
       const nextPoolMax = input.connectionConfig?.poolMax ?? existing.pool_max;
+      const nextEgressPolicy = input.egressPolicy ?? existing.egress_policy;
+      const nextAllowExport = input.allowExport ?? Boolean(existing.allow_export);
+      const egressPolicyChanged =
+        input.egressPolicy !== undefined && input.egressPolicy !== existing.egress_policy;
+      const allowExportChanged =
+        input.allowExport !== undefined && input.allowExport !== Boolean(existing.allow_export);
       if (connectionChanged) changedFields.push('connectionConfig');
       if (passwordUpdated) changedFields.push('password');
+      if (egressPolicyChanged) changedFields.push('egressPolicy');
+      if (allowExportChanged) changedFields.push('allowExport');
 
       await this.db.query(
         `UPDATE abi_data_source
@@ -634,13 +656,15 @@ export class DataSourcesService {
            tls_allow_self_signed = $8,
            connect_timeout_ms = $9,
            pool_max = $10,
+           egress_policy = $11,
+           allow_export = $12,
            config_version = config_version + 1,
-           connection_verification_status = CASE WHEN $11::boolean THEN 'unverified' ELSE connection_verification_status END,
-           last_test_error_code = CASE WHEN $11::boolean THEN NULL ELSE last_test_error_code END,
-           read_only_verified = CASE WHEN $11::boolean THEN false ELSE read_only_verified END,
-           updated_by = $12,
-           updated_at = $13
-         WHERE id = $14`,
+           connection_verification_status = CASE WHEN $13::boolean THEN 'unverified' ELSE connection_verification_status END,
+           last_test_error_code = CASE WHEN $13::boolean THEN NULL ELSE last_test_error_code END,
+           read_only_verified = CASE WHEN $13::boolean THEN false ELSE read_only_verified END,
+           updated_by = $14,
+           updated_at = $15
+         WHERE id = $16`,
         [
           nextName,
           nextHost,
@@ -652,6 +676,8 @@ export class DataSourcesService {
           nextTlsAllowSelfSigned,
           nextConnectTimeoutMs,
           nextPoolMax,
+          nextEgressPolicy,
+          nextAllowExport,
           shouldDrainPool,
           actor.userId,
           now,
@@ -705,6 +731,18 @@ export class DataSourcesService {
             dialect: existing.dialect,
             changedFields,
             passwordUpdated,
+            ...(egressPolicyChanged
+              ? {
+                  previousEgressPolicy: existing.egress_policy,
+                  nextEgressPolicy,
+                }
+              : {}),
+            ...(allowExportChanged
+              ? {
+                  previousAllowExport: Boolean(existing.allow_export),
+                  nextAllowExport,
+                }
+              : {}),
             ...(connectionChanged
               ? {
                   host: nextHost,
