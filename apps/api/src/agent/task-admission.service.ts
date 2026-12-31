@@ -32,6 +32,7 @@ import {
 } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
 import { CLOCK, type Clock } from '../core/clock/clock.js';
+import { unpackMutationRows } from '../core/database/pg-helpers.js';
 import { PlatformDatabaseService } from '../core/database/platform-database.service.js';
 import type { MutationAuditMeta } from '../core/http/mutation-meta.js';
 import type { AuthContext } from '../identity/index.js';
@@ -238,16 +239,6 @@ function toTaskReceipt(row: TaskRow): TaskReceipt {
     action: row.action,
     reasonCode: row.reason_code,
   };
-}
-
-function extractRows<T>(result: unknown): T[] {
-  if (!Array.isArray(result)) {
-    return [];
-  }
-  if (result.length === 2 && Array.isArray(result[0]) && typeof result[1] === 'number') {
-    return result[0] as T[];
-  }
-  return result as T[];
 }
 
 interface TaskCancelRow extends TaskRow {
@@ -1197,7 +1188,7 @@ export class TaskAdmissionService implements OnModuleDestroy {
             Number(task.next_event_seq),
             this.streams?.getNextMinSeq(taskId) ?? 1,
           );
-          const updated = extractRows<TaskCancelRow>(
+          const updated = unpackMutationRows<TaskCancelRow>(
             await manager.query(
               `UPDATE abi_agent_task
                SET status = 'cancelled',
@@ -1284,7 +1275,7 @@ export class TaskAdmissionService implements OnModuleDestroy {
             Number(task.next_event_seq),
             this.streams?.getNextMinSeq(taskId) ?? 1,
           );
-          const updated = extractRows<TaskCancelRow>(
+          const updated = unpackMutationRows<TaskCancelRow>(
             await manager.query(
               `UPDATE abi_agent_task
                SET status = 'cancelling',
@@ -1448,8 +1439,8 @@ export class TaskAdmissionService implements OnModuleDestroy {
    */
   async forceFinalizeCancellingTask(conversationId: string, taskId: string): Promise<boolean> {
     const nowIso = this.clock.now().toISOString();
-    return this.db.runInTransaction(async (manager) => {
-      const updated = extractRows<{
+    const outcome = await this.db.runInTransaction(async (manager) => {
+      const updated = unpackMutationRows<{
         id: string;
         assistant_message_id: string | null;
         next_event_seq: number;
@@ -1472,7 +1463,7 @@ export class TaskAdmissionService implements OnModuleDestroy {
       );
       const row = updated[0];
       if (!row) {
-        return false;
+        return { finalized: false as const };
       }
 
       const eventSeq = Number(row.next_event_seq) - 1;
@@ -1520,21 +1511,32 @@ export class TaskAdmissionService implements OnModuleDestroy {
         ],
       );
 
-      if (row.termination_category === 'security') {
-        this.streams?.terminateTaskForSecurity(taskId, conversationId);
-      } else {
-        this.streams?.publishPersistedEvent({
-          conversationId,
-          taskId,
-          seq: eventSeq,
-          eventType: 'task.cancelled',
-          payload: gracePayload,
-          at: nowIso,
-        });
-      }
-
-      return true;
+      return {
+        finalized: true as const,
+        isSecurity: row.termination_category === 'security',
+        eventSeq,
+        gracePayload,
+      };
     });
+
+    if (!outcome.finalized) {
+      return false;
+    }
+
+    if (outcome.isSecurity) {
+      this.streams?.terminateTaskForSecurity(taskId, conversationId);
+    } else {
+      this.streams?.publishPersistedEvent({
+        conversationId,
+        taskId,
+        seq: outcome.eventSeq,
+        eventType: 'task.cancelled',
+        payload: outcome.gracePayload,
+        at: nowIso,
+      });
+    }
+
+    return true;
   }
 
   /**
@@ -1543,7 +1545,7 @@ export class TaskAdmissionService implements OnModuleDestroy {
    */
   async claimTask(taskId: string, executionId: string): Promise<ClaimedTask | null> {
     const nowIso = this.clock.now().toISOString();
-    const updated = extractRows<TaskRow>(
+    const updated = unpackMutationRows<TaskRow>(
       await this.db.query(
         `UPDATE abi_agent_task
          SET status = 'running',
@@ -1606,7 +1608,7 @@ export class TaskAdmissionService implements OnModuleDestroy {
     const nowIso = this.clock.now().toISOString();
 
     return this.db.runInTransaction(async (manager) => {
-      const updated = extractRows<TaskRow>(
+      const updated = unpackMutationRows<TaskRow>(
         await manager.query(
           `UPDATE abi_agent_task
            SET status = $4,

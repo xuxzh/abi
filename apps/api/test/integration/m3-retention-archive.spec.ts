@@ -20,6 +20,7 @@ import cookieParser from 'cookie-parser';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { DataRetentionService } from '../../src/agent/data-retention.service.js';
+import { TASK_DISPATCHER } from '../../src/agent/task-admission.service.js';
 import { AppModule } from '../../src/app.module.js';
 import { CLOCK, type Clock } from '../../src/core/clock/clock.js';
 import { APP_CONFIG, type AppConfig } from '../../src/core/config/app-config.js';
@@ -28,6 +29,7 @@ import { PlatformDatabaseService } from '../../src/core/database/platform-databa
 import { requestContextMiddleware } from '../../src/core/http/request-context.middleware.js';
 import { PasswordService } from '../../src/identity/password.service.js';
 import { AuditWriteService } from '../../src/system/audit/audit-write.service.js';
+import { resetPlatformTables } from './helpers/reset-m3-tables.js';
 
 const { Pool } = pg;
 const TEST_DB_URL = process.env.ABI_TEST_DB_URL?.trim();
@@ -86,22 +88,7 @@ describe('M3-17 Conversation archive, delete cascade & tiered retention (real PG
     await adminPool.query(
       'UPDATE abi_instance_meta SET bootstrapped_at = NULL, bootstrapped_by_user_id = NULL, bootstrap_token_hash = NULL WHERE id = 1',
     );
-    await adminPool.query('DELETE FROM abi_model_usage');
-    await adminPool.query('DELETE FROM abi_agent_rate_bucket');
-    await adminPool.query('DELETE FROM abi_agent_request_seal');
-    await adminPool.query('DELETE FROM abi_agent_task_event');
-    await adminPool.query('DELETE FROM abi_agent_message');
-    await adminPool.query('DELETE FROM abi_agent_task');
-    await adminPool.query('DELETE FROM abi_agent_conversation');
-    await adminPool.query('DELETE FROM abi_resource_grant');
-    await adminPool.query('DELETE FROM abi_model');
-    await adminPool.query('DELETE FROM abi_model_provider');
-    await adminPool.query('DELETE FROM abi_user_session');
-    await adminPool.query('DELETE FROM abi_role_member');
-    await adminPool.query('DELETE FROM abi_role WHERE is_builtin = false');
-    await adminPool.query('DELETE FROM abi_operation_audit_log');
-    await adminPool.query('DELETE FROM abi_access_log');
-    await adminPool.query('DELETE FROM abi_user');
+    await resetPlatformTables(adminPool);
     await adminPool.query(
       `INSERT INTO abi_system_setting (key, value, version, updated_by, updated_at)
        VALUES
@@ -226,6 +213,8 @@ describe('M3-17 Conversation archive, delete cascade & tiered retention (real PG
       .useValue(makeConfig('test'))
       .overrideProvider(CLOCK)
       .useValue(testClock)
+      .overrideProvider(TASK_DISPATCHER)
+      .useValue({ dispatch: () => undefined })
       .compile();
 
     app = moduleRef.createNestApplication();

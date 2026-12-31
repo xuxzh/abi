@@ -32,8 +32,11 @@ import {
   Patch,
   Post,
   Query,
+  Req,
   UseGuards,
 } from '@nestjs/common';
+import type { Request } from 'express';
+import { buildMutationMeta } from '../core/http/mutation-meta.js';
 import { ZodValidationPipe } from '../core/http/zod-validation.pipe.js';
 import { CurrentAuth, type AuthContext } from '../identity/auth-context.js';
 import { AuthGuard } from '../identity/auth.guard.js';
@@ -67,8 +70,9 @@ export class ModelProvidersController {
   createProvider(
     @CurrentAuth() auth: AuthContext,
     @Body(new ZodValidationPipe(CreateModelProviderRequestSchema)) body: CreateModelProviderRequest,
+    @Req() request: Request,
   ): Promise<ModelProviderSummary> {
-    return this.service.createProvider(auth.userId, body);
+    return this.service.createProvider(auth.userId, body, buildMutationMeta(request));
   }
 
   @Patch('model-providers/:id')
@@ -76,8 +80,9 @@ export class ModelProvidersController {
     @CurrentAuth() auth: AuthContext,
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body(new ZodValidationPipe(UpdateModelProviderRequestSchema)) body: UpdateModelProviderRequest,
+    @Req() request: Request,
   ): Promise<ModelProviderSummary> {
-    return this.service.updateProvider(auth.userId, id, body);
+    return this.service.updateProvider(auth.userId, id, body, buildMutationMeta(request));
   }
 
   @Post('model-providers/:id/test')
@@ -87,8 +92,9 @@ export class ModelProvidersController {
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body(new ZodValidationPipe(TestModelProviderConnectionRequestSchema))
     body: TestModelProviderConnectionRequest,
+    @Req() request: Request,
   ): Promise<TestModelProviderConnectionResponse> {
-    return this.service.testProviderConnection(auth.userId, id, body);
+    return this.service.testProviderConnection(auth.userId, id, body, buildMutationMeta(request));
   }
 
   @Post('model-providers/:id/disable')
@@ -96,8 +102,9 @@ export class ModelProvidersController {
   disableProvider(
     @CurrentAuth() auth: AuthContext,
     @Param('id', new ParseUUIDPipe()) id: string,
+    @Req() request: Request,
   ): Promise<ModelProviderSummary> {
-    return this.service.setProviderStatus(auth.userId, id, 'disabled');
+    return this.service.setProviderStatus(auth.userId, id, 'disabled', buildMutationMeta(request));
   }
 
   @Post('model-providers/:id/enable')
@@ -105,8 +112,9 @@ export class ModelProvidersController {
   enableProvider(
     @CurrentAuth() auth: AuthContext,
     @Param('id', new ParseUUIDPipe()) id: string,
+    @Req() request: Request,
   ): Promise<ModelProviderSummary> {
-    return this.service.setProviderStatus(auth.userId, id, 'active');
+    return this.service.setProviderStatus(auth.userId, id, 'active', buildMutationMeta(request));
   }
 
   @Post('model-providers/:id/archive')
@@ -114,8 +122,9 @@ export class ModelProvidersController {
   archiveProvider(
     @CurrentAuth() auth: AuthContext,
     @Param('id', new ParseUUIDPipe()) id: string,
+    @Req() request: Request,
   ): Promise<ArchiveModelProviderResponse> {
-    return this.service.archiveProvider(auth.userId, id);
+    return this.service.archiveProvider(auth.userId, id, buildMutationMeta(request));
   }
 
   @Get('model-providers/:providerId/models')
@@ -131,8 +140,9 @@ export class ModelProvidersController {
     @CurrentAuth() auth: AuthContext,
     @Param('providerId', new ParseUUIDPipe()) providerId: string,
     @Body(new ZodValidationPipe(CreateModelRequestSchema)) body: CreateModelRequest,
+    @Req() request: Request,
   ): Promise<ModelSummary> {
-    return this.service.createModel(auth.userId, providerId, body);
+    return this.service.createModel(auth.userId, providerId, body, buildMutationMeta(request));
   }
 
   @Get('models')
@@ -152,8 +162,9 @@ export class ModelProvidersController {
     @CurrentAuth() auth: AuthContext,
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body(new ZodValidationPipe(UpdateModelRequestSchema)) body: UpdateModelRequest,
+    @Req() request: Request,
   ): Promise<ModelSummary> {
-    return this.service.updateModel(auth.userId, id, body);
+    return this.service.updateModel(auth.userId, id, body, buildMutationMeta(request));
   }
 
   @Post('models/:id/disable')
@@ -161,8 +172,9 @@ export class ModelProvidersController {
   disableModel(
     @CurrentAuth() auth: AuthContext,
     @Param('id', new ParseUUIDPipe()) id: string,
+    @Req() request: Request,
   ): Promise<ModelSummary> {
-    return this.service.setModelStatus(auth.userId, id, 'disabled');
+    return this.service.setModelStatus(auth.userId, id, 'disabled', buildMutationMeta(request));
   }
 
   @Post('models/:id/enable')
@@ -170,8 +182,9 @@ export class ModelProvidersController {
   enableModel(
     @CurrentAuth() auth: AuthContext,
     @Param('id', new ParseUUIDPipe()) id: string,
+    @Req() request: Request,
   ): Promise<ModelSummary> {
-    return this.service.setModelStatus(auth.userId, id, 'active');
+    return this.service.setModelStatus(auth.userId, id, 'active', buildMutationMeta(request));
   }
 
   @Post('models/:id/archive')
@@ -179,8 +192,9 @@ export class ModelProvidersController {
   archiveModel(
     @CurrentAuth() auth: AuthContext,
     @Param('id', new ParseUUIDPipe()) id: string,
+    @Req() request: Request,
   ): Promise<ModelSummary> {
-    return this.service.archiveModel(auth.userId, id);
+    return this.service.archiveModel(auth.userId, id, buildMutationMeta(request));
   }
 
   @Post('models/:id/probe')
@@ -190,7 +204,8 @@ export class ModelProvidersController {
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body(new ZodValidationPipe(RunModelCapabilityProbeRequestSchema))
     body: RunModelCapabilityProbeRequest,
+    @Req() request: Request,
   ): Promise<RunModelCapabilityProbeResponse> {
-    return this.capabilityProbeService.runProbe(auth.userId, id, body);
+    return this.capabilityProbeService.runProbe(auth.userId, id, body, buildMutationMeta(request));
   }
 }

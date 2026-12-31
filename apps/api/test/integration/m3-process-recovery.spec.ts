@@ -20,6 +20,7 @@ import { AppModule } from '../../src/app.module.js';
 import { APP_CONFIG, type AppConfig } from '../../src/core/config/app-config.js';
 import { applyMigrations } from '../../src/core/database/migration-runner.js';
 import { PasswordService } from '../../src/identity/password.service.js';
+import { resetPlatformTables } from './helpers/reset-m3-tables.js';
 
 const { Pool } = pg;
 const TEST_DB_URL = process.env.ABI_TEST_DB_URL?.trim();
@@ -152,21 +153,7 @@ describe('M3-10 Single-process execution lock & shutdown/restart recovery (real 
       await new Promise<void>((r) => mockServer!.close(() => r()));
       mockServer = null;
     }
-    await adminPool.query('DELETE FROM abi_agent_task_event');
-    await adminPool.query('DELETE FROM abi_agent_message');
-    await adminPool.query('DELETE FROM abi_agent_task');
-    await adminPool.query('DELETE FROM abi_model_usage');
-    await adminPool.query('DELETE FROM abi_agent_rate_bucket');
-    await adminPool.query('DELETE FROM abi_agent_conversation');
-    await adminPool.query('DELETE FROM abi_resource_grant');
-    await adminPool.query('DELETE FROM abi_model');
-    await adminPool.query('DELETE FROM abi_model_provider_secret');
-    await adminPool.query('DELETE FROM abi_model_provider');
-    await adminPool.query('DELETE FROM abi_user_session');
-    await adminPool.query('DELETE FROM abi_role_member');
-    await adminPool.query('DELETE FROM abi_operation_audit_log');
-    await adminPool.query('DELETE FROM abi_access_log');
-    await adminPool.query('DELETE FROM abi_user');
+    await resetPlatformTables(adminPool, { resetInstanceMeta: false });
   });
 
   async function seedUserAndModel(baseUrl: string): Promise<{

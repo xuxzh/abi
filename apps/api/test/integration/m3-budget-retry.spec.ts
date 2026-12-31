@@ -20,6 +20,7 @@ import { APP_CONFIG, type AppConfig } from '../../src/core/config/app-config.js'
 import { applyMigrations } from '../../src/core/database/migration-runner.js';
 import { requestContextMiddleware } from '../../src/core/http/request-context.middleware.js';
 import { PasswordService } from '../../src/identity/password.service.js';
+import { resetPlatformTables } from './helpers/reset-m3-tables.js';
 import {
   ModelUsageService,
   summarizeModelCostsByCurrency,
@@ -181,25 +182,7 @@ describe('M3-15 Execution Budget, Controlled Retry & Exact Cost (real PG 18 + re
     mockHandler = (_req, res) => {
       sendOpenAiSse(res, 'OK', { prompt_tokens: 1000, completion_tokens: 200 });
     };
-    await adminPool.query(`
-      DELETE FROM abi_agent_task_event;
-      DELETE FROM abi_agent_message;
-      DELETE FROM abi_agent_task;
-      DELETE FROM abi_agent_request_seal;
-      DELETE FROM abi_agent_conversation;
-      DELETE FROM abi_model_usage;
-      DELETE FROM abi_agent_rate_bucket;
-      DELETE FROM abi_resource_grant;
-      DELETE FROM abi_model;
-      DELETE FROM abi_model_provider_secret;
-      DELETE FROM abi_model_provider;
-      DELETE FROM abi_user_session_refresh_history;
-      DELETE FROM abi_user_session;
-      DELETE FROM abi_role_member;
-      DELETE FROM abi_operation_audit_log;
-      DELETE FROM abi_access_log;
-      DELETE FROM abi_user;
-    `);
+    await resetPlatformTables(adminPool, { resetInstanceMeta: false });
     // Reset budget settings to Q43 defaults, version 1
     await adminPool.query(`
       UPDATE abi_system_setting SET version = 1, updated_by = NULL, value = CASE key

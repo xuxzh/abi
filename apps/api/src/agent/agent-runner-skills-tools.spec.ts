@@ -292,6 +292,11 @@ function createRunnerHarness(options: {
     new SystemClock(),
     options.skillCatalog,
     options.toolRegistry,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    config,
   );
 
   return {

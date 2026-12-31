@@ -23,6 +23,7 @@ import { PlatformDatabaseService } from '../../src/core/database/platform-databa
 import { requestContextMiddleware } from '../../src/core/http/request-context.middleware.js';
 import { PasswordService } from '../../src/identity/password.service.js';
 import { ModelProbeRateLimiterService } from '../../src/models/model-probe-rate-limiter.service.js';
+import { resetPlatformTables } from './helpers/reset-m3-tables.js';
 
 const { Pool } = pg;
 const TEST_DB_URL = process.env.ABI_TEST_DB_URL?.trim();
@@ -242,9 +243,7 @@ describe('M3-5 Pi AI dual-protocol & Capability Probe (real PG 18)', () => {
   });
 
   beforeEach(async () => {
-    await adminPool.query(
-      `TRUNCATE abi_model_usage, abi_agent_rate_bucket, abi_agent_conversation, abi_model_provider_secret, abi_model, abi_model_provider, abi_operation_audit_log, abi_access_log, abi_user_session_refresh_history, abi_user_session, abi_role_member, abi_role_permission, abi_role, abi_user CASCADE`,
-    );
+    await resetPlatformTables(adminPool, { resetInstanceMeta: false });
   });
 
   afterEach(async () => {

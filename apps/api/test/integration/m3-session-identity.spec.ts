@@ -15,6 +15,7 @@ import { APP_CONFIG, type AppConfig } from '../../src/core/config/app-config.js'
 import { applyMigrations, loadMigrationFiles } from '../../src/core/database/migration-runner.js';
 import { requestContextMiddleware } from '../../src/core/http/request-context.middleware.js';
 import { sha256Hex } from '../../src/identity/token.util.js';
+import { resetPlatformTables } from './helpers/reset-m3-tables.js';
 
 const { Pool } = pg;
 const TEST_DB_URL = process.env.ABI_TEST_DB_URL?.trim();
@@ -109,17 +110,7 @@ describe('M3-1 (Q42) stable session identity, refresh rotation history & replay 
   }
 
   async function resetInstanceState(): Promise<void> {
-    await adminPool.query('DELETE FROM abi_access_log');
-    await adminPool.query('DELETE FROM abi_operation_audit_log');
-    await adminPool.query('DELETE FROM abi_resource_grant');
-    await adminPool.query('DELETE FROM abi_user_invitation');
-    await adminPool.query('DELETE FROM abi_user_session_refresh_history');
-    await adminPool.query('DELETE FROM abi_user_session');
-    await adminPool.query('DELETE FROM abi_role_member');
-    await adminPool.query(
-      'UPDATE abi_instance_meta SET bootstrapped_at = NULL, bootstrapped_by_user_id = NULL, bootstrap_token_hash = NULL WHERE id = 1',
-    );
-    await adminPool.query('DELETE FROM abi_user');
+    await resetPlatformTables(adminPool);
   }
 
   async function bootstrapAdmin(baseUrl: string, password = 'StrongPassword!99') {

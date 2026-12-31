@@ -220,6 +220,15 @@ export function classifyOutboundIpAddress(rawIp: string): OutboundIpClassificati
   return 'blocked';
 }
 
+const PRE_CONNECT_ERROR_CODES = new Set([
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'EADDRNOTAVAIL',
+]);
+
 function isLoopbackHostname(hostname: string): boolean {
   const lower = hostname.trim().toLowerCase().replace(/\.$/, '');
   return lower === 'localhost' || lower.endsWith('.localhost');
@@ -529,7 +538,14 @@ export class ModelOutboundGuardService {
         });
       }
 
-      if (reqUrl.username !== '' || reqUrl.password !== '' || reqUrl.hash !== '') {
+      const isAllowedAnthropicBetaQuery =
+        reqUrl.search === '?beta=true' && reqUrl.pathname.endsWith('/messages');
+      if (
+        reqUrl.username !== '' ||
+        reqUrl.password !== '' ||
+        (reqUrl.search !== '' && !isAllowedAnthropicBetaQuery) ||
+        reqUrl.hash !== ''
+      ) {
         throw new BadRequestException({
           errorCode: 'VALIDATION_ERROR',
           messageKey: 'modelProvider.invalidBaseUrl',
@@ -765,11 +781,18 @@ export class ModelOutboundGuardService {
               error.code === 'SELF_SIGNED_CERT_IN_CHAIN' ||
               error.code === 'CERT_HAS_EXPIRED' ||
               error.code === 'ERR_SSL_WRONG_VERSION_NUMBER');
+          const sanitizedCause =
+            typeof error.code === 'string' && PRE_CONNECT_ERROR_CODES.has(error.code)
+              ? { code: error.code }
+              : undefined;
           reject(
-            new BadRequestException({
-              errorCode: 'VALIDATION_ERROR',
-              messageKey: isTlsError ? 'modelProvider.tlsFailed' : 'modelProvider.connectionFailed',
-            }),
+            new BadRequestException(
+              {
+                errorCode: 'VALIDATION_ERROR',
+                messageKey: isTlsError ? 'modelProvider.tlsFailed' : 'modelProvider.connectionFailed',
+              },
+              sanitizedCause ? { cause: sanitizedCause } : undefined,
+            ),
           );
         });
 

@@ -33,6 +33,7 @@ import {
 import type { EntityManager } from 'typeorm';
 import { PlatformDatabaseService } from '../core/database/platform-database.service.js';
 import { unpackMutationRows } from '../core/database/pg-helpers.js';
+import type { MutationAuditMeta } from '../core/http/mutation-meta.js';
 import { currentTraceId } from '../core/http/request-context.js';
 import { SecurityInvalidationService } from '../core/runtime/security-invalidation.service.js';
 import { AuditWriteService } from '../system/audit/audit-write.service.js';
@@ -305,6 +306,7 @@ export class ModelProvidersService {
   async createProvider(
     actorUserId: string,
     input: CreateModelProviderRequest,
+    meta?: MutationAuditMeta,
   ): Promise<ModelProviderSummary> {
     const validatedTarget = await this.outboundGuard.validateTarget({
       baseUrl: input.baseUrl,
@@ -352,6 +354,7 @@ export class ModelProvidersService {
           resourceId: providerId,
           outcome: 'allowed',
           traceId: currentTraceId(),
+          ...(meta ? { httpMethod: meta.httpMethod, httpPath: meta.httpPath, ipAddress: meta.ipAddress, userAgent: meta.userAgent } : {}),
           detail: {
             name: input.name,
             protocol: input.protocol,
@@ -375,6 +378,7 @@ export class ModelProvidersService {
     actorUserId: string,
     id: string,
     input: UpdateModelProviderRequest,
+    meta?: MutationAuditMeta,
   ): Promise<ModelProviderSummary> {
     let invocationChanged = false;
     const result = await this.db.runInTransaction(async (manager) => {
@@ -497,6 +501,7 @@ export class ModelProvidersService {
           resourceId: id,
           outcome: 'allowed',
           traceId: currentTraceId(),
+          ...(meta ? { httpMethod: meta.httpMethod, httpPath: meta.httpPath, ipAddress: meta.ipAddress, userAgent: meta.userAgent } : {}),
           detail: {
             name: nextName,
             protocol: nextProtocol,
@@ -531,6 +536,7 @@ export class ModelProvidersService {
     actorUserId: string,
     id: string,
     input: TestModelProviderConnectionRequest,
+    _meta?: MutationAuditMeta,
   ): Promise<TestModelProviderConnectionResponse> {
     const existing = await this.getProviderRowOrThrow(id);
     if (existing.status === 'archived') {
@@ -645,6 +651,7 @@ export class ModelProvidersService {
     actorUserId: string,
     id: string,
     targetStatus: 'active' | 'disabled',
+    meta?: MutationAuditMeta,
   ): Promise<ModelProviderSummary> {
     const result = await this.db.runInTransaction(async (manager) => {
       const existing = await this.getProviderRowOrThrow(id, manager, true);
@@ -671,6 +678,7 @@ export class ModelProvidersService {
           resourceId: id,
           outcome: 'allowed',
           traceId: currentTraceId(),
+          ...(meta ? { httpMethod: meta.httpMethod, httpPath: meta.httpPath, ipAddress: meta.ipAddress, userAgent: meta.userAgent } : {}),
           detail: {
             previousStatus: existing.status,
             nextStatus: targetStatus,
@@ -692,7 +700,11 @@ export class ModelProvidersService {
     return result;
   }
 
-  async archiveProvider(actorUserId: string, id: string): Promise<ArchiveModelProviderResponse> {
+  async archiveProvider(
+    actorUserId: string,
+    id: string,
+    meta?: MutationAuditMeta,
+  ): Promise<ArchiveModelProviderResponse> {
     let didArchive = false;
     const result = await this.db.runInTransaction(async (manager) => {
       const existing = await this.getProviderRowOrThrow(id, manager, true);
@@ -790,6 +802,7 @@ export class ModelProvidersService {
           resourceId: id,
           outcome: 'allowed',
           traceId: currentTraceId(),
+          ...(meta ? { httpMethod: meta.httpMethod, httpPath: meta.httpPath, ipAddress: meta.ipAddress, userAgent: meta.userAgent } : {}),
           detail: {
             name: existing.name,
             protocol: existing.protocol,
@@ -850,6 +863,7 @@ export class ModelProvidersService {
     actorUserId: string,
     providerId: string,
     input: CreateModelRequest,
+    meta?: MutationAuditMeta,
   ): Promise<ModelSummary> {
     return this.db.runInTransaction(async (manager) => {
       const provider = await this.getProviderRowOrThrow(providerId, manager, true);
@@ -892,6 +906,7 @@ export class ModelProvidersService {
           resourceId: modelId,
           outcome: 'allowed',
           traceId: currentTraceId(),
+          ...(meta ? { httpMethod: meta.httpMethod, httpPath: meta.httpPath, ipAddress: meta.ipAddress, userAgent: meta.userAgent } : {}),
           detail: {
             providerId,
             upstreamModelId: input.upstreamModelId,
@@ -913,6 +928,7 @@ export class ModelProvidersService {
     actorUserId: string,
     id: string,
     input: UpdateModelRequest,
+    meta?: MutationAuditMeta,
   ): Promise<ModelSummary> {
     let invocationChanged = false;
     const result = await this.db.runInTransaction(async (manager) => {
@@ -1012,6 +1028,7 @@ export class ModelProvidersService {
           resourceId: id,
           outcome: 'allowed',
           traceId: currentTraceId(),
+          ...(meta ? { httpMethod: meta.httpMethod, httpPath: meta.httpPath, ipAddress: meta.ipAddress, userAgent: meta.userAgent } : {}),
           detail: {
             providerId: existing.provider_id,
             upstreamModelId: nextUpstreamModelId,
@@ -1042,6 +1059,7 @@ export class ModelProvidersService {
     actorUserId: string,
     id: string,
     targetStatus: 'active' | 'disabled',
+    meta?: MutationAuditMeta,
   ): Promise<ModelSummary> {
     const result = await this.db.runInTransaction(async (manager) => {
       const existing = await this.getModelRowOrThrow(id, manager, true);
@@ -1074,6 +1092,7 @@ export class ModelProvidersService {
           resourceId: id,
           outcome: 'allowed',
           traceId: currentTraceId(),
+          ...(meta ? { httpMethod: meta.httpMethod, httpPath: meta.httpPath, ipAddress: meta.ipAddress, userAgent: meta.userAgent } : {}),
           detail: {
             providerId: existing.provider_id,
             previousStatus: existing.status,
@@ -1097,7 +1116,11 @@ export class ModelProvidersService {
     return result;
   }
 
-  async archiveModel(actorUserId: string, id: string): Promise<ModelSummary> {
+  async archiveModel(
+    actorUserId: string,
+    id: string,
+    meta?: MutationAuditMeta,
+  ): Promise<ModelSummary> {
     let didArchive = false;
     const result = await this.db.runInTransaction(async (manager) => {
       const existing = await this.getModelRowOrThrow(id, manager, true);
@@ -1172,6 +1195,7 @@ export class ModelProvidersService {
           resourceId: id,
           outcome: 'allowed',
           traceId: currentTraceId(),
+          ...(meta ? { httpMethod: meta.httpMethod, httpPath: meta.httpPath, ipAddress: meta.ipAddress, userAgent: meta.userAgent } : {}),
           detail: {
             providerId: existing.provider_id,
             upstreamModelId: existing.upstream_model_id,

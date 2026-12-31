@@ -24,6 +24,7 @@ import { APP_CONFIG, type AppConfig } from '../../src/core/config/app-config.js'
 import { applyMigrations } from '../../src/core/database/migration-runner.js';
 import { requestContextMiddleware } from '../../src/core/http/request-context.middleware.js';
 import { PasswordService } from '../../src/identity/password.service.js';
+import { resetPlatformTables } from './helpers/reset-m3-tables.js';
 
 const { Pool } = pg;
 const TEST_DB_URL = process.env.ABI_TEST_DB_URL?.trim();
@@ -81,24 +82,7 @@ describe('M3-6 Task Admission, Receipt & Concurrency (real PG 18)', () => {
     dispatchObservedCommittedRow = [];
     await adminPool.query('DROP TRIGGER IF EXISTS trg_fail_task_event ON abi_agent_task_event');
     await adminPool.query('DROP FUNCTION IF EXISTS fail_task_event_for_test()');
-    await adminPool.query(
-      'UPDATE abi_instance_meta SET bootstrapped_at = NULL, bootstrapped_by_user_id = NULL, bootstrap_token_hash = NULL WHERE id = 1',
-    );
-    await adminPool.query('DELETE FROM abi_agent_task_event');
-    await adminPool.query('DELETE FROM abi_agent_message');
-    await adminPool.query('DELETE FROM abi_agent_task');
-    await adminPool.query('DELETE FROM abi_agent_rate_bucket');
-    await adminPool.query('DELETE FROM abi_agent_conversation');
-    await adminPool.query('DELETE FROM abi_resource_grant');
-    await adminPool.query('DELETE FROM abi_model');
-    await adminPool.query('DELETE FROM abi_model_provider_secret');
-    await adminPool.query('DELETE FROM abi_model_provider');
-    await adminPool.query('DELETE FROM abi_user_session');
-    await adminPool.query('DELETE FROM abi_role_member');
-    await adminPool.query('DELETE FROM abi_role WHERE is_builtin = false');
-    await adminPool.query('DELETE FROM abi_operation_audit_log');
-    await adminPool.query('DELETE FROM abi_access_log');
-    await adminPool.query('DELETE FROM abi_user');
+    await resetPlatformTables(adminPool);
   }
 
   async function createUserAndLogin(username: string, roleId: string): Promise<{

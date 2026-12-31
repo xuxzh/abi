@@ -207,6 +207,7 @@ export type CurrencyCostSummary = z.infer<typeof CurrencyCostSummarySchema>;
 export const TaskUsageSummarySchema = z
   .object({
     usageAvailable: z.boolean(),
+    usageComplete: z.enum(['complete', 'partial', 'unknown']).optional(),
     inputTokens: z.number().int().nonnegative().nullable(),
     outputTokens: z.number().int().nonnegative().nullable(),
     cacheReadTokens: z.number().int().nonnegative().nullable(),

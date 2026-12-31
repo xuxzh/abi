@@ -107,6 +107,7 @@ const RawConfigSchema = z
     SANDBOX_STATUS: z.enum(['placeholder', 'ok']).default('placeholder'),
     MODEL_CONFIGURED: BooleanFlagSchema,
     DMDB_MODULE_PATH: z.string().min(1).optional(),
+    ABI_SKILLS_DIR: z.string().min(1).optional(),
   })
   .strict()
   .superRefine((data, ctx) => {
@@ -148,6 +149,7 @@ export interface AppConfig {
   readonly sandboxStatus: 'placeholder' | 'ok';
   readonly modelConfigured: boolean;
   readonly dmdbModulePath?: string | null;
+  readonly skillsDir?: string | null;
   readonly demoDb?: DemoDbConfig | null;
 }
 
@@ -261,6 +263,7 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     SANDBOX_STATUS: env.SANDBOX_STATUS,
     MODEL_CONFIGURED: env.MODEL_CONFIGURED,
     DMDB_MODULE_PATH: env.DMDB_MODULE_PATH?.trim() || undefined,
+    ABI_SKILLS_DIR: env.ABI_SKILLS_DIR?.trim() || undefined,
   };
 
   const result = RawConfigSchema.safeParse(candidate);
@@ -290,6 +293,7 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     sandboxStatus: result.data.SANDBOX_STATUS,
     modelConfigured: result.data.MODEL_CONFIGURED,
     dmdbModulePath: result.data.DMDB_MODULE_PATH ?? null,
+    skillsDir: result.data.ABI_SKILLS_DIR ?? null,
     demoDb: resolveDemoDbConfig(env),
   };
 }

@@ -24,7 +24,8 @@ import { APP_CONFIG, type AppConfig } from '../../src/core/config/app-config.js'
 import { applyMigrations } from '../../src/core/database/migration-runner.js';
 import { requestContextMiddleware } from '../../src/core/http/request-context.middleware.js';
 import { PasswordService } from '../../src/identity/password.service.js';
-import { PiAiClientService } from '../../src/models/pi-ai-client.service.js';
+import { PiAiClientService, type PiAiStreamHandle } from '../../src/models/pi-ai-client.service.js';
+import { resetPlatformTables } from './helpers/reset-m3-tables.js';
 
 const { Pool } = pg;
 const TEST_DB_URL = process.env.ABI_TEST_DB_URL?.trim();
@@ -39,7 +40,6 @@ const API_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const MIGRATIONS_DIR = resolve(API_ROOT, 'src/core/database/migrations');
 
 const CREATOR_ROLE_ID = 'a1b00000-0000-4000-8000-000000000002';
-const ADMIN_ROLE_ID = 'a1b00000-0000-4000-8000-000000000001';
 
 interface Deferred<T> {
   promise: Promise<T>;
@@ -140,31 +140,7 @@ describe('M3-12 SSE Snapshot, Overflow Recovery & Degradation (real PG 18)', () 
   }
 
   async function resetState(): Promise<void> {
-    await adminPool.query(
-      'UPDATE abi_instance_meta SET bootstrapped_at = NULL, bootstrapped_by_user_id = NULL, bootstrap_token_hash = NULL WHERE id = 1',
-    );
-    await adminPool.query('DELETE FROM abi_agent_task_event');
-    await adminPool.query('DELETE FROM abi_agent_message');
-    await adminPool.query('DELETE FROM abi_model_usage');
-    await adminPool.query('DELETE FROM abi_agent_task');
-    await adminPool.query('DELETE FROM abi_agent_request_seal');
-    await adminPool.query('DELETE FROM abi_agent_rate_bucket');
-    await adminPool.query('DELETE FROM abi_agent_conversation');
-    await adminPool.query('DELETE FROM abi_resource_grant');
-    await adminPool.query('DELETE FROM abi_model');
-    await adminPool.query('DELETE FROM abi_model_provider_secret');
-    await adminPool.query('DELETE FROM abi_model_provider');
-    await adminPool.query('DELETE FROM abi_operation_audit_log');
-    await adminPool.query('DELETE FROM abi_access_log');
-    await adminPool.query('DELETE FROM abi_user_session');
-    await adminPool.query('DELETE FROM abi_role_member');
-    await adminPool.query('DELETE FROM abi_role_permission WHERE role_id NOT IN ($1, $2, $3)', [
-      ADMIN_ROLE_ID,
-      CREATOR_ROLE_ID,
-      'a1b00000-0000-4000-8000-000000000003',
-    ]);
-    await adminPool.query('DELETE FROM abi_role WHERE is_builtin = false');
-    await adminPool.query('DELETE FROM abi_user');
+    await resetPlatformTables(adminPool);
   }
 
   async function seedUserAndLogin(
@@ -259,8 +235,16 @@ describe('M3-12 SSE Snapshot, Overflow Recovery & Degradation (real PG 18)', () 
       .useValue(testClock)
       .overrideProvider(PiAiClientService)
       .useValue({
-        stream: (_target: unknown, _ctx: unknown, opts?: { signal?: AbortSignal }) =>
-          streamHandler(opts),
+        stream: (_target: unknown, _ctx: unknown, opts?: { signal?: AbortSignal }): PiAiStreamHandle => ({
+          isUpstreamClosed: () => true,
+          getConnectedAddress: () => '127.0.0.1',
+          getRetryAfterHeader: () => null,
+          getRequestCount: () => 1,
+          isPreConnectFailure: () => false,
+          hasReceivedResponse: () => true,
+          waitForUpstreamClose: async () => true,
+          ...streamHandler(opts),
+        }),
       })
       .compile();
 

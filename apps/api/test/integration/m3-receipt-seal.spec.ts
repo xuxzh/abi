@@ -21,6 +21,7 @@ import { APP_CONFIG, type AppConfig } from '../../src/core/config/app-config.js'
 import { applyMigrations } from '../../src/core/database/migration-runner.js';
 import { requestContextMiddleware } from '../../src/core/http/request-context.middleware.js';
 import { PasswordService } from '../../src/identity/password.service.js';
+import { resetPlatformTables } from './helpers/reset-m3-tables.js';
 
 const { Pool } = pg;
 const TEST_DB_URL = process.env.ABI_TEST_DB_URL?.trim();
@@ -105,25 +106,7 @@ describe('M3-7 Receipt Loss Recovery & Atomic Request Seal (real PG 18)', () => 
     await adminPool.query('DROP TRIGGER IF EXISTS trg_barrier_task ON abi_agent_task');
     await adminPool.query('DROP TRIGGER IF EXISTS trg_barrier_seal ON abi_agent_request_seal');
     await adminPool.query('DROP FUNCTION IF EXISTS wait_on_test_barrier()');
-    await adminPool.query(
-      'UPDATE abi_instance_meta SET bootstrapped_at = NULL, bootstrapped_by_user_id = NULL, bootstrap_token_hash = NULL WHERE id = 1',
-    );
-    await adminPool.query('DELETE FROM abi_agent_task_event');
-    await adminPool.query('DELETE FROM abi_agent_message');
-    await adminPool.query('DELETE FROM abi_agent_task');
-    await adminPool.query('DELETE FROM abi_agent_request_seal');
-    await adminPool.query('DELETE FROM abi_agent_rate_bucket');
-    await adminPool.query('DELETE FROM abi_agent_conversation');
-    await adminPool.query('DELETE FROM abi_resource_grant');
-    await adminPool.query('DELETE FROM abi_model');
-    await adminPool.query('DELETE FROM abi_model_provider_secret');
-    await adminPool.query('DELETE FROM abi_model_provider');
-    await adminPool.query('DELETE FROM abi_user_session');
-    await adminPool.query('DELETE FROM abi_role_member');
-    await adminPool.query('DELETE FROM abi_role WHERE is_builtin = false');
-    await adminPool.query('DELETE FROM abi_operation_audit_log');
-    await adminPool.query('DELETE FROM abi_access_log');
-    await adminPool.query('DELETE FROM abi_user');
+    await resetPlatformTables(adminPool);
   }
 
   async function createUserAndLogin(username: string, roleId: string): Promise<{
@@ -464,31 +447,33 @@ describe('M3-7 Receipt Loss Recovery & Atomic Request Seal (real PG 18)', () => 
       expect(body2.data.sealedAt).toBe(body1.data.sealedAt);
     }
 
-    // Simulate process restart with a brand new NestJS app instance / DB pool.
+    // Simulate process restart by closing the old app instance (releasing the PG advisory lock)
+    // and booting a brand new NestJS app instance / DB pool.
+    await app.close();
     const restarted = await createAppInstance();
-    try {
-      const lateSubmit = await fetch(`${restarted.url}/api/v1/conversations/${convId}/tasks`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${accessToken}`,
-        },
-        body: JSON.stringify({ clientRequestId: reqId, content: 'after restart', modelId }),
-      });
-      expect(lateSubmit.status).toBe(409);
-      const errBody = (await lateSubmit.json()) as { messageKey?: string };
-      expect(errBody.messageKey).toBe('task.requestSealed');
+    app = restarted.instance;
+    baseUrl = restarted.url;
+    passwords = app.get(PasswordService);
 
-      // Seal remains until conversation deletion, then cascades cleanly.
-      await adminPool.query('DELETE FROM abi_agent_conversation WHERE id = $1', [convId]);
-      const remaining = await adminPool.query<{ cnt: string }>(
-        'SELECT COUNT(*)::text AS cnt FROM abi_agent_request_seal WHERE conversation_id = $1',
-        [convId],
-      );
-      expect(Number(remaining.rows[0]?.cnt)).toBe(0);
-    } finally {
-      await restarted.instance.close();
-    }
+    const lateSubmit = await fetch(`${baseUrl}/api/v1/conversations/${convId}/tasks`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({ clientRequestId: reqId, content: 'after restart', modelId }),
+    });
+    expect(lateSubmit.status).toBe(409);
+    const errBody = (await lateSubmit.json()) as { messageKey?: string };
+    expect(errBody.messageKey).toBe('task.requestSealed');
+
+    // Seal remains until conversation deletion, then cascades cleanly.
+    await adminPool.query('DELETE FROM abi_agent_conversation WHERE id = $1', [convId]);
+    const remaining = await adminPool.query<{ cnt: string }>(
+      'SELECT COUNT(*)::text AS cnt FROM abi_agent_request_seal WHERE conversation_id = $1',
+      [convId],
+    );
+    expect(Number(remaining.rows[0]?.cnt)).toBe(0);
   });
 
   it('rejects cross-user seal attempts with 404 + audit and rejects users without chat.use with 403', async () => {

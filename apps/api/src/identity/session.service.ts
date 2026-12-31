@@ -311,7 +311,11 @@ export class SessionService {
 
     type RefreshTxOutcome =
       | { readonly ok: true; readonly session: CreatedSessionResult }
-      | { readonly ok: false; readonly messageKey: string };
+      | {
+          readonly ok: false;
+          readonly messageKey: string;
+          readonly tokenReuse?: { readonly userId: string; readonly sessionId: string };
+        };
 
     const outcome = await this.db.runInTransaction<RefreshTxOutcome>(async (manager) => {
       const rows = await this.db.query<SessionLockRow>(
@@ -355,7 +359,11 @@ export class SessionService {
             },
             manager,
           );
-          return { ok: false, messageKey: 'auth.refreshTokenReused' };
+          return {
+            ok: false,
+            messageKey: 'auth.refreshTokenReused',
+            tokenReuse: { userId: historyRow.user_id, sessionId: historyRow.session_id },
+          };
         }
 
         await this.audit.recordAccess(
@@ -392,7 +400,11 @@ export class SessionService {
             },
             manager,
           );
-          return { ok: false, messageKey: 'auth.refreshTokenReused' };
+          return {
+            ok: false,
+            messageKey: 'auth.refreshTokenReused',
+            tokenReuse: { userId: row.user_id, sessionId: row.id },
+          };
         }
 
         await this.audit.recordAccess(
@@ -532,6 +544,13 @@ export class SessionService {
     });
 
     if (!outcome.ok) {
+      if (outcome.tokenReuse) {
+        this.invalidation?.emit({
+          type: 'session_revoked',
+          userId: outcome.tokenReuse.userId,
+          sessionId: outcome.tokenReuse.sessionId,
+        });
+      }
       throw new UnauthorizedException({
         errorCode: 'UNAUTHORIZED',
         messageKey: outcome.messageKey,

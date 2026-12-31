@@ -16,6 +16,7 @@ import {
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { APP_CONFIG, type AppConfig } from '../core/config/app-config.js';
 
 export class SkillUnavailableError extends ConflictException {
   constructor(public readonly skillId: string) {
@@ -56,8 +57,8 @@ function computeSha256Hex(buffer: Buffer): string {
   return createHash('sha256').update(buffer).digest('hex');
 }
 
-function defaultSkillsDir(): string {
-  const envDir = process.env.ABI_SKILLS_DIR?.trim();
+function defaultSkillsDir(configuredDir?: string | null): string {
+  const envDir = configuredDir?.trim();
   if (envDir) {
     return resolve(envDir);
   }
@@ -112,8 +113,11 @@ export class SkillCatalogService implements OnModuleInit {
   private readonly validSkills = new Map<string, CatalogEntry>();
   private readonly invalidSkills = new Map<string, InvalidReason>();
 
-  constructor(@Optional() @Inject(SKILL_CATALOG_ROOT) skillsRoot?: string) {
-    this.skillsRoot = skillsRoot ? resolve(skillsRoot) : defaultSkillsDir();
+  constructor(
+    @Optional() @Inject(SKILL_CATALOG_ROOT) skillsRoot?: string,
+    @Optional() @Inject(APP_CONFIG) config?: AppConfig,
+  ) {
+    this.skillsRoot = skillsRoot ? resolve(skillsRoot) : defaultSkillsDir(config?.skillsDir);
   }
 
   onModuleInit(): void {

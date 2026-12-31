@@ -26,6 +26,7 @@ import {
 } from '@nestjs/common';
 import { CLOCK, type Clock } from '../core/clock/clock.js';
 import { PlatformDatabaseService } from '../core/database/platform-database.service.js';
+import type { MutationAuditMeta } from '../core/http/mutation-meta.js';
 import { currentTraceId } from '../core/http/request-context.js';
 import { AuditWriteService } from '../system/audit/audit-write.service.js';
 import { ModelOutboundGuardService } from './model-outbound-guard.service.js';
@@ -167,10 +168,11 @@ export class ModelCapabilityProbeService {
     actorUserId: string,
     modelId: string,
     request: RunModelCapabilityProbeRequest = { includeCancelCheck: true },
+    meta?: MutationAuditMeta,
   ): Promise<RunModelCapabilityProbeResponse> {
     const slot = await this.rateLimiter.acquireSlot(actorUserId);
     try {
-      return await this.executeProbe(actorUserId, modelId, request);
+      return await this.executeProbe(actorUserId, modelId, request, meta);
     } finally {
       slot.release();
     }
@@ -180,6 +182,7 @@ export class ModelCapabilityProbeService {
     actorUserId: string,
     modelId: string,
     request: RunModelCapabilityProbeRequest,
+    meta?: MutationAuditMeta,
   ): Promise<RunModelCapabilityProbeResponse> {
     const row = await this.loadModelForProbe(modelId);
 
@@ -695,6 +698,7 @@ export class ModelCapabilityProbeService {
       outcome:
         commitOutcome.evidenceApplied && nextTextReady && nextStreamingReady ? 'allowed' : 'failed',
       traceId: currentTraceId(),
+      ...(meta ? { httpMethod: meta.httpMethod, httpPath: meta.httpPath, ipAddress: meta.ipAddress, userAgent: meta.userAgent } : {}),
       detail: {
         probeId,
         providerId: row.provider_id,

@@ -34,6 +34,8 @@ import {
 import { Inject, Injectable, Logger, Optional, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { CLOCK, type Clock } from '../core/clock/clock.js';
+import { APP_CONFIG, type AppConfig } from '../core/config/app-config.js';
+import { unpackMutationRows } from '../core/database/pg-helpers.js';
 import { PlatformDatabaseService } from '../core/database/platform-database.service.js';
 import {
   SecurityInvalidationService,
@@ -171,14 +173,6 @@ interface ActiveTaskEntry {
   revalidateTimer?: NodeJS.Timeout;
 }
 
-function extractRows<T>(result: unknown): T[] {
-  if (!Array.isArray(result)) return [];
-  if (result.length === 2 && Array.isArray(result[0]) && typeof result[1] === 'number') {
-    return result[0] as T[];
-  }
-  return result as T[];
-}
-
 function emptyUsage(): Usage {
   return {
     input: 0,
@@ -266,6 +260,9 @@ export class AgentRunnerService
     @Optional()
     @Inject(TaskEventStreamService)
     private readonly streams?: TaskEventStreamService,
+    @Optional()
+    @Inject(APP_CONFIG)
+    private readonly config?: AppConfig,
   ) {}
 
   onModuleInit(): void {
@@ -572,7 +569,7 @@ export class AgentRunnerService
 
         const msgId = msgRows[0]!.id;
 
-        const seqRows = extractRows<{ next_event_seq: number }>(
+        const seqRows = unpackMutationRows<{ next_event_seq: number }>(
           await manager.query(
             `UPDATE abi_agent_task
              SET assistant_message_id = $2,
@@ -1496,7 +1493,7 @@ export class AgentRunnerService
         ? this.toolRegistry.filterForTask({
             permissions: ['chat.use'],
             resourceScopes: [],
-            allowTestTools: process.env.NODE_ENV === 'test',
+            allowTestTools: this.config?.nodeEnv === 'test',
           })
         : [];
       const guardedTools = createGuardedAgentTools({
@@ -2011,7 +2008,7 @@ export class AgentRunnerService
     };
     try {
       const seq = await this.db.runInTransaction(async (manager) => {
-        const seqRows = extractRows<{ next_event_seq: number }>(
+        const seqRows = unpackMutationRows<{ next_event_seq: number }>(
           await manager.query(
             `UPDATE abi_agent_task
              SET next_event_seq = GREATEST(next_event_seq, $3) + 1,
@@ -2049,7 +2046,7 @@ export class AgentRunnerService
     executionId: string,
     maxModelCalls: number,
   ): Promise<number | null> {
-    const rows = extractRows<{ model_calls_used: number }>(
+    const rows = unpackMutationRows<{ model_calls_used: number }>(
       await this.db.query(
         `UPDATE abi_agent_task
          SET model_calls_used = model_calls_used + 1,
@@ -2071,7 +2068,7 @@ export class AgentRunnerService
     executionId: string,
     maxToolCalls: number,
   ): Promise<number | null> {
-    const rows = extractRows<{ tool_calls_used: number }>(
+    const rows = unpackMutationRows<{ tool_calls_used: number }>(
       await this.db.query(
         `UPDATE abi_agent_task
          SET tool_calls_used = tool_calls_used + 1,
@@ -2095,7 +2092,7 @@ export class AgentRunnerService
   ): Promise<void> {
     const nowIso = this.clock.now().toISOString();
     await this.db.runInTransaction(async (manager) => {
-      const seqRows = extractRows<{ next_event_seq: number }>(
+      const seqRows = unpackMutationRows<{ next_event_seq: number }>(
         await manager.query(
           `UPDATE abi_agent_task
            SET next_event_seq = next_event_seq + 1,
@@ -2147,7 +2144,7 @@ export class AgentRunnerService
     const minNextSeq = this.streams?.getNextMinSeq(input.taskId) ?? 1;
 
     const committed = await this.db.runInTransaction(async (manager) => {
-      const updated = extractRows<{ next_event_seq: number; status: TaskStatus }>(
+      const updated = unpackMutationRows<{ next_event_seq: number; status: TaskStatus }>(
         await manager.query(
           `UPDATE abi_agent_task
            SET status = $3,

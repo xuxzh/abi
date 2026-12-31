@@ -25,6 +25,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { unpackMutationRows } from '../core/database/pg-helpers.js';
 import { PlatformDatabaseService } from '../core/database/platform-database.service.js';
 import type { MutationAuditMeta } from '../core/http/mutation-meta.js';
 import type { AuthContext } from '../identity/index.js';
@@ -55,17 +56,6 @@ function toConversationDetail(row: ConversationRow): ConversationDetail {
     createdAt: toIsoString(row.created_at),
     updatedAt: toIsoString(row.updated_at),
   };
-}
-
-function extractRows<T>(result: unknown): T[] {
-  if (!Array.isArray(result)) {
-    return [];
-  }
-  // TypeORM pg driver returns [rows, affectedCount] for UPDATE ... RETURNING.
-  if (result.length === 2 && Array.isArray(result[0]) && typeof result[1] === 'number') {
-    return result[0] as T[];
-  }
-  return result as T[];
 }
 
 class CrossUserDeniedError extends Error {
@@ -119,6 +109,8 @@ interface ConversationTaskSummaryRow {
   started_at: Date | string | null;
   finished_at: Date | string | null;
   usage_available: boolean | null;
+  usage_all_available: boolean | null;
+  usage_row_count: number | string | null;
   input_tokens: number | string | null;
   output_tokens: number | string | null;
   cache_read_tokens: number | string | null;
@@ -318,7 +310,7 @@ export class ConversationsService {
     input: RenameConversationRequest,
     meta: MutationAuditMeta,
   ): Promise<ConversationDetail> {
-    const updated = extractRows<ConversationRow>(
+    const updated = unpackMutationRows<ConversationRow>(
       await this.db.query(
         `UPDATE abi_agent_conversation
          SET title = $1, updated_at = now()
@@ -411,7 +403,7 @@ export class ConversationsService {
           });
         }
 
-        const updated = extractRows<ConversationRow>(
+        const updated = unpackMutationRows<ConversationRow>(
           await manager.query(
             `UPDATE abi_agent_conversation
              SET status = 'archived', updated_at = now()
@@ -497,7 +489,7 @@ export class ConversationsService {
           return toConversationDetail(row);
         }
 
-        const updated = extractRows<ConversationRow>(
+        const updated = unpackMutationRows<ConversationRow>(
           await manager.query(
             `UPDATE abi_agent_conversation
              SET status = 'active', updated_at = now()
@@ -701,6 +693,8 @@ export class ConversationsService {
          t.started_at,
          t.finished_at,
          BOOL_OR(u.usage_available) AS usage_available,
+         BOOL_AND(u.usage_available) AS usage_all_available,
+         COUNT(u.id)::int AS usage_row_count,
          CASE WHEN BOOL_OR(u.usage_available) THEN SUM(u.input_tokens) ELSE NULL END AS input_tokens,
          CASE WHEN BOOL_OR(u.usage_available) THEN SUM(u.output_tokens) ELSE NULL END AS output_tokens,
          CASE WHEN BOOL_OR(u.usage_available) THEN SUM(u.cache_read_tokens) ELSE NULL END AS cache_read_tokens,
@@ -744,6 +738,13 @@ export class ConversationsService {
           ? Math.max(0, new Date(finishedIso).getTime() - new Date(startedIso).getTime())
           : null;
       const usageAvailable = row.usage_available === true;
+      const usageRowCount = Number(row.usage_row_count ?? 0);
+      const usageComplete: 'complete' | 'partial' | 'unknown' =
+        usageRowCount > 0 && row.usage_all_available === true
+          ? 'complete'
+          : usageAvailable
+            ? 'partial'
+            : 'unknown';
       return {
         id: row.id,
         clientRequestId: row.client_request_id,
@@ -761,6 +762,7 @@ export class ConversationsService {
         errorMessageKey: row.last_error_message_key,
         usage: {
           usageAvailable,
+          usageComplete,
           inputTokens: usageAvailable ? toNullableInt(row.input_tokens) : null,
           outputTokens: usageAvailable ? toNullableInt(row.output_tokens) : null,
           cacheReadTokens: usageAvailable ? toNullableInt(row.cache_read_tokens) : null,

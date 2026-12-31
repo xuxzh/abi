@@ -23,6 +23,7 @@ import { applyMigrations } from '../../src/core/database/migration-runner.js';
 import { requestContextMiddleware } from '../../src/core/http/request-context.middleware.js';
 import { PasswordService } from '../../src/identity/password.service.js';
 import { MODEL_DNS_LOOKUP } from '../../src/models/model-outbound-guard.service.js';
+import { resetPlatformTables } from './helpers/reset-m3-tables.js';
 
 const { Pool } = pg;
 const TEST_DB_URL = process.env.ABI_TEST_DB_URL?.trim();
@@ -73,22 +74,9 @@ describe('M3-4 Model Role Grants & Available Catalog (real PG 18)', () => {
 
   async function resetState(): Promise<void> {
     await adminPool.query(
-      'UPDATE abi_instance_meta SET bootstrapped_at = NULL, bootstrapped_by_user_id = NULL, bootstrap_token_hash = NULL WHERE id = 1',
-    );
-    await adminPool.query(
       `UPDATE abi_system_setting SET value = 'null'::jsonb, version = 1, updated_by = NULL WHERE key = 'model.defaultModelId'`,
     );
-    await adminPool.query('DELETE FROM abi_resource_grant');
-    await adminPool.query('DELETE FROM abi_model');
-    await adminPool.query('DELETE FROM abi_model_provider_secret');
-    await adminPool.query('DELETE FROM abi_model_provider');
-    await adminPool.query('DELETE FROM abi_agent_conversation');
-    await adminPool.query('DELETE FROM abi_user_session');
-    await adminPool.query('DELETE FROM abi_role_member');
-    await adminPool.query('DELETE FROM abi_role WHERE is_builtin = false');
-    await adminPool.query('DELETE FROM abi_operation_audit_log');
-    await adminPool.query('DELETE FROM abi_access_log');
-    await adminPool.query('DELETE FROM abi_user');
+    await resetPlatformTables(adminPool);
   }
 
   async function createCustomRole(code: string, permissions: string[]): Promise<string> {

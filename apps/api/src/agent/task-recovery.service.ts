@@ -1,6 +1,7 @@
 import type { TaskStatus, TaskTerminationCategory } from '@abi/shared';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { CLOCK, type Clock } from '../core/clock/clock.js';
+import { unpackMutationRows } from '../core/database/pg-helpers.js';
 import { PlatformDatabaseService } from '../core/database/platform-database.service.js';
 
 export const DEFAULT_RECOVERY_BATCH_SIZE = 50;
@@ -28,14 +29,6 @@ export interface RecoverySummary {
   readonly cancelledCount: number;
   readonly unknownUsageCount: number;
   readonly batches: number;
-}
-
-function extractRows<T>(result: unknown): T[] {
-  if (!Array.isArray(result)) return [];
-  if (result.length === 2 && Array.isArray(result[0]) && typeof result[1] === 'number') {
-    return result[0] as T[];
-  }
-  return result as T[];
 }
 
 /**
@@ -72,7 +65,7 @@ export class TaskRecoveryService {
 
     while (true) {
       const batchResult = await this.db.runInTransaction(async (manager) => {
-        const rows = extractRows<OrphanTaskRow>(
+        const rows = unpackMutationRows<OrphanTaskRow>(
           await manager.query(
             `SELECT
                id,
@@ -122,7 +115,7 @@ export class TaskRecoveryService {
             [task.id, nextStatus, reasonCode, terminationCategory, nowIso],
           );
 
-          const msgRows = extractRows<AssistantMessageRow>(
+          const msgRows = unpackMutationRows<AssistantMessageRow>(
             await manager.query(
               `SELECT id, status, content
                FROM abi_agent_message
@@ -225,7 +218,7 @@ export class TaskRecoveryService {
 
     // Sweep any remaining pending usage rows (e.g., capability probes or tasks finalized just before crash).
     while (true) {
-      const swept = extractRows<{ id: string }>(
+      const swept = unpackMutationRows<{ id: string }>(
         await this.db.query(
           `UPDATE abi_model_usage
            SET status = 'unknown',

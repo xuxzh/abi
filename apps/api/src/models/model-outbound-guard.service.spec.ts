@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -7,6 +8,7 @@ import {
   ModelOutboundGuardService,
   classifyOutboundIpAddress,
 } from './model-outbound-guard.service.js';
+import { isPreConnectNetworkError } from './model-retry-policy.js';
 
 function makeConfig(nodeEnv: 'development' | 'test' | 'production'): AppConfig {
   return {
@@ -228,5 +230,53 @@ describe('ModelOutboundGuardService', () => {
     ).rejects.toMatchObject({
       response: { messageKey: 'modelProvider.redirectBlocked' },
     });
+  });
+
+  it('rejects non-empty query strings in createSafeFetch', async () => {
+    const guard = new ModelOutboundGuardService(makeConfig('test'));
+    const safeFetch = guard.createSafeFetch({
+      baseUrl: `http://127.0.0.1:${serverPort}/v1`,
+      allowPrivateHttp: true,
+    });
+
+    await expect(
+      safeFetch(`http://127.0.0.1:${serverPort}/v1/chat/completions?api-key=leak`),
+    ).rejects.toMatchObject({
+      response: { messageKey: 'modelProvider.invalidBaseUrl' },
+    });
+  });
+
+  it('preserves sanitized pre-connect error code in createSafeFetch without leaking host', async () => {
+    // Grab an unused ephemeral port by binding and closing immediately.
+    const tmp = createServer();
+    await new Promise<void>((resolve) => tmp.listen(0, '127.0.0.1', resolve));
+    const closedPort = (tmp.address() as AddressInfo).port;
+    await new Promise<void>((resolve, reject) =>
+      tmp.close((err) => (err ? reject(err) : resolve())),
+    );
+
+    const guard = new ModelOutboundGuardService(makeConfig('test'));
+    const safeFetch = guard.createSafeFetch({
+      baseUrl: `http://127.0.0.1:${closedPort}/v1`,
+      allowPrivateHttp: true,
+      timeoutMs: 2000,
+    });
+
+    let caught: unknown;
+    try {
+      await safeFetch(`http://127.0.0.1:${closedPort}/v1/chat/completions`, {
+        method: 'POST',
+      });
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(BadRequestException);
+    expect(isPreConnectNetworkError(caught)).toBe(true);
+    const cause = (caught as { cause?: unknown }).cause;
+    expect(cause).toEqual({ code: 'ECONNREFUSED' });
+    expect(JSON.stringify((caught as BadRequestException).getResponse())).not.toContain(
+      String(closedPort),
+    );
   });
 });
