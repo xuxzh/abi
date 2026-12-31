@@ -1,4 +1,5 @@
 import { AccessLogEntity } from './access-log.entity.js';
+import { AgentConversationEntity } from './agent-conversation.entity.js';
 import { DataSourceApprovedColumnEntity } from './data-source-approved-column.entity.js';
 import { DataSourceSchemaSnapshotEntity } from './data-source-schema-snapshot.entity.js';
 import { DataSourceSecretEntity } from './data-source-secret.entity.js';
@@ -16,6 +17,7 @@ import { UserEntity } from './user.entity.js';
 
 export {
   AccessLogEntity,
+  AgentConversationEntity,
   DataSourceApprovedColumnEntity,
   DataSourceEntity,
   DataSourceSchemaSnapshotEntity,
@@ -48,4 +50,5 @@ export const PLATFORM_ENTITIES = [
   DataSourceSecretEntity,
   DataSourceSchemaSnapshotEntity,
   DataSourceApprovedColumnEntity,
+  AgentConversationEntity,
 ] as const;

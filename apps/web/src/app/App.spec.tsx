@@ -84,7 +84,7 @@ describe('App M1-1 bilingual shell', () => {
     vi.restoreAllMocks();
   });
 
-  it('renders health checks in zh-CN, switches live to English and back, and toggles theme', async () => {
+  it('renders workbench in zh-CN, switches live to English and back, and toggles theme', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       if (url.endsWith('/api/v1/nav/capabilities')) {
@@ -93,6 +93,17 @@ describe('App M1-1 bilingual shell', () => {
             success: true,
             code: 0,
             data: projectNavigationCapabilities(AUTH_ENVELOPE.data.user.permissions),
+            timestamp: '2026-12-31T00:00:00.000Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/conversations')) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            code: 0,
+            data: { items: [], total: 0, page: 1, pageSize: 50 },
             timestamp: '2026-12-31T00:00:00.000Z',
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -108,8 +119,8 @@ describe('App M1-1 bilingual shell', () => {
       </ThemeProvider>,
     );
 
-    expect(await screen.findByText('就绪 (PG 18)')).toBeInTheDocument();
-    expect(screen.getByText('未配置')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '开始对话' })).toBeInTheDocument();
+    expect(await screen.findByText('暂无对话记录。')).toBeInTheDocument();
     expect(document.documentElement.lang).toBe('zh-CN');
 
     // Toggle theme in zh-CN
@@ -119,8 +130,8 @@ describe('App M1-1 bilingual shell', () => {
 
     // Switch live to English
     await user.click(screen.getByRole('button', { name: 'English' }));
-    expect(await screen.findByText('Ready (PG 18)')).toBeInTheDocument();
-    expect(screen.getByText('Not configured')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Start conversation' })).toBeInTheDocument();
+    expect(screen.getByText('No conversations yet.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Switch to light' })).toBeInTheDocument();
     expect(document.documentElement.lang).toBe('en');
     expect(window.localStorage.getItem(LOCALE_STORAGE_KEY)).toBe('en');
@@ -128,7 +139,7 @@ describe('App M1-1 bilingual shell', () => {
 
     // Switch live back to zh-CN
     await user.click(screen.getByRole('button', { name: '简体中文' }));
-    expect(await screen.findByText('就绪 (PG 18)')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '开始对话' })).toBeInTheDocument();
     expect(document.documentElement.lang).toBe('zh-CN');
   });
 

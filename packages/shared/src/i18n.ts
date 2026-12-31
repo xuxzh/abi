@@ -210,6 +210,7 @@ export const SHARED_MESSAGES: Record<Locale, Record<string, string>> = {
     'controlledQuery.cancelled': '查询已取消',
     'controlledQuery.concurrencyLimited': '当前并发查询已达上限，请稍后重试',
     'controlledQuery.failed': '受控查询执行失败',
+    'conversation.notFound': '对话不存在或无权访问',
   },
   en: {
     'error.INTERNAL_ERROR': 'Internal server error',
@@ -353,6 +354,7 @@ export const SHARED_MESSAGES: Record<Locale, Record<string, string>> = {
     'controlledQuery.cancelled': 'Query was cancelled',
     'controlledQuery.concurrencyLimited': 'Concurrent query limit reached, please try again later',
     'controlledQuery.failed': 'Controlled query execution failed',
+    'conversation.notFound': 'Conversation not found',
   },
 };
 

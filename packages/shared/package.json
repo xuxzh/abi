@@ -58,6 +58,10 @@
     "./controlled-query": {
       "types": "./dist/controlled-query.d.ts",
       "default": "./dist/controlled-query.js"
+    },
+    "./conversations": {
+      "types": "./dist/conversations.d.ts",
+      "default": "./dist/conversations.js"
     }
   },
   "scripts": {

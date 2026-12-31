@@ -1,0 +1,96 @@
+import {
+  ConversationListQuerySchema,
+  CreateConversationRequestSchema,
+  RenameConversationRequestSchema,
+  type ConversationDetail,
+  type ConversationListQuery,
+  type ConversationListResponse,
+  type CreateConversationRequest,
+  type CreateConversationResponse,
+  type RenameConversationRequest,
+} from '@abi/shared';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpStatus,
+  Inject,
+  Param,
+  Patch,
+  Post,
+  Query,
+  Req,
+  Res,
+  UseGuards,
+} from '@nestjs/common';
+import type { Request, Response } from 'express';
+import { z } from 'zod';
+import { buildMutationMeta } from '../core/http/mutation-meta.js';
+import { ZodValidationPipe } from '../core/http/zod-validation.pipe.js';
+import {
+  AuthGuard,
+  CurrentAuth,
+  PermissionGuard,
+  RequirePermissions,
+  type AuthContext,
+} from '../identity/index.js';
+import { ConversationsService } from './conversations.service.js';
+
+const ConversationIdParamSchema = z.string().uuid('Invalid conversation UUID');
+
+@Controller('conversations')
+@UseGuards(AuthGuard, PermissionGuard)
+@RequirePermissions('chat.use')
+export class ConversationsController {
+  constructor(
+    @Inject(ConversationsService) private readonly conversations: ConversationsService,
+  ) {}
+
+  @Post()
+  async createConversation(
+    @Body(new ZodValidationPipe(CreateConversationRequestSchema))
+    body: CreateConversationRequest,
+    @CurrentAuth() auth: AuthContext,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<CreateConversationResponse> {
+    const result = await this.conversations.createOrGetConversation(auth, body);
+    response.status(result.created ? HttpStatus.CREATED : HttpStatus.OK);
+    return result;
+  }
+
+  @Get()
+  async listConversations(
+    @Query(new ZodValidationPipe(ConversationListQuerySchema))
+    query: ConversationListQuery,
+    @CurrentAuth() auth: AuthContext,
+  ): Promise<ConversationListResponse> {
+    return this.conversations.listConversations(auth, query);
+  }
+
+  @Get(':conversationId')
+  async getConversation(
+    @Param('conversationId', new ZodValidationPipe(ConversationIdParamSchema))
+    conversationId: string,
+    @CurrentAuth() auth: AuthContext,
+    @Req() request: Request,
+  ): Promise<ConversationDetail> {
+    return this.conversations.getConversation(auth, conversationId, buildMutationMeta(request));
+  }
+
+  @Patch(':conversationId')
+  async renameConversation(
+    @Param('conversationId', new ZodValidationPipe(ConversationIdParamSchema))
+    conversationId: string,
+    @Body(new ZodValidationPipe(RenameConversationRequestSchema))
+    body: RenameConversationRequest,
+    @CurrentAuth() auth: AuthContext,
+    @Req() request: Request,
+  ): Promise<ConversationDetail> {
+    return this.conversations.renameConversation(
+      auth,
+      conversationId,
+      body,
+      buildMutationMeta(request),
+    );
+  }
+}

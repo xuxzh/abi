@@ -23,6 +23,7 @@ import {
   CardTitle,
 } from '@/components/ui';
 import { AuditLogsPage } from '@/features/audit';
+import { ConversationWorkbenchPage, RecentChatsPage } from '@/features/conversations';
 import { DataSourcesPage } from '@/features/data-sources';
 import { SqlWorkbenchPage } from '@/features/sql-workbench';
 import { AcceptInvitePage } from '@/features/auth/AcceptInvitePage';
@@ -47,11 +48,7 @@ import {
 import { UsersManagementPage } from '@/features/users/UsersManagementPage';
 import { AppSidebar } from '@/features/shell/AppSidebar';
 import { ForbiddenPage } from '@/features/shell/ForbiddenPage';
-import {
-  PagesPlaceholderPage,
-  RecentChatsPlaceholderPage,
-  WorkspacePlaceholderPage,
-} from '@/features/shell/MilestonePlaceholders';
+import { PagesPlaceholderPage } from '@/features/shell/MilestonePlaceholders';
 import { SettingsLayout } from '@/features/shell/SettingsLayout';
 import { hasExplicitStoredLocale } from '@/i18n';
 import { configureHttpAuthHandlers } from '@/lib/http';
@@ -340,7 +337,17 @@ function WorkspaceRoutePage() {
   const allowed = useAuthStore((state) => Boolean(state.capabilities?.nav.chat));
   return (
     <CapabilityGate allowed={allowed}>
-      <WorkspacePlaceholderPage />
+      <ConversationWorkbenchPage />
+    </CapabilityGate>
+  );
+}
+
+function WorkspaceConversationRoutePage() {
+  const { conversationId } = workspaceConversationRoute.useParams();
+  const allowed = useAuthStore((state) => Boolean(state.capabilities?.nav.chat));
+  return (
+    <CapabilityGate allowed={allowed}>
+      <ConversationWorkbenchPage conversationId={conversationId} />
     </CapabilityGate>
   );
 }
@@ -376,7 +383,7 @@ function RecentChatsRoutePage() {
   const allowed = useAuthStore((state) => Boolean(state.capabilities?.nav.recentChats));
   return (
     <CapabilityGate allowed={allowed}>
-      <RecentChatsPlaceholderPage />
+      <RecentChatsPage />
     </CapabilityGate>
   );
 }
@@ -488,6 +495,12 @@ const workspaceRoute = createRoute({
   component: WorkspaceRoutePage,
 });
 
+const workspaceConversationRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/workspace/$conversationId',
+  component: WorkspaceConversationRoutePage,
+});
+
 const pagesRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/pages',
@@ -576,6 +589,7 @@ const routeTree = rootRoute.addChildren([
   loginRoute,
   inviteRoute,
   workspaceRoute,
+  workspaceConversationRoute,
   pagesRoute,
   dataSourcesRoute,
   sqlWorkbenchRoute,

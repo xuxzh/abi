@@ -6,6 +6,7 @@ import { DatabaseModule } from './core/database/database.module.js';
 import { HealthModule } from './core/health/health.module.js';
 import { ApiExceptionFilter } from './core/http/api-exception.filter.js';
 import { ApiResponseInterceptor } from './core/http/api-response.interceptor.js';
+import { AgentModule } from './agent/agent.module.js';
 import { DataModule } from './data/data.module.js';
 import { IdentityModule } from './identity/identity.module.js';
 import { AuditModule } from './system/audit/audit.module.js';
@@ -21,6 +22,7 @@ import { SystemModule } from './system/system.module.js';
     IdentityModule,
     SystemModule,
     DataModule,
+    AgentModule,
   ],
   providers: [
     { provide: APP_FILTER, useClass: ApiExceptionFilter },

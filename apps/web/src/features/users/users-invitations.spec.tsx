@@ -381,8 +381,8 @@ describe('M1-6 Users, Invitations & Accept Invite UI (fetch boundary)', () => {
     await user.type(screen.getByLabelText('确认密码'), 'TeamPass#2026');
     await user.click(screen.getByRole('button', { name: '激活并登录' }));
 
-    // Auto-logged in and routed to workspace placeholder
-    expect(await screen.findByText('对话工作台')).toBeInTheDocument();
+    // Auto-logged in and routed to workspace workbench
+    expect(await screen.findByRole('button', { name: '开始对话' })).toBeInTheDocument();
     expect(useAuthStore.getState().status).toBe('authenticated');
     expect(useAuthStore.getState().user?.username).toBe('carol');
   });
