@@ -129,12 +129,22 @@ export function AuditLogsPage() {
   function handleOpSearch(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
     setExpandedDetailId(null);
-    setOpApplied({ ...opDraft, page: 1 });
+    const next = { ...opDraft, page: 1 };
+    if (JSON.stringify(next) === JSON.stringify(opApplied)) {
+      void operationsQuery.refetch();
+      return;
+    }
+    setOpApplied(next);
   }
 
   function handleAccessSearch(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
-    setAccessApplied({ ...accessDraft, page: 1 });
+    const next = { ...accessDraft, page: 1 };
+    if (JSON.stringify(next) === JSON.stringify(accessApplied)) {
+      void accessQuery.refetch();
+      return;
+    }
+    setAccessApplied(next);
   }
 
   function handlePurgeClick(): void {

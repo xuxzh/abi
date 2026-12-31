@@ -204,4 +204,36 @@ describe('AuditLogsPage (fetch boundary)', () => {
       await screen.findByText('已按保留 90 天完成清理：删除操作审计 3 条、访问审计 5 条。'),
     ).toBeInTheDocument();
   });
+
+  it('refetches from the server when submitting Search with unchanged filters', async () => {
+    const user = userEvent.setup();
+    let opCalls = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+
+      if (url.endsWith('/api/v1/setup/status')) return jsonEnvelope({ initialized: true });
+      if (url.endsWith('/api/v1/system/public')) {
+        return jsonEnvelope({ instanceName: 'ABI', defaultLocale: 'zh-CN' });
+      }
+      if (url.endsWith('/api/v1/auth/refresh')) return jsonEnvelope(makeAuthResponse(ADMIN_USER));
+      if (url.endsWith('/api/v1/nav/capabilities')) {
+        return jsonEnvelope(projectNavigationCapabilities(ADMIN_USER.permissions));
+      }
+      if (url.startsWith('/api/v1/audit/operations')) {
+        opCalls += 1;
+        return jsonEnvelope(OP_RESPONSE);
+      }
+      return errorEnvelope(404, 'NOT_FOUND', 'Not found');
+    });
+
+    renderAuditApp();
+    expect(await screen.findByText('system.settings.update')).toBeInTheDocument();
+    const initialCalls = opCalls;
+
+    await user.click(screen.getByRole('button', { name: '查询' }));
+    await waitFor(() => {
+      expect(opCalls).toBe(initialCalls + 1);
+    });
+  });
 });
