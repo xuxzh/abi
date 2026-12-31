@@ -303,4 +303,135 @@ describe('SystemSettingsPage (fetch boundary)', () => {
       });
     }
   });
+
+  it('displays and updates M4 exploration, egress, export, and budget settings with version locking', async () => {
+    const user = userEvent.setup();
+    const putBodies: unknown[] = [];
+    const m4Settings: SystemSettingsResponse = {
+      items: [
+        ...makeSettings(1).items,
+        {
+          key: 'exploration.maxModelRows',
+          value: 50,
+          version: 1,
+          updatedBy: null,
+          updatedAt: '2026-12-31T10:00:00.000Z',
+        },
+        {
+          key: 'exploration.maxModelBytes',
+          value: 16_384,
+          version: 1,
+          updatedBy: null,
+          updatedAt: '2026-12-31T10:00:00.000Z',
+        },
+        {
+          key: 'exploration.maxModelCellChars',
+          value: 256,
+          version: 1,
+          updatedBy: null,
+          updatedAt: '2026-12-31T10:00:00.000Z',
+        },
+        {
+          key: 'explorationResult.retentionDays',
+          value: 7,
+          version: 1,
+          updatedBy: null,
+          updatedAt: '2026-12-31T10:00:00.000Z',
+        },
+        {
+          key: 'exploration.exportMaxRows',
+          value: 5_000,
+          version: 1,
+          updatedBy: null,
+          updatedAt: '2026-12-31T10:00:00.000Z',
+        },
+        {
+          key: 'exploration.exportMaxBytes',
+          value: 10_485_760,
+          version: 1,
+          updatedBy: null,
+          updatedAt: '2026-12-31T10:00:00.000Z',
+        },
+        {
+          key: 'exploration.exportRateLimitPerUserPerMinute',
+          value: 5,
+          version: 1,
+          updatedBy: null,
+          updatedAt: '2026-12-31T10:00:00.000Z',
+        },
+        {
+          key: 'agent.maxModelCallsPerTask',
+          value: 10,
+          version: 1,
+          updatedBy: null,
+          updatedAt: '2026-12-31T10:00:00.000Z',
+        },
+        {
+          key: 'agent.maxToolCallsPerTask',
+          value: 15,
+          version: 1,
+          updatedBy: null,
+          updatedAt: '2026-12-31T10:00:00.000Z',
+        },
+      ],
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = init?.method ?? 'GET';
+      if (url.endsWith('/api/v1/setup/status')) return jsonEnvelope({ initialized: true });
+      if (url.endsWith('/api/v1/system/public')) {
+        return jsonEnvelope({
+          instanceName: 'ABI',
+          defaultLocale: 'zh-CN',
+          passwordPolicy: { minLength: 8, requireCharClasses: 0, forbiddenUsername: true },
+        });
+      }
+      if (url.endsWith('/api/v1/auth/refresh')) return jsonEnvelope(makeAuthResponse(ADMIN_USER));
+      if (url.endsWith('/api/v1/nav/capabilities')) {
+        return jsonEnvelope(projectNavigationCapabilities(ADMIN_USER.permissions));
+      }
+      if (url.endsWith('/api/v1/system/settings') && method === 'GET') {
+        return jsonEnvelope(m4Settings);
+      }
+      if (url.endsWith('/api/v1/system/settings') && method === 'PUT') {
+        putBodies.push(JSON.parse(String(init?.body ?? '{}')));
+        return jsonEnvelope({
+          items: m4Settings.items.map((item) =>
+            item.key === 'exploration.maxModelRows'
+              ? { ...item, value: 30, version: 2 }
+              : item.key === 'agent.maxToolCallsPerTask'
+                ? { ...item, value: 20, version: 2 }
+                : item,
+          ),
+        });
+      }
+      return errorEnvelope(404, 'NOT_FOUND', 'Not found');
+    });
+
+    renderSettingsApp();
+
+    const maxRowsInput = await screen.findByLabelText('模型外发最大行数（1–500）');
+    expect(maxRowsInput).toHaveValue(50);
+    expect(screen.getByLabelText('探索结果保留天数（1–90）')).toHaveValue(7);
+    expect(screen.getByLabelText('单次导出最大行数（100–10000）')).toHaveValue(5000);
+    expect(screen.getByLabelText('导出频率限制（次/分钟，1–60）')).toHaveValue(5);
+    expect(screen.getByLabelText('单任务最大模型调用次数（1–20）')).toHaveValue(10);
+    const maxToolsInput = screen.getByLabelText('单任务最大工具调用次数（0–50）');
+    expect(maxToolsInput).toHaveValue(15);
+
+    await user.clear(maxRowsInput);
+    await user.type(maxRowsInput, '30');
+    await user.clear(maxToolsInput);
+    await user.type(maxToolsInput, '20');
+    await user.click(screen.getByRole('button', { name: '保存更改' }));
+
+    expect(await screen.findByText('系统设置已保存并立即生效。')).toBeInTheDocument();
+    expect(putBodies[0]).toEqual({
+      items: [
+        { key: 'exploration.maxModelRows', value: 30, version: 1 },
+        { key: 'agent.maxToolCallsPerTask', value: 20, version: 1 },
+      ],
+    });
+  });
 });

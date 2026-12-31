@@ -33,12 +33,13 @@ export interface ValidateSqlApprovedScopeInput {
 
 type TokenKind = 'word' | 'ident' | 'number' | 'punct' | 'param' | 'string' | 'cast' | 'star';
 
-interface Token {
+export interface SqlToken {
   readonly kind: TokenKind;
   readonly value: string;
   readonly upper: string;
   readonly pos: number;
 }
+type Token = SqlToken;
 
 class ScopeGateAbort extends Error {
   constructor(
@@ -65,7 +66,7 @@ function fail(code: SqlScopeGateErrorCode, message: string): never {
   throw new ScopeGateAbort(code, messageKey, message);
 }
 
-function unquoteIdentifier(raw: string): string {
+export function unquoteIdentifier(raw: string): string {
   if (raw.length >= 2) {
     if (raw.startsWith('"') && raw.endsWith('"')) {
       return raw.slice(1, -1).replace(/""/g, '"');
@@ -80,7 +81,7 @@ function unquoteIdentifier(raw: string): string {
   return raw;
 }
 
-function tokenizeSql(dialect: DataSourceDialect, sql: string): Token[] {
+export function tokenizeSql(dialect: DataSourceDialect, sql: string): Token[] {
   const scan = scanSqlNoise(dialect, sql, { preserveQuotedIdentifiers: true });
   if (scan.unclosed !== null) {
     fail('UNANALYZABLE_SQL', `SQL contains an unclosed ${scan.unclosed.replace('_', ' ')}`);

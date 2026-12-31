@@ -32,6 +32,7 @@ describe('@abi/shared system settings and audit contracts', () => {
       'conversation.retentionDays',
       'taskEvent.retentionDays',
       'modelUsage.retentionDays',
+      'explorationResult.retentionDays',
       'model.defaultModelId',
       'agent.maxActiveTasksPerUser',
       'agent.maxActiveTasksGlobal',
@@ -45,11 +46,26 @@ describe('@abi/shared system settings and audit contracts', () => {
       'agent.modelRequestTimeoutMs',
       'agent.upstreamIdleTimeoutMs',
       'agent.cancelGraceMs',
+      'exploration.maxModelRows',
+      'exploration.maxModelBytes',
+      'exploration.maxModelCellChars',
+      'exploration.exportMaxRows',
+      'exploration.exportMaxBytes',
+      'exploration.exportRateLimitPerUserPerMinute',
     ]);
     expect(SystemSettingKeySchema.safeParse('instance.name').success).toBe(true);
     expect(SystemSettingKeySchema.safeParse('conversation.retentionDays').success).toBe(true);
     expect(SystemSettingKeySchema.safeParse('taskEvent.retentionDays').success).toBe(true);
     expect(SystemSettingKeySchema.safeParse('modelUsage.retentionDays').success).toBe(true);
+    expect(SystemSettingKeySchema.safeParse('explorationResult.retentionDays').success).toBe(true);
+    expect(SystemSettingKeySchema.safeParse('exploration.maxModelRows').success).toBe(true);
+    expect(SystemSettingKeySchema.safeParse('exploration.maxModelBytes').success).toBe(true);
+    expect(SystemSettingKeySchema.safeParse('exploration.maxModelCellChars').success).toBe(true);
+    expect(SystemSettingKeySchema.safeParse('exploration.exportMaxRows').success).toBe(true);
+    expect(SystemSettingKeySchema.safeParse('exploration.exportMaxBytes').success).toBe(true);
+    expect(
+      SystemSettingKeySchema.safeParse('exploration.exportRateLimitPerUserPerMinute').success,
+    ).toBe(true);
     expect(SystemSettingKeySchema.safeParse('model.defaultModelId').success).toBe(true);
     expect(SystemSettingKeySchema.safeParse('agent.maxModelCallsPerTask').success).toBe(true);
     expect(SystemSettingKeySchema.safeParse('legacy.notification.enabled').success).toBe(false);
@@ -66,19 +82,26 @@ describe('@abi/shared system settings and audit contracts', () => {
     expect(DEFAULT_SYSTEM_SETTINGS['conversation.retentionDays']).toBe(180);
     expect(DEFAULT_SYSTEM_SETTINGS['taskEvent.retentionDays']).toBe(30);
     expect(DEFAULT_SYSTEM_SETTINGS['modelUsage.retentionDays']).toBe(365);
+    expect(DEFAULT_SYSTEM_SETTINGS['explorationResult.retentionDays']).toBe(7);
     expect(DEFAULT_SYSTEM_SETTINGS['model.defaultModelId']).toBeNull();
     expect(DEFAULT_SYSTEM_SETTINGS['agent.maxActiveTasksPerUser']).toBe(2);
     expect(DEFAULT_SYSTEM_SETTINGS['agent.maxActiveTasksGlobal']).toBe(8);
     expect(DEFAULT_SYSTEM_SETTINGS['agent.taskRateLimitPerUserPerMinute']).toBe(20);
-    expect(DEFAULT_SYSTEM_SETTINGS['agent.maxModelCallsPerTask']).toBe(6);
+    expect(DEFAULT_SYSTEM_SETTINGS['agent.maxModelCallsPerTask']).toBe(10);
     expect(DEFAULT_SYSTEM_SETTINGS['agent.maxModelRetriesPerStep']).toBe(2);
-    expect(DEFAULT_SYSTEM_SETTINGS['agent.maxToolCallsPerTask']).toBe(10);
+    expect(DEFAULT_SYSTEM_SETTINGS['agent.maxToolCallsPerTask']).toBe(15);
     expect(DEFAULT_SYSTEM_SETTINGS['agent.maxInputBytes']).toBe(32_768);
     expect(DEFAULT_SYSTEM_SETTINGS['agent.maxOutputTokens']).toBe(4096);
     expect(DEFAULT_SYSTEM_SETTINGS['agent.taskTimeoutMs']).toBe(180_000);
     expect(DEFAULT_SYSTEM_SETTINGS['agent.modelRequestTimeoutMs']).toBe(90_000);
     expect(DEFAULT_SYSTEM_SETTINGS['agent.upstreamIdleTimeoutMs']).toBe(30_000);
     expect(DEFAULT_SYSTEM_SETTINGS['agent.cancelGraceMs']).toBe(5_000);
+    expect(DEFAULT_SYSTEM_SETTINGS['exploration.maxModelRows']).toBe(50);
+    expect(DEFAULT_SYSTEM_SETTINGS['exploration.maxModelBytes']).toBe(16_384);
+    expect(DEFAULT_SYSTEM_SETTINGS['exploration.maxModelCellChars']).toBe(256);
+    expect(DEFAULT_SYSTEM_SETTINGS['exploration.exportMaxRows']).toBe(5_000);
+    expect(DEFAULT_SYSTEM_SETTINGS['exploration.exportMaxBytes']).toBe(10_485_760);
+    expect(DEFAULT_SYSTEM_SETTINGS['exploration.exportRateLimitPerUserPerMinute']).toBe(5);
   });
 
   it('enforces password policy bounds and audit outcome enums', () => {

@@ -12,6 +12,7 @@ import { DataSourceSecretService } from './data-source-secret.service.js';
 import { DataSourcesController } from './data-sources.controller.js';
 import { DataSourcesService } from './data-sources.service.js';
 import { DemoSourceService } from './demo-source.service.js';
+import { EgressGateService } from './egress-gate.service.js';
 import { DIALECT_ADAPTERS } from './dialects/dialect-adapter.js';
 import {
   DRIVER_RESOLVER,
@@ -59,6 +60,7 @@ import { SemanticCatalogService } from './semantic-catalog.service.js';
     DataSourceSchemaService,
     SemanticCatalogService,
     DemoSourceService,
+    EgressGateService,
     {
       provide: ControlledQueryConcurrencyService,
       useFactory: () => new ControlledQueryConcurrencyService(),
@@ -74,6 +76,7 @@ import { SemanticCatalogService } from './semantic-catalog.service.js';
     DataSourceSchemaService,
     SemanticCatalogService,
     DemoSourceService,
+    EgressGateService,
     ControlledQueryConcurrencyService,
     ControlledQueryService,
     PostgresqlAdapter,

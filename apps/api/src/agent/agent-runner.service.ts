@@ -1488,7 +1488,10 @@ export class AgentRunnerService
         return out;
       };
 
-      const maxToolCalls = Math.min(cfg.budgets?.maxToolCalls ?? TASK_MAX_TOOL_CALLS, TASK_MAX_TOOL_CALLS);
+      const maxToolCalls = Math.min(
+        Math.max(0, cfg.budgets?.maxToolCalls ?? TASK_MAX_TOOL_CALLS),
+        50,
+      );
       const filteredSpecs = this.toolRegistry
         ? this.toolRegistry.filterForTask({
             permissions: ['chat.use'],
