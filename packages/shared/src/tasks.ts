@@ -92,6 +92,8 @@ export const TASK_MAX_OUTPUT_TOKENS = 4096;
 export const TASK_MAX_MODEL_CALLS = 6;
 export const TASK_MAX_TOOL_CALLS = 10;
 export const TASK_TIMEOUT_MS = 180_000;
+export const TASK_MODEL_REQUEST_TIMEOUT_MS = 90_000;
+export const TASK_UPSTREAM_IDLE_TIMEOUT_MS = 30_000;
 export const TASK_RATE_LIMIT_SCOPE = 'task_admission';
 
 const utf8Encoder = new TextEncoder();
@@ -147,6 +149,64 @@ export const SubmitTaskResponseSchema = z
   })
   .strict();
 export type SubmitTaskResponse = z.infer<typeof SubmitTaskResponseSchema>;
+
+export const TaskUsageSummarySchema = z
+  .object({
+    usageAvailable: z.boolean(),
+    inputTokens: z.number().int().nonnegative().nullable(),
+    outputTokens: z.number().int().nonnegative().nullable(),
+    cacheReadTokens: z.number().int().nonnegative().nullable(),
+    cacheWriteTokens: z.number().int().nonnegative().nullable(),
+    currency: z.enum(['CNY', 'USD']).nullable(),
+    estimatedCost: z.string().nullable(),
+  })
+  .strict();
+export type TaskUsageSummary = z.infer<typeof TaskUsageSummarySchema>;
+
+export const TaskMessageItemSchema = z
+  .object({
+    id: z.string().uuid(),
+    taskId: z.string().uuid(),
+    role: TaskMessageRoleSchema,
+    status: TaskMessageStatusSchema,
+    content: z.string(),
+    createdAt: z.string(),
+    updatedAt: z.string(),
+  })
+  .strict();
+export type TaskMessageItem = z.infer<typeof TaskMessageItemSchema>;
+
+export const TaskSummaryItemSchema = z
+  .object({
+    id: z.string().uuid(),
+    clientRequestId: z.string().uuid(),
+    action: TaskActionSchema,
+    status: TaskStatusSchema,
+    reasonCode: z.string().nullable(),
+    terminationCategory: TaskTerminationCategorySchema.nullable(),
+    modelId: z.string().uuid().nullable(),
+    modelDisplayName: z.string().nullable(),
+    providerName: z.string().nullable(),
+    modelCallsUsed: z.number().int().nonnegative(),
+    durationMs: z.number().int().nonnegative().nullable(),
+    errorCode: z.string().nullable(),
+    errorMessageKey: z.string().nullable(),
+    usage: TaskUsageSummarySchema,
+    acceptedAt: z.string(),
+    startedAt: z.string().nullable(),
+    finishedAt: z.string().nullable(),
+  })
+  .strict();
+export type TaskSummaryItem = z.infer<typeof TaskSummaryItemSchema>;
+
+export const ConversationMessagesResponseSchema = z
+  .object({
+    conversationId: z.string().uuid(),
+    messages: z.array(TaskMessageItemSchema),
+    tasks: z.array(TaskSummaryItemSchema),
+  })
+  .strict();
+export type ConversationMessagesResponse = z.infer<typeof ConversationMessagesResponseSchema>;
 
 export const SealRequestResponseSchema = z.discriminatedUnion('status', [
   z

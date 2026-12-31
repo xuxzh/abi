@@ -193,6 +193,9 @@ importers:
       '@abi/shared':
         specifier: workspace:*
         version: link:../../packages/shared
+      '@earendil-works/pi-agent-core':
+        specifier: 1.12.0
+        version: 1.12.0(@smithy/signature-v4@5.8.0)(google-auth-library@10.9.1(supports-color@7.2.0))(supports-color@7.2.0)(ws@8.23.4)(zod@4.6.7)
       '@earendil-works/pi-ai':
         specifier: 1.12.0
         version: 1.12.0(@smithy/signature-v4@5.8.0)(google-auth-library@10.9.1(supports-color@7.2.0))(supports-color@7.2.0)(ws@8.23.4)(zod@4.6.7)
@@ -718,6 +721,10 @@ packages:
   '@csstools/css-tokenizer@4.0.3':
     resolution: {integrity: sha512-gdkFe/Z4KU1q8Y5S3GYScXGcOnO56dgWwIs5+97Ij1VIKISItOIUlCXUq4VLbdnRclF+SSQ49sLsn3KeV111AA==}
     engines: {node: '>=20.19.0'}
+
+  '@earendil-works/pi-agent-core@1.12.0':
+    resolution: {integrity: sha512-lOE6giImdk6Wi4WIPCSqBVJMtSuUhl7ws+eJRfskunHcZQ0bbWCXqRYEdMj0e01iJNZ+4O/pSUa3MLXSdug9ow==}
+    engines: {node: '>=22.19.0'}
 
   '@earendil-works/pi-ai@1.12.0':
     resolution: {integrity: sha512-JaQvaX24cTrreTFmMI9MvU2ISXCHlUe+S5NYRLhdjXkwpUEwUF8JWhNig3bqcZmQqWVj5Mvx+hMqkeWL28zSMw==}
@@ -4522,6 +4529,23 @@ snapshots:
       css-tree: 3.2.1
 
   '@csstools/css-tokenizer@4.0.3': {}
+
+  '@earendil-works/pi-agent-core@1.12.0(@smithy/signature-v4@5.8.0)(google-auth-library@10.9.1(supports-color@7.2.0))(supports-color@7.2.0)(ws@8.23.4)(zod@4.6.7)':
+    dependencies:
+      '@earendil-works/pi-ai': 1.12.0(@smithy/signature-v4@5.8.0)(google-auth-library@10.9.1(supports-color@7.2.0))(supports-color@7.2.0)(ws@8.23.4)(zod@4.6.7)
+      '@earendil-works/pi-schema': 1.12.0
+    transitivePeerDependencies:
+      - '@modelcontextprotocol/sdk'
+      - '@smithy/hash-node'
+      - '@smithy/signature-v4'
+      - bufferutil
+      - google-auth-library
+      - kerberos
+      - supports-color
+      - undici
+      - utf-8-validate
+      - ws
+      - zod
 
   '@earendil-works/pi-ai@1.12.0(@smithy/signature-v4@5.8.0)(google-auth-library@10.9.1(supports-color@7.2.0))(supports-color@7.2.0)(ws@8.23.4)(zod@4.6.7)':
     dependencies:

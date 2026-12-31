@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ConversationMessagesResponseSchema,
   SubmitTaskRequestSchema,
   TASK_ALLOWED_TRANSITIONS,
   TASK_MAX_INPUT_BYTES,
+  TASK_MODEL_REQUEST_TIMEOUT_MS,
   TASK_STATUSES,
+  TASK_UPSTREAM_IDLE_TIMEOUT_MS,
   PendingSubmissionRecordSchema,
   SealRequestResponseSchema,
   TaskReceiptSchema,
@@ -107,6 +110,67 @@ describe('tasks shared contract', () => {
       TaskReceiptSchema.safeParse({
         ...receipt,
         extraField: true,
+      }).success,
+    ).toBe(false);
+  });
+
+  it('defines ADR 0004 request and idle timeout constants', () => {
+    expect(TASK_MODEL_REQUEST_TIMEOUT_MS).toBe(90_000);
+    expect(TASK_UPSTREAM_IDLE_TIMEOUT_MS).toBe(30_000);
+  });
+
+  it('validates ConversationMessagesResponseSchema preserving unknown usage as null', () => {
+    const parsed = ConversationMessagesResponseSchema.parse({
+      conversationId: UUID_1,
+      messages: [
+        {
+          id: UUID_2,
+          taskId: UUID_3,
+          role: 'assistant',
+          status: 'completed',
+          content: 'Hello **world**',
+          createdAt: '2026-12-31T12:00:01.000Z',
+          updatedAt: '2026-12-31T12:00:02.000Z',
+        },
+      ],
+      tasks: [
+        {
+          id: UUID_3,
+          clientRequestId: UUID_2,
+          action: 'send',
+          status: 'succeeded',
+          reasonCode: null,
+          terminationCategory: 'normal',
+          modelId: UUID_1,
+          modelDisplayName: 'Test Model',
+          providerName: 'Local Mock',
+          modelCallsUsed: 1,
+          durationMs: 420,
+          errorCode: null,
+          errorMessageKey: null,
+          usage: {
+            usageAvailable: false,
+            inputTokens: null,
+            outputTokens: null,
+            cacheReadTokens: null,
+            cacheWriteTokens: null,
+            currency: null,
+            estimatedCost: null,
+          },
+          acceptedAt: '2026-12-31T12:00:00.000Z',
+          startedAt: '2026-12-31T12:00:00.100Z',
+          finishedAt: '2026-12-31T12:00:00.520Z',
+        },
+      ],
+    });
+    expect(parsed.tasks[0]?.usage.usageAvailable).toBe(false);
+    expect(parsed.tasks[0]?.usage.inputTokens).toBeNull();
+    expect(parsed.tasks[0]?.usage.outputTokens).toBeNull();
+
+    expect(
+      ConversationMessagesResponseSchema.safeParse({
+        ...parsed,
+        unexpected: 1,
       }).success,
     ).toBe(false);
   });

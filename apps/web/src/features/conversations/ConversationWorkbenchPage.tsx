@@ -1,8 +1,12 @@
-import { CONVERSATION_TITLE_MAX_LENGTH } from '@abi/shared';
+import {
+  CONVERSATION_TITLE_MAX_LENGTH,
+  isActiveTaskStatus,
+  type TaskSummaryItem,
+} from '@abi/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
-import { Check, MessageSquarePlus, Pencil, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { Check, Copy, MessageSquarePlus, Pencil, Send, X } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Alert,
@@ -16,9 +20,14 @@ import {
   Input,
   Label,
 } from '@/components/ui';
+import {
+  AVAILABLE_MODELS_QUERY_KEY,
+  fetchAvailableModels,
+} from '@/features/models/models-api';
 import { cn } from '@/lib/cn';
 import { StaleSessionError } from '@/lib/http';
 import { useAuthStore } from '@/stores/auth-store';
+import { SafeMarkdown } from './SafeMarkdown';
 import {
   EMPTY_CONVERSATION_DRAFT,
   NEW_CONVERSATION_KEY,
@@ -28,19 +37,81 @@ import {
   CONVERSATIONS_QUERY_KEY,
   DEFAULT_RECENT_CONVERSATIONS_QUERY,
   conversationDetailQueryKey,
+  conversationMessagesQueryKey,
   conversationsListQueryKey,
   createConversation,
   fetchConversationDetail,
+  fetchConversationMessages,
   fetchConversations,
   lookupTaskReceipt,
   renameConversation,
   sealTaskRequest,
   submitConversationTask,
+  submitTask,
   syncConversationIntoCaches,
 } from './conversations-api';
 
 interface ConversationWorkbenchPageProps {
   readonly conversationId?: string;
+}
+
+function resolveTaskErrorKey(errorMessageKey: string | null): string {
+  switch (errorMessageKey) {
+    case 'task.contextWindowExceeded':
+      return 'conversations:errorContextWindowExceeded';
+    case 'task.budgetExceeded':
+      return 'conversations:errorBudgetExceeded';
+    case 'task.timeout':
+    case 'task.requestTimeout':
+    case 'task.idleTimeout':
+      return 'conversations:errorTimeout';
+    case 'task.modelAccessRevoked':
+      return 'conversations:errorModelAccessRevoked';
+    case 'task.configChanged':
+      return 'conversations:errorConfigChanged';
+    case 'task.upstreamAuthFailed':
+      return 'conversations:errorUpstreamAuthFailed';
+    case 'task.upstreamRateLimited':
+      return 'conversations:errorUpstreamRateLimited';
+    default:
+      return 'conversations:errorExecutionFailed';
+  }
+}
+
+function CopyAnswerButton({ text }: { readonly text: string }) {
+  const { t } = useTranslation('conversations');
+  const [copied, setCopied] = useState(false);
+
+  async function handleCopy() {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      setCopied(false);
+    }
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={handleCopy}
+      aria-label={t('copyAnswer')}
+      className="inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+    >
+      {copied ? (
+        <>
+          <Check className="h-3 w-3" aria-hidden="true" />
+          <span>{t('copied')}</span>
+        </>
+      ) : (
+        <>
+          <Copy className="h-3 w-3" aria-hidden="true" />
+          <span>{t('copyAnswer')}</span>
+        </>
+      )}
+    </button>
+  );
 }
 
 export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbenchPageProps) {
@@ -98,6 +169,12 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
     retry: false,
   });
 
+  const availableModelsQuery = useQuery({
+    queryKey: AVAILABLE_MODELS_QUERY_KEY,
+    queryFn: ({ signal }) => fetchAvailableModels(signal),
+    retry: false,
+  });
+
   const detailQuery = useQuery({
     queryKey: conversationId
       ? conversationDetailQueryKey(conversationId)
@@ -107,10 +184,37 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
     retry: false,
   });
 
+  const messagesQuery = useQuery({
+    queryKey: conversationId
+      ? conversationMessagesQueryKey(conversationId)
+      : [...CONVERSATIONS_QUERY_KEY, 'messages', 'none'],
+    queryFn: ({ signal }) => fetchConversationMessages(conversationId!, signal),
+    enabled: Boolean(conversationId),
+    retry: false,
+    refetchInterval: (query) => {
+      const data = query.state.data;
+      if (!data) return false;
+      return data.tasks.some((task) => isActiveTaskStatus(task.status)) ? 1500 : false;
+    },
+  });
+
   const activeConversation =
     conversationId && detailQuery.data && detailQuery.data.id === conversationId
       ? detailQuery.data
       : null;
+
+  const taskById = useMemo(() => {
+    const map = new Map<string, TaskSummaryItem>();
+    for (const task of messagesQuery.data?.tasks ?? []) {
+      map.set(task.id, task);
+    }
+    return map;
+  }, [messagesQuery.data?.tasks]);
+
+  const hasActiveTask = useMemo(
+    () => (messagesQuery.data?.tasks ?? []).some((task) => isActiveTaskStatus(task.status)),
+    [messagesQuery.data?.tasks],
+  );
 
   const createMutation = useMutation({
     mutationFn: async (variables: {
@@ -146,6 +250,68 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
     },
   });
 
+  const sendMutation = useMutation({
+    mutationFn: async (variables: {
+      readonly targetConversationId?: string;
+      readonly content: string;
+      readonly modelId: string | null;
+      readonly skillId: string | null;
+      readonly clientCreationId?: string;
+      readonly clientRequestId: string;
+      readonly sessionGeneration: number;
+    }) => {
+      let convId = variables.targetConversationId;
+      let createdConversation = null;
+      if (!convId) {
+        const created = await createConversation({
+          clientCreationId: variables.clientCreationId ?? crypto.randomUUID(),
+          title: variables.content.trim().slice(0, 60),
+        });
+        convId = created.conversation.id;
+        createdConversation = created.conversation;
+      }
+
+      const submitted = await submitTask(convId, {
+        clientRequestId: variables.clientRequestId,
+        action: 'send',
+        content: variables.content,
+        ...(variables.modelId ? { modelId: variables.modelId } : {}),
+        ...(variables.skillId ? { skillId: variables.skillId } : {}),
+      });
+
+      return { convId, createdConversation, submitted };
+    },
+    onSuccess: (result, variables) => {
+      if (useAuthStore.getState().sessionGeneration !== variables.sessionGeneration) {
+        return;
+      }
+      setActionError(null);
+      if (result.createdConversation) {
+        syncConversationIntoCaches(queryClient, result.createdConversation);
+        clearPendingNewCreationId();
+        setDraft(NEW_CONVERSATION_KEY, '');
+        setDraft(result.convId, '');
+        void queryClient.invalidateQueries({ queryKey: [...CONVERSATIONS_QUERY_KEY, 'list'] });
+        void navigate({
+          to: '/workspace/$conversationId',
+          params: { conversationId: result.convId },
+          replace: true,
+        });
+      } else {
+        setDraft(result.convId, '');
+      }
+      void queryClient.invalidateQueries({
+        queryKey: conversationMessagesQueryKey(result.convId),
+      });
+    },
+    onError: (error, variables) => {
+      if (useAuthStore.getState().sessionGeneration !== variables.sessionGeneration) {
+        return;
+      }
+      setActionError(error instanceof Error ? error.message : String(error));
+    },
+  });
+
   const renameMutation = useMutation({
     mutationFn: async (variables: {
       readonly conversationId: string;
@@ -159,7 +325,6 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
         return;
       }
       syncConversationIntoCaches(queryClient, updated);
-      // Guard: only update inline editor UI if user is still viewing this exact conversation.
       if (conversationId === variables.conversationId) {
         setEditingTitle(false);
         setTitleInput('');
@@ -180,12 +345,27 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
     setActionError(null);
     const clientCreationId = ensurePendingNewCreationId();
     const trimmedDraft = draftState.draft.trim();
-    const suggestedTitle =
-      trimmedDraft.length > 0 ? trimmedDraft.slice(0, 60) : undefined;
+    const suggestedTitle = trimmedDraft.length > 0 ? trimmedDraft.slice(0, 60) : undefined;
     createMutation.mutate({
       clientCreationId,
       sessionGeneration: useAuthStore.getState().sessionGeneration,
       ...(suggestedTitle ? { title: suggestedTitle } : {}),
+    });
+  }
+
+  function handleSendMessage(): void {
+    const content = draftState.draft;
+    if (!content.trim()) return;
+    setActionError(null);
+    const clientCreationId = !conversationId ? ensurePendingNewCreationId() : undefined;
+    sendMutation.mutate({
+      targetConversationId: conversationId,
+      content,
+      modelId: draftState.selectedModelId,
+      skillId: draftState.selectedSkillId,
+      clientCreationId,
+      clientRequestId: crypto.randomUUID(),
+      sessionGeneration: useAuthStore.getState().sessionGeneration,
     });
   }
 
@@ -340,6 +520,9 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
     ? activeConversation.title || t('conversations:untitledConversation')
     : t('conversations:newChatTitle');
 
+  const availableModels = availableModelsQuery.data?.items ?? [];
+  const isSending = sendMutation.isPending || createMutation.isPending;
+
   return (
     <div className="mx-auto flex h-full w-full max-w-6xl gap-4">
       <aside
@@ -359,9 +542,7 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
           </p>
 
           {listQuery.isPending && (
-            <p className="px-2 py-2 text-xs text-muted-foreground">
-              {t('common:loading')}
-            </p>
+            <p className="px-2 py-2 text-xs text-muted-foreground">{t('common:loading')}</p>
           )}
 
           {listQuery.isError && (
@@ -468,7 +649,7 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
           </CardHeader>
 
           <CardContent className="flex flex-1 flex-col justify-between gap-4 pt-4">
-            <div className="flex flex-1 flex-col gap-3">
+            <div className="flex flex-1 flex-col gap-3 overflow-y-auto">
               {actionError && <Alert variant="destructive">{actionError}</Alert>}
 
               {conversationId && detailQuery.isPending && (
@@ -606,17 +787,114 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
                 </Alert>
               )}
 
-              {activeConversation && (
-                <div className="rounded-sm border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
-                  {t('conversations:taskComingSoonMessage')}
-                </div>
-              )}
+              {activeConversation &&
+                messagesQuery.isSuccess &&
+                messagesQuery.data.messages.length === 0 && (
+                  <div className="rounded-sm border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
+                    {t('conversations:taskComingSoonMessage')}
+                  </div>
+                )}
+
+              {messagesQuery.data?.messages.map((msg) => {
+                const task = taskById.get(msg.taskId);
+                if (msg.role === 'user') {
+                  return (
+                    <div
+                      key={msg.id}
+                      className="ml-auto max-w-[85%] rounded-sm border border-border bg-accent/50 px-3.5 py-2.5 text-sm whitespace-pre-wrap break-words text-foreground"
+                    >
+                      {msg.content}
+                    </div>
+                  );
+                }
+
+                const isHidden = msg.status === 'hidden';
+                const isStreaming =
+                  msg.status === 'streaming' ||
+                  (task ? isActiveTaskStatus(task.status) : false);
+                const isFailed = task?.status === 'failed';
+                const isCancelled = task?.status === 'cancelled';
+
+                return (
+                  <div
+                    key={msg.id}
+                    className="mr-auto w-full max-w-[92%] space-y-2 rounded-sm border border-border bg-card px-4 py-3"
+                  >
+                    {isHidden ? (
+                      <Alert variant="destructive">{t('conversations:hiddenBySecurity')}</Alert>
+                    ) : isStreaming && !msg.content ? (
+                      <p className="text-sm text-muted-foreground">
+                        {t('conversations:taskRunningHint')}
+                      </p>
+                    ) : msg.content ? (
+                      <SafeMarkdown content={msg.content} />
+                    ) : null}
+
+                    {isFailed && task && (
+                      <Alert variant="destructive">
+                        {`${t('conversations:taskFailedPrefix')}: ${t(resolveTaskErrorKey(task.errorMessageKey))}${task.errorCode ? ` (${task.errorCode})` : ''}`}
+                      </Alert>
+                    )}
+
+                    {isCancelled && (
+                      <p className="text-xs text-muted-foreground">
+                        {t('conversations:taskCancelledNotice')}
+                      </p>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-split pt-2 text-xs text-muted-foreground">
+                      <div className="flex flex-wrap items-center gap-3">
+                        {task && (
+                          <>
+                            <span>
+                              {t('conversations:metaModelCalls', {
+                                count: task.modelCallsUsed,
+                              })}
+                            </span>
+                            {task.durationMs !== null && (
+                              <span>
+                                {t('conversations:metaDurationMs', {
+                                  ms: task.durationMs,
+                                })}
+                              </span>
+                            )}
+                            {task.usage.usageAvailable &&
+                            task.usage.inputTokens !== null &&
+                            task.usage.outputTokens !== null ? (
+                              <span>
+                                {t('conversations:metaTokens', {
+                                  input: task.usage.inputTokens,
+                                  output: task.usage.outputTokens,
+                                })}
+                              </span>
+                            ) : (
+                              <span>{t('conversations:metaTokensUnknown')}</span>
+                            )}
+                            {task.usage.estimatedCost !== null && task.usage.currency && (
+                              <span>
+                                {t('conversations:metaCost', {
+                                  amount: task.usage.estimatedCost,
+                                  currency: task.usage.currency,
+                                })}
+                              </span>
+                            )}
+                          </>
+                        )}
+                      </div>
+                      {!isHidden && msg.content && <CopyAnswerButton text={msg.content} />}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
 
             <div className="space-y-3 border-t border-split pt-4">
               <div className="flex flex-wrap gap-3">
                 <div className="flex items-center gap-2">
-                  <Label htmlFor="conversation-model-select" className="text-xs text-muted-foreground">
+                  <Label
+                    htmlFor="conversation-model-select"
+                    className="text-xs text-muted-foreground"
+                  >
                     {t('conversations:modelLabel')}
                   </Label>
                   <select
@@ -627,12 +905,24 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
                     }
                     className="h-8 rounded-sm border border-border bg-background px-2 text-xs text-foreground"
                   >
-                    <option value="">{t('conversations:modelDefaultOption')}</option>
+                    <option value="">
+                      {availableModels.length === 0 && availableModelsQuery.isSuccess
+                        ? t('conversations:noAvailableModels')
+                        : t('conversations:modelDefaultOption')}
+                    </option>
+                    {availableModels.map((model) => (
+                      <option key={model.id} value={model.id}>
+                        {`${model.displayName} (${model.providerName})`}
+                      </option>
+                    ))}
                   </select>
                 </div>
 
                 <div className="flex items-center gap-2">
-                  <Label htmlFor="conversation-skill-select" className="text-xs text-muted-foreground">
+                  <Label
+                    htmlFor="conversation-skill-select"
+                    className="text-xs text-muted-foreground"
+                  >
                     {t('conversations:skillLabel')}
                   </Label>
                   <select
@@ -667,20 +957,34 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
                       ? t('conversations:retrySameRequestHint')
                       : t('conversations:draftMemoryHint')}
                   </span>
-                  {!conversationId && (
+                  <div className="flex items-center gap-2">
+                    {!conversationId && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        disabled={isSending}
+                        onClick={handleStartConversation}
+                      >
+                        {createMutation.isPending
+                          ? t('conversations:creatingButton')
+                          : pendingNewCreationId
+                            ? t('conversations:retryCreateButton')
+                            : t('conversations:startConversationButton')}
+                      </Button>
+                    )}
                     <Button
                       type="button"
                       size="sm"
-                      disabled={createMutation.isPending}
-                      onClick={handleStartConversation}
+                      disabled={isSending || !draftState.draft.trim() || hasActiveTask}
+                      onClick={handleSendMessage}
                     >
-                      {createMutation.isPending
-                        ? t('conversations:creatingButton')
-                        : pendingNewCreationId
-                          ? t('conversations:retryCreateButton')
-                          : t('conversations:startConversationButton')}
+                      <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                      {sendMutation.isPending
+                        ? t('conversations:sendingButton')
+                        : t('conversations:sendButton')}
                     </Button>
-                  )}
+                  </div>
                 </div>
               </div>
             </div>
