@@ -17,10 +17,13 @@ import {
   Post,
   Req,
   Res,
+  SetMetadata,
   UseGuards,
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
+import { decodeJwt } from 'jose';
 import { z } from 'zod';
+import { RAW_RESPONSE_KEY } from '../core/http/api-response.interceptor.js';
 import { buildMutationMeta } from '../core/http/mutation-meta.js';
 import { ZodValidationPipe } from '../core/http/zod-validation.pipe.js';
 import {
@@ -31,14 +34,31 @@ import {
   type AuthContext,
 } from '../identity/index.js';
 import { TaskAdmissionService } from './task-admission.service.js';
+import { TaskEventStreamService } from './task-event-stream.service.js';
 
 const UuidParamSchema = z.string().uuid('Invalid UUID parameter');
+
+function extractBearerExpMs(req: Request): number | null {
+  const header = req.headers.authorization;
+  if (typeof header !== 'string' || !header.startsWith('Bearer ')) {
+    return null;
+  }
+  try {
+    const payload = decodeJwt(header.slice(7).trim());
+    return typeof payload.exp === 'number' ? payload.exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
 
 @Controller('conversations/:conversationId')
 @UseGuards(AuthGuard, PermissionGuard)
 @RequirePermissions('chat.use')
 export class TasksController {
-  constructor(@Inject(TaskAdmissionService) private readonly tasks: TaskAdmissionService) {}
+  constructor(
+    @Inject(TaskAdmissionService) private readonly tasks: TaskAdmissionService,
+    @Inject(TaskEventStreamService) private readonly streams: TaskEventStreamService,
+  ) {}
 
   @Post('tasks')
   async submitTask(
@@ -111,5 +131,27 @@ export class TasksController {
       taskId,
       buildMutationMeta(request),
     );
+  }
+
+  @Get('tasks/:taskId/events')
+  @SetMetadata(RAW_RESPONSE_KEY, true)
+  async streamTaskEvents(
+    @Param('conversationId', new ZodValidationPipe(UuidParamSchema))
+    conversationId: string,
+    @Param('taskId', new ZodValidationPipe(UuidParamSchema))
+    taskId: string,
+    @CurrentAuth() auth: AuthContext,
+    @Req() request: Request,
+    @Res() response: Response,
+  ): Promise<void> {
+    await this.streams.openStream({
+      auth,
+      conversationId,
+      taskId,
+      accessTokenExpMs: extractBearerExpMs(request),
+      meta: buildMutationMeta(request),
+      req: request,
+      res: response,
+    });
   }
 }

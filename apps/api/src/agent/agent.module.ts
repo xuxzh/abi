@@ -9,6 +9,7 @@ import { ConversationsService } from './conversations.service.js';
 import { DataRetentionController } from './data-retention.controller.js';
 import { DataRetentionService } from './data-retention.service.js';
 import { TASK_DISPATCHER, TaskAdmissionService } from './task-admission.service.js';
+import { TaskEventStreamService } from './task-event-stream.service.js';
 import { TasksController } from './tasks.controller.js';
 
 @Module({
@@ -17,6 +18,7 @@ import { TasksController } from './tasks.controller.js';
   providers: [
     ConversationsService,
     TaskAdmissionService,
+    TaskEventStreamService,
     AgentRunnerService,
     DataRetentionService,
     {
@@ -24,6 +26,12 @@ import { TasksController } from './tasks.controller.js';
       useValue: undefined,
     },
   ],
-  exports: [ConversationsService, TaskAdmissionService, AgentRunnerService, DataRetentionService],
+  exports: [
+    ConversationsService,
+    TaskAdmissionService,
+    TaskEventStreamService,
+    AgentRunnerService,
+    DataRetentionService,
+  ],
 })
 export class AgentModule {}

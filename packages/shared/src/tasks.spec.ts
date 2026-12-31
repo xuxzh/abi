@@ -7,14 +7,24 @@ import {
   TASK_CANCEL_GRACE_MS,
   TASK_MAX_INPUT_BYTES,
   TASK_MODEL_REQUEST_TIMEOUT_MS,
+  TASK_SSE_BUFFER_MAX_BYTES,
+  TASK_SSE_BUFFER_MAX_ITEMS,
+  TASK_SSE_BUFFER_RETENTION_MS,
+  TASK_SSE_EVENT_TYPES,
+  TASK_SSE_EVENT_VERSION,
+  TASK_SSE_HEARTBEAT_INTERVAL_MS,
+  TASK_SSE_SNAPSHOT_BYTES,
+  TASK_SSE_SNAPSHOT_INTERVAL_MS,
   TASK_STATUSES,
   TASK_UPSTREAM_IDLE_TIMEOUT_MS,
   PendingSubmissionRecordSchema,
   SealRequestResponseSchema,
   TaskReceiptSchema,
+  TaskSseControlEventSchema,
   canTransitionTaskStatus,
   isActiveTaskStatus,
   isTerminalTaskStatus,
+  parseTaskSseEvent,
 } from './tasks.js';
 
 const UUID_1 = '11111111-1111-4111-8111-111111111111';
@@ -278,5 +288,116 @@ describe('tasks shared contract', () => {
         extra: true,
       }).success,
     ).toBe(false);
+  });
+
+  it('defines version 1 SSE event contract covering all 13 ADR events and stream control notifications', () => {
+    expect(TASK_SSE_EVENT_VERSION).toBe(1);
+    expect(TASK_SSE_HEARTBEAT_INTERVAL_MS).toBe(15_000);
+    expect(TASK_SSE_BUFFER_MAX_ITEMS).toBe(512);
+    expect(TASK_SSE_BUFFER_MAX_BYTES).toBe(512 * 1024);
+    expect(TASK_SSE_BUFFER_RETENTION_MS).toBe(60_000);
+    expect(TASK_SSE_SNAPSHOT_INTERVAL_MS).toBe(1_000);
+    expect(TASK_SSE_SNAPSHOT_BYTES).toBe(4 * 1024);
+
+    expect(TASK_SSE_EVENT_TYPES).toEqual([
+      'task.accepted',
+      'task.started',
+      'task.cancelling',
+      'message.started',
+      'model.retrying',
+      'message.delta',
+      'tool.started',
+      'tool.completed',
+      'tool.failed',
+      'task.succeeded',
+      'task.failed',
+      'task.cancelled',
+      'task.interrupted',
+    ]);
+
+    const base = {
+      v: 1 as const,
+      conversationId: UUID_1,
+      taskId: UUID_2,
+      at: '2026-12-31T12:00:00.000Z',
+    };
+
+    const delta = parseTaskSseEvent('message.delta', {
+      ...base,
+      seq: 4,
+      payload: {
+        messageId: UUID_3,
+        delta: '你好世界',
+      },
+    });
+    expect(delta).not.toBeNull();
+    expect(delta?.event).toBe('message.delta');
+    expect(delta?.seq).toBe(4);
+    if (delta?.event === 'message.delta') {
+      expect(delta.payload.delta).toBe('你好世界');
+    }
+
+    // Wrong version, non-positive seq, unknown event name, or extra field must be rejected.
+    expect(
+      parseTaskSseEvent('message.delta', {
+        ...base,
+        v: 2,
+        seq: 4,
+        payload: { messageId: UUID_3, delta: 'x' },
+      }),
+    ).toBeNull();
+    expect(
+      parseTaskSseEvent('message.delta', {
+        ...base,
+        seq: 0,
+        payload: { messageId: UUID_3, delta: 'x' },
+      }),
+    ).toBeNull();
+    expect(
+      parseTaskSseEvent('pi.raw_event', {
+        ...base,
+        seq: 1,
+        payload: { thinking: 'secret' },
+      }),
+    ).toBeNull();
+    expect(
+      parseTaskSseEvent('message.delta', {
+        ...base,
+        seq: 4,
+        extra: 'bad',
+        payload: { messageId: UUID_3, delta: 'x' },
+      }),
+    ).toBeNull();
+
+    const succeeded = parseTaskSseEvent('task.succeeded', {
+      ...base,
+      seq: 7,
+      payload: {
+        status: 'succeeded',
+        assistantMessageId: UUID_3,
+        reasonCode: null,
+        terminationCategory: 'normal',
+        modelCallsUsed: 1,
+        durationMs: 250,
+        errorCode: null,
+        errorMessageKey: null,
+        usage: {
+          usageAvailable: true,
+          inputTokens: 10,
+          outputTokens: 20,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          currency: 'USD',
+          estimatedCost: '0.000100',
+        },
+      },
+    });
+    expect(succeeded?.event).toBe('task.succeeded');
+
+    const ctrl = TaskSseControlEventSchema.parse({
+      reason: 'security_terminated',
+    });
+    expect(ctrl.reason).toBe('security_terminated');
+    expect(TaskSseControlEventSchema.safeParse({ reason: 'unknown' }).success).toBe(false);
   });
 });

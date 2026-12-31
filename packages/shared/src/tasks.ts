@@ -259,3 +259,301 @@ export const PendingSubmissionRecordSchema = z
   })
   .strict();
 export type PendingSubmissionRecord = z.infer<typeof PendingSubmissionRecordSchema>;
+
+// ---------------------------------------------------------------------------
+// Task SSE streaming contract (ADR 0004 Q7, Q31–Q36, Q42)
+// ---------------------------------------------------------------------------
+
+export const TASK_SSE_EVENT_VERSION = 1 as const;
+export const TASK_SSE_HEARTBEAT_INTERVAL_MS = 15_000;
+export const TASK_SSE_BUFFER_MAX_ITEMS = 512;
+export const TASK_SSE_BUFFER_MAX_BYTES = 512 * 1024;
+export const TASK_SSE_BUFFER_RETENTION_MS = 60_000;
+export const TASK_SSE_SNAPSHOT_INTERVAL_MS = 1_000;
+export const TASK_SSE_SNAPSHOT_BYTES = 4 * 1024;
+export const TASK_SSE_CONTROL_EVENT = 'stream.control' as const;
+
+export const TASK_SSE_EVENT_TYPES = [
+  'task.accepted',
+  'task.started',
+  'task.cancelling',
+  'message.started',
+  'model.retrying',
+  'message.delta',
+  'tool.started',
+  'tool.completed',
+  'tool.failed',
+  'task.succeeded',
+  'task.failed',
+  'task.cancelled',
+  'task.interrupted',
+] as const;
+export const TaskSseEventTypeSchema = z.enum(TASK_SSE_EVENT_TYPES);
+export type TaskSseEventType = z.infer<typeof TaskSseEventTypeSchema>;
+
+export const TERMINAL_TASK_SSE_EVENT_TYPES = [
+  'task.succeeded',
+  'task.failed',
+  'task.cancelled',
+  'task.interrupted',
+] as const;
+const TERMINAL_SSE_EVENT_SET = new Set<string>(TERMINAL_TASK_SSE_EVENT_TYPES);
+
+export function isTerminalTaskSseEventType(eventType: string): boolean {
+  return TERMINAL_SSE_EVENT_SET.has(eventType);
+}
+
+export const TASK_SSE_CONTROL_REASONS = [
+  'auth_expired',
+  'forbidden',
+  'security_terminated',
+  'closing',
+  'not_found',
+] as const;
+export const TaskSseControlReasonSchema = z.enum(TASK_SSE_CONTROL_REASONS);
+export type TaskSseControlReason = z.infer<typeof TaskSseControlReasonSchema>;
+
+export const TaskSseControlEventSchema = z
+  .object({
+    reason: TaskSseControlReasonSchema,
+  })
+  .strict();
+export type TaskSseControlEvent = z.infer<typeof TaskSseControlEventSchema>;
+
+export const TaskAcceptedPayloadSchema = z
+  .object({
+    taskId: z.string().uuid().optional(),
+    conversationId: z.string().uuid().optional(),
+    clientRequestId: z.string().uuid().optional(),
+    action: TaskActionSchema.optional(),
+    status: z.literal('accepted').optional(),
+    modelId: z.string().uuid().nullable().optional(),
+    providerId: z.string().uuid().nullable().optional(),
+    skillId: z.string().nullable().optional(),
+    acceptedAt: z.string().optional(),
+  })
+  .passthrough();
+
+export const TaskStartedPayloadSchema = z
+  .object({
+    taskId: z.string().uuid().optional(),
+    conversationId: z.string().uuid().optional(),
+    modelId: z.string().uuid().nullable().optional(),
+    providerId: z.string().uuid().nullable().optional(),
+    startedAt: z.string().optional(),
+  })
+  .passthrough();
+
+export const TaskCancellingPayloadSchema = z
+  .object({
+    taskId: z.string().uuid().optional(),
+    conversationId: z.string().uuid().optional(),
+    status: z.literal('cancelling').optional(),
+    reasonCode: z.string().nullable().optional(),
+    terminationCategory: TaskTerminationCategorySchema.nullable().optional(),
+  })
+  .passthrough();
+
+export const MessageStartedPayloadSchema = z
+  .object({
+    taskId: z.string().uuid().optional(),
+    messageId: z.string().uuid(),
+    role: z.literal('assistant').optional(),
+  })
+  .passthrough();
+
+export const ModelRetryingPayloadSchema = z
+  .object({
+    taskId: z.string().uuid().optional(),
+    attempt: z.number().int().positive(),
+    maxAttempts: z.number().int().positive().optional(),
+    reasonCode: z.string().nullable().optional(),
+    delayMs: z.number().int().nonnegative().optional(),
+  })
+  .strict();
+
+export const MessageDeltaPayloadSchema = z
+  .object({
+    messageId: z.string().uuid(),
+    delta: z.string(),
+  })
+  .strict();
+
+export const ToolStartedPayloadSchema = z
+  .object({
+    toolCallId: z.string().min(1).max(128),
+    toolName: z.string().min(1).max(128),
+  })
+  .strict();
+
+export const ToolCompletedPayloadSchema = z
+  .object({
+    toolCallId: z.string().min(1).max(128),
+    toolName: z.string().min(1).max(128),
+    durationMs: z.number().int().nonnegative().optional(),
+  })
+  .strict();
+
+export const ToolFailedPayloadSchema = z
+  .object({
+    toolCallId: z.string().min(1).max(128),
+    toolName: z.string().min(1).max(128),
+    errorCode: z.string().min(1).max(64).nullable().optional(),
+    durationMs: z.number().int().nonnegative().optional(),
+  })
+  .strict();
+
+export const TaskTerminalPayloadSchema = z
+  .object({
+    taskId: z.string().uuid().optional(),
+    conversationId: z.string().uuid().optional(),
+    assistantMessageId: z.string().uuid().nullable().optional(),
+    status: z.enum(TERMINAL_TASK_STATUSES).optional(),
+    reasonCode: z.string().nullable().optional(),
+    terminationCategory: TaskTerminationCategorySchema.nullable().optional(),
+    modelCallsUsed: z.number().int().nonnegative().optional(),
+    durationMs: z.number().int().nonnegative().nullable().optional(),
+    errorCode: z.string().nullable().optional(),
+    errorMessageKey: z.string().nullable().optional(),
+    usage: TaskUsageSummarySchema.optional(),
+    graceExpired: z.boolean().optional(),
+  })
+  .passthrough();
+
+const TaskSseEnvelopeBaseShape = {
+  v: z.literal(TASK_SSE_EVENT_VERSION),
+  conversationId: z.string().uuid(),
+  taskId: z.string().uuid(),
+  seq: z.number().int().positive(),
+  at: z.string(),
+} as const;
+
+export const TaskSsePayloadSchemas = {
+  'task.accepted': TaskAcceptedPayloadSchema,
+  'task.started': TaskStartedPayloadSchema,
+  'task.cancelling': TaskCancellingPayloadSchema,
+  'message.started': MessageStartedPayloadSchema,
+  'model.retrying': ModelRetryingPayloadSchema,
+  'message.delta': MessageDeltaPayloadSchema,
+  'tool.started': ToolStartedPayloadSchema,
+  'tool.completed': ToolCompletedPayloadSchema,
+  'tool.failed': ToolFailedPayloadSchema,
+  'task.succeeded': TaskTerminalPayloadSchema,
+  'task.failed': TaskTerminalPayloadSchema,
+  'task.cancelled': TaskTerminalPayloadSchema,
+  'task.interrupted': TaskTerminalPayloadSchema,
+} as const;
+
+export const TaskSseEventSchema = z.discriminatedUnion('event', [
+  z
+    .object({
+      ...TaskSseEnvelopeBaseShape,
+      event: z.literal('task.accepted'),
+      payload: TaskAcceptedPayloadSchema,
+    })
+    .strict(),
+  z
+    .object({
+      ...TaskSseEnvelopeBaseShape,
+      event: z.literal('task.started'),
+      payload: TaskStartedPayloadSchema,
+    })
+    .strict(),
+  z
+    .object({
+      ...TaskSseEnvelopeBaseShape,
+      event: z.literal('task.cancelling'),
+      payload: TaskCancellingPayloadSchema,
+    })
+    .strict(),
+  z
+    .object({
+      ...TaskSseEnvelopeBaseShape,
+      event: z.literal('message.started'),
+      payload: MessageStartedPayloadSchema,
+    })
+    .strict(),
+  z
+    .object({
+      ...TaskSseEnvelopeBaseShape,
+      event: z.literal('model.retrying'),
+      payload: ModelRetryingPayloadSchema,
+    })
+    .strict(),
+  z
+    .object({
+      ...TaskSseEnvelopeBaseShape,
+      event: z.literal('message.delta'),
+      payload: MessageDeltaPayloadSchema,
+    })
+    .strict(),
+  z
+    .object({
+      ...TaskSseEnvelopeBaseShape,
+      event: z.literal('tool.started'),
+      payload: ToolStartedPayloadSchema,
+    })
+    .strict(),
+  z
+    .object({
+      ...TaskSseEnvelopeBaseShape,
+      event: z.literal('tool.completed'),
+      payload: ToolCompletedPayloadSchema,
+    })
+    .strict(),
+  z
+    .object({
+      ...TaskSseEnvelopeBaseShape,
+      event: z.literal('tool.failed'),
+      payload: ToolFailedPayloadSchema,
+    })
+    .strict(),
+  z
+    .object({
+      ...TaskSseEnvelopeBaseShape,
+      event: z.literal('task.succeeded'),
+      payload: TaskTerminalPayloadSchema,
+    })
+    .strict(),
+  z
+    .object({
+      ...TaskSseEnvelopeBaseShape,
+      event: z.literal('task.failed'),
+      payload: TaskTerminalPayloadSchema,
+    })
+    .strict(),
+  z
+    .object({
+      ...TaskSseEnvelopeBaseShape,
+      event: z.literal('task.cancelled'),
+      payload: TaskTerminalPayloadSchema,
+    })
+    .strict(),
+  z
+    .object({
+      ...TaskSseEnvelopeBaseShape,
+      event: z.literal('task.interrupted'),
+      payload: TaskTerminalPayloadSchema,
+    })
+    .strict(),
+]);
+export type TaskSseEvent = z.infer<typeof TaskSseEventSchema>;
+
+/**
+ * Parses and strictly validates an SSE event payload given the SSE `event:` name.
+ * Rejects unknown event names, mismatched schema versions, non-positive seq, and extra envelope keys.
+ */
+export function parseTaskSseEvent(eventName: string, rawData: unknown): TaskSseEvent | null {
+  if (!TaskSseEventTypeSchema.safeParse(eventName).success) {
+    return null;
+  }
+  if (!rawData || typeof rawData !== 'object' || Array.isArray(rawData)) {
+    return null;
+  }
+  const obj = rawData as Record<string, unknown>;
+  const parsed = TaskSseEventSchema.safeParse({
+    ...obj,
+    event: eventName,
+  });
+  return parsed.success ? parsed.data : null;
+}

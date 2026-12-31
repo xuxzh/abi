@@ -50,6 +50,7 @@ import {
   submitTask,
   syncConversationIntoCaches,
 } from './conversations-api';
+import { subscribeToTaskEvents } from './task-sse-client';
 
 interface ConversationWorkbenchPageProps {
   readonly conversationId?: string;
@@ -184,6 +185,13 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
     retry: false,
   });
 
+  const [streamingState, setStreamingState] = useState<{
+    readonly taskId: string;
+    readonly text: string;
+    readonly pollingFallback: boolean;
+  } | null>(null);
+  const sessionGeneration = useAuthStore((s) => s.sessionGeneration);
+
   const messagesQuery = useQuery({
     queryKey: conversationId
       ? conversationMessagesQueryKey(conversationId)
@@ -194,7 +202,10 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
     refetchInterval: (query) => {
       const data = query.state.data;
       if (!data) return false;
-      return data.tasks.some((task) => isActiveTaskStatus(task.status)) ? 1500 : false;
+      const active = data.tasks.find((task) => isActiveTaskStatus(task.status));
+      if (!active) return false;
+      // Only fall back to REST polling if SSE failed repeatedly (ADR 0004 Q34).
+      return streamingState?.taskId === active.id && streamingState.pollingFallback ? 5000 : false;
     },
   });
 
@@ -211,10 +222,99 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
     return map;
   }, [messagesQuery.data?.tasks]);
 
-  const hasActiveTask = useMemo(
-    () => (messagesQuery.data?.tasks ?? []).some((task) => isActiveTaskStatus(task.status)),
+  const activeTask = useMemo(
+    () => (messagesQuery.data?.tasks ?? []).find((task) => isActiveTaskStatus(task.status)) ?? null,
     [messagesQuery.data?.tasks],
   );
+  const activeTaskId = activeTask?.id ?? null;
+  const hasActiveTask = Boolean(activeTask);
+
+  useEffect(() => {
+    if (!conversationId || !activeTaskId) {
+      setStreamingState(null);
+      return;
+    }
+
+    const expectedGen = useAuthStore.getState().sessionGeneration;
+    let disposed = false;
+    setStreamingState({ taskId: activeTaskId, text: '', pollingFallback: false });
+
+    const sub = subscribeToTaskEvents({
+      conversationId,
+      taskId: activeTaskId,
+      onEvent: (event) => {
+        if (disposed || useAuthStore.getState().sessionGeneration !== expectedGen) {
+          return;
+        }
+        if (event.event === 'message.delta') {
+          setStreamingState((prev) => {
+            if (!prev || prev.taskId !== activeTaskId) {
+              return { taskId: activeTaskId, text: event.payload.delta, pollingFallback: false };
+            }
+            return { ...prev, text: prev.text + event.payload.delta };
+          });
+        }
+      },
+      onTerminal: () => {
+        if (disposed || useAuthStore.getState().sessionGeneration !== expectedGen) {
+          return;
+        }
+        setStreamingState(null);
+        void queryClient.invalidateQueries({
+          queryKey: conversationMessagesQueryKey(conversationId),
+        });
+      },
+      onSecurityTerminated: () => {
+        if (disposed || useAuthStore.getState().sessionGeneration !== expectedGen) {
+          return;
+        }
+        setStreamingState(null);
+        void queryClient.invalidateQueries({
+          queryKey: conversationMessagesQueryKey(conversationId),
+        });
+      },
+      onForbidden: () => {
+        if (disposed || useAuthStore.getState().sessionGeneration !== expectedGen) {
+          return;
+        }
+        setStreamingState(null);
+        void queryClient.invalidateQueries({ queryKey: ['nav-capabilities'] });
+      },
+      onNotFound: () => {
+        if (disposed || useAuthStore.getState().sessionGeneration !== expectedGen) {
+          return;
+        }
+        setStreamingState(null);
+        void queryClient.invalidateQueries({
+          queryKey: conversationDetailQueryKey(conversationId),
+        });
+        void queryClient.invalidateQueries({
+          queryKey: conversationMessagesQueryKey(conversationId),
+        });
+      },
+      onPollingFallback: () => {
+        if (disposed || useAuthStore.getState().sessionGeneration !== expectedGen) {
+          return;
+        }
+        setStreamingState((prev) =>
+          prev && prev.taskId === activeTaskId ? { ...prev, pollingFallback: true } : prev,
+        );
+      },
+      onReconcile: () => {
+        if (disposed || useAuthStore.getState().sessionGeneration !== expectedGen) {
+          return;
+        }
+        void queryClient.invalidateQueries({
+          queryKey: conversationMessagesQueryKey(conversationId),
+        });
+      },
+    });
+
+    return () => {
+      disposed = true;
+      sub.close();
+    };
+  }, [conversationId, activeTaskId, queryClient, sessionGeneration]);
 
   const createMutation = useMutation({
     mutationFn: async (variables: {
@@ -812,6 +912,11 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
                 const isStreaming =
                   msg.status === 'streaming' ||
                   (task ? isActiveTaskStatus(task.status) : false);
+                const liveText =
+                  isStreaming && !isHidden && streamingState?.taskId === msg.taskId
+                    ? streamingState.text
+                    : '';
+                const displayContent = liveText || msg.content;
                 const isFailed = task?.status === 'failed';
                 const isCancelled = task?.status === 'cancelled';
 
@@ -822,12 +927,12 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
                   >
                     {isHidden ? (
                       <Alert variant="destructive">{t('conversations:hiddenBySecurity')}</Alert>
-                    ) : isStreaming && !msg.content ? (
+                    ) : isStreaming && !displayContent ? (
                       <p className="text-sm text-muted-foreground">
                         {t('conversations:taskRunningHint')}
                       </p>
-                    ) : msg.content ? (
-                      <SafeMarkdown content={msg.content} />
+                    ) : displayContent ? (
+                      <SafeMarkdown content={displayContent} />
                     ) : null}
 
                     {isFailed && task && (
