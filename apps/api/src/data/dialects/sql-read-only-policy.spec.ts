@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { DialectExecutionError } from './dialect-error.js';
 import { assertReadOnlySql } from './sql-read-only-policy.js';
 
-function expectReadOnlyRejected(dialect: 'postgresql' | 'mysql', sql: string): void {
+function expectReadOnlyRejected(
+  dialect: 'postgresql' | 'mysql' | 'mssql' | 'dmdb',
+  sql: string,
+): void {
   let caught: unknown;
   try {
     assertReadOnlySql(dialect, sql);
@@ -131,6 +134,88 @@ describe('sql-read-only-policy', () => {
       "SELECT SYS_EXEC('id')",
     ]) {
       expectReadOnlyRejected('mysql', sql);
+    }
+  });
+
+  it('allows legitimate MSSQL 3-part references and blocks EXEC, OPENROWSET, lock hints, and 4-part linked servers', () => {
+    expect(() =>
+      assertReadOnlySql(
+        'mssql',
+        "SELECT o.id, o.amount, 'srv.db.dbo.orders' AS literal_text FROM [biz_db].[dbo].[orders] o WHERE o.status = :status",
+      ),
+    ).not.toThrow();
+    expect(() =>
+      assertReadOnlySql('mssql', 'SELECT 1.25 AS price, a.b.c FROM biz_db.dbo.orders'),
+    ).not.toThrow();
+    expect(() =>
+      assertReadOnlySql('mssql', 'SELECT TOP 10 id FROM dbo.[orders] /* a.b.c.d */'),
+    ).not.toThrow();
+
+    for (const sql of [
+      "EXEC sp_executesql N'SELECT 1'",
+      "EXECUTE xp_cmdshell 'whoami'",
+      "SELECT * FROM OPENROWSET('SQLNCLI', 'Server=x;', 'SELECT 1')",
+      "SELECT * FROM OPENDATASOURCE('SQLNCLI', 'Data Source=x').db.dbo.t",
+      "SELECT * FROM OPENQUERY(linked_srv, 'SELECT 1')",
+      "SELECT * FROM orders WITH (TABLOCK)",
+      "SELECT * FROM orders WITH (TABLOCKX)",
+      "SELECT * FROM orders WITH (HOLDLOCK)",
+      "SELECT * FROM orders WITH (UPDLOCK)",
+      "SELECT * FROM orders WITH (XLOCK)",
+      "SELECT * FROM orders WITH (READCOMMITTEDLOCK)",
+      'SELECT * FROM orders WITH (ROWLOCK)',
+      'SELECT * FROM orders WITH (PAGLOCK)',
+      'SELECT * FROM orders WITH (NOLOCK)',
+      'SELECT * FROM [orders] WITH (/*bypass*/UPDLOCK)',
+      'SELECT id FROM linked_srv.other_db.dbo.orders',
+      'SELECT id FROM [linked_srv].[other_db].[dbo].[orders]',
+      'SELECT id FROM "linked_srv"."other_db"."dbo"."orders"',
+      'SELECT id FROM linked_srv..dbo.orders',
+      'SELECT id FROM linked_srv.other_db..orders',
+      "SELECT id FROM orders; DROP TABLE orders",
+      'SELECT id INTO #tmp FROM orders',
+      'SELECT * FROM /* unclosed',
+      "BULK INSERT orders FROM '/tmp/x'",
+      "SELECT xp_cmdshell('id')",
+      "SELECT sp_oacreate('WScript.Shell', 1)",
+    ]) {
+      expectReadOnlyRejected('mssql', sql);
+    }
+  });
+
+  it('allows legitimate DM8 SELECT queries and blocks DBMS_*, UTL_*, SF_*, SP_*, BAK_*, and write/admin statements', () => {
+    expect(() =>
+      assertReadOnlySql(
+        'dmdb',
+        "SELECT o.ID, 'DBMS_SQL.OPEN_CURSOR' AS note FROM \"BIZ\".\"ORDERS\" o WHERE o.STATUS = :status",
+      ),
+    ).not.toThrow();
+    expect(() =>
+      assertReadOnlySql(
+        'dmdb',
+        'WITH cte AS (SELECT ID FROM ORDERS) SELECT ID FROM cte',
+      ),
+    ).not.toThrow();
+
+    for (const sql of [
+      'SELECT DBMS_SQL.OPEN_CURSOR() FROM DUAL',
+      'SELECT DBMS_LOB.GETLENGTH(c) FROM docs',
+      'SELECT DBMS_METADATA.GET_DDL(\'TABLE\', \'T\') FROM DUAL',
+      'SELECT "dbms_sql".open_cursor() FROM DUAL',
+      'SELECT UTL_FILE.FOPEN(\'/tmp\', \'a\', \'w\') FROM DUAL',
+      'SELECT UTL_HTTP.REQUEST(\'http://169.254.169.254\') FROM DUAL',
+      'SELECT "utl_file".fopen(\'/tmp\', \'a\', \'w\') FROM DUAL',
+      'SELECT SF_GET_CASE_SENSITIVE_FLAG() FROM DUAL',
+      'SELECT SP_CREATE_USER(\'x\') FROM DUAL',
+      'SELECT BAK_BACKUP_FULL() FROM DUAL',
+      'EXPLAIN SELECT 1 FROM DUAL',
+      'BACKUP DATABASE FULL TO \'x\'',
+      'RESTORE DATABASE FROM \'x\'',
+      'AUDIT TABLE ORDERS',
+      'SELECT 1 FROM DUAL; DELETE FROM ORDERS',
+      'SELECT ID INTO NEW_ORDERS FROM ORDERS',
+    ]) {
+      expectReadOnlyRejected('dmdb', sql);
     }
   });
 });

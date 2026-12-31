@@ -57,6 +57,33 @@ export {
   type DriverResolver,
 } from './dialects/dialect-registry.service.js';
 export {
+  DMDB_MODULE_LOADER,
+  defaultDmdbModuleLoader,
+  type DmdbConnectionAttributes,
+  type DmdbConnectionLike,
+  type DmdbDriverModule,
+  type DmdbExecuteOptions,
+  type DmdbExecuteResult,
+  type DmdbMetadata,
+  type DmdbModuleLoadResult,
+  type DmdbModuleLoader,
+  type DmdbPoolAttributes,
+  type DmdbPoolLike,
+} from './dialects/dmdb/dmdb-module-loader.js';
+export {
+  DmdbAdapter,
+  buildDmdbEphemeralAttributes,
+  buildDmdbPoolAttributes,
+  ensureDmdbFetchModes,
+  type DmdbManagedPool,
+} from './dialects/dmdb/dmdb.adapter.js';
+export {
+  MssqlAdapter,
+  buildMssqlConfig,
+  wrapMssqlRowCap,
+  type MssqlManagedPool,
+} from './dialects/mssql/mssql.adapter.js';
+export {
   MysqlAdapter,
   type MysqlManagedPool,
 } from './dialects/mysql/mysql.adapter.js';
@@ -80,6 +107,7 @@ export {
 } from './dialects/sql-param-compiler.js';
 export {
   assertReadOnlySql,
+  hasMssqlLinkedServerReference,
   stripSingleTrailingSemicolon,
 } from './dialects/sql-read-only-policy.js';
 export {
