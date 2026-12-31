@@ -58,6 +58,18 @@ _Avoid_: Ad-hoc Query, Playground Query, Raw SQL
 与平台数据及真实 **Data Source** 严格隔离的可选合成只读 **Data Source**，支持独立启用、重建与移除。
 _Avoid_: Seed Data, Mock DB, Test Source
 
+**Egress Policy**:
+挂接在 **Data Source** 上的三档模型外发上限（`metadata_only`、`controlled_aggregate`、`controlled_detail`），配合已批准列的单向收紧规则，独立约束哪些查询元数据或数据可以发送给 **Model**。
+_Avoid_: Data Policy, Privacy Level, Prompt Filter
+
+**Semantic Catalog**:
+挂靠在 **Data Source** 下的表列说明、字段别名、枚举、关联关系、业务术语与指标口径集合；AI 建议以草稿保存，须经获授权人确认后方可在探索中生效。
+_Avoid_: Data Dictionary, Metric Engine, Semantic Layer
+
+**Exploration Result**:
+受控只读探索查询在服务端有界保存的结果快照及其声明式呈现绑定（指标卡、表格、图表与披露信息）；历史重读、模型上下文引用与导出均实时复核权限与范围。
+_Avoid_: Query Cache, Saved Dataset, Report Snapshot
+
 ## Conversations & Tasks
 
 **Conversation**:
@@ -87,6 +99,10 @@ _Avoid_: Message, Operation Audit
 **Model Context**:
 为完成本轮 **Task** 而允许发送给所选 **Model** 的内容，包括当前问题、适用规则、所选 **Skill** 和获准引用的近期 **Message**。对话中可见的历史可能超出本轮允许引用的范围。
 _Avoid_: Conversation History, Long-term Memory
+
+**Clarification**:
+当业务口径、来源或关联存在关键歧义时，由当前 **Task** 产出的结构化追问；用户的回答会触发新的 **Task**，并将已确认口径沉淀到 **Conversation** 上下文。
+_Avoid_: Prompt Interrupt, Interactive Pause
 
 ## Models, Tools & Skills
 
