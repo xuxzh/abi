@@ -45,3 +45,17 @@ Formal specs live in `docs/` (`product.md`, `architecture.md`, `roadmap.md`, `mi
 ## Engineering Safety & Git
 - Do not push, merge to `main`, release, deploy, or run destructive commands (`rm -rf`, hard reset, drop/truncate, volume wipe) without explicit confirmation.
 - Use Conventional Commits. Keep cross-app contract changes (`packages/shared`) aligned with API, Web, and tests in the same change.
+
+## Agent skills
+
+### Issue tracker
+
+GitHub Issues in `xuxzh/abi` via `gh`. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default canonical labels (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context (`GLOSSARY.md` + `docs/decisions/`, also checking `docs/adr/`). See `docs/agents/domain.md`.
