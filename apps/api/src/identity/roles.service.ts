@@ -20,6 +20,7 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
 import { CLOCK, type Clock } from '../core/clock/clock.js';
@@ -27,6 +28,7 @@ import { RoleEntity } from '../core/database/entities/role.entity.js';
 import { isPgUniqueViolation, toIsoString, unpackMutationRows } from '../core/database/pg-helpers.js';
 import { PlatformDatabaseService } from '../core/database/platform-database.service.js';
 import type { MutationAuditMeta } from '../core/http/mutation-meta.js';
+import { SecurityInvalidationService } from '../core/runtime/security-invalidation.service.js';
 import { AuditWriteService } from '../system/audit/audit-write.service.js';
 import type { AuthContext } from './auth-context.js';
 import { AuthorizationService } from './authorization.service.js';
@@ -84,6 +86,9 @@ export class RolesService {
     @Inject(CLOCK) private readonly clock: Clock,
     @Inject(AuthorizationService) private readonly authz: AuthorizationService,
     @Inject(AuditWriteService) private readonly audit: AuditWriteService,
+    @Optional()
+    @Inject(SecurityInvalidationService)
+    private readonly invalidation?: SecurityInvalidationService,
   ) {}
 
   async listRoles(manager?: EntityManager): Promise<RoleListResponse> {
@@ -284,7 +289,7 @@ export class RolesService {
   ): Promise<DeleteRoleResponse> {
     const now = this.clock.now();
 
-    return this.db.runInTransaction(async (manager) => {
+    const result = await this.db.runInTransaction(async (manager) => {
       const role = await this.lockRoleOrThrow(roleId, manager);
       if (role.is_builtin) {
         throw new ConflictException({
@@ -360,8 +365,10 @@ export class RolesService {
         manager,
       );
 
-      return { deleted: true, id: role.id };
+      return { deleted: true as const, id: role.id };
     });
+    this.invalidation?.emit({ type: 'role_deleted', roleId: result.id });
+    return result;
   }
 
   async replaceRolePermissions(
@@ -373,7 +380,7 @@ export class RolesService {
     const now = this.clock.now();
     const nextPermissions = sortCanonicalPermissions(input.permissions);
 
-    return this.db.runInTransaction(async (manager) => {
+    const result = await this.db.runInTransaction(async (manager) => {
       const role = await this.lockRoleOrThrow(roleId, manager);
       if (role.is_builtin) {
         throw new ConflictException({
@@ -435,6 +442,8 @@ export class RolesService {
 
       return this.loadRoleSummaryOrThrow(role.id, manager);
     });
+    this.invalidation?.emit({ type: 'role_permissions_changed', roleId: result.id });
+    return result;
   }
 
   async getRoleMembers(roleId: string, manager?: EntityManager): Promise<RoleMembersResponse> {
@@ -510,8 +519,9 @@ export class RolesService {
   ): Promise<RoleMembersResponse> {
     const now = this.clock.now();
     const uniqueUserIds = [...new Set(input.userIds)];
+    let affectedUserIds: string[] = [];
 
-    return this.db.runInTransaction(async (manager) => {
+    const result = await this.db.runInTransaction(async (manager) => {
       const role = await this.lockRoleOrThrow(roleId, manager);
 
       if (uniqueUserIds.length > 0) {
@@ -593,8 +603,17 @@ export class RolesService {
         manager,
       );
 
+      affectedUserIds = [...removedUserIds];
       return this.getRoleMembers(role.id, manager);
     });
+    if (affectedUserIds.length > 0) {
+      this.invalidation?.emit({
+        type: 'role_members_changed',
+        roleId,
+        userIds: affectedUserIds,
+      });
+    }
+    return result;
   }
 
   private async lockRoleOrThrow(roleId: string, manager: EntityManager): Promise<RoleRow> {

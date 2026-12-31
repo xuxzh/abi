@@ -94,6 +94,7 @@ export const TASK_MAX_TOOL_CALLS = 10;
 export const TASK_TIMEOUT_MS = 180_000;
 export const TASK_MODEL_REQUEST_TIMEOUT_MS = 90_000;
 export const TASK_UPSTREAM_IDLE_TIMEOUT_MS = 30_000;
+export const TASK_CANCEL_GRACE_MS = 5_000;
 export const TASK_RATE_LIMIT_SCOPE = 'task_admission';
 
 const utf8Encoder = new TextEncoder();
@@ -227,6 +228,21 @@ export const SealRequestResponseSchema = z.discriminatedUnion('status', [
     .strict(),
 ]);
 export type SealRequestResponse = z.infer<typeof SealRequestResponseSchema>;
+
+export const CancelTaskResponseSchema = z
+  .object({
+    conversationId: z.string().uuid(),
+    taskId: z.string().uuid(),
+    status: TaskStatusSchema,
+    previousStatus: TaskStatusSchema,
+    acceptedCancel: z.boolean(),
+    reasonCode: z.string().nullable(),
+    terminationCategory: TaskTerminationCategorySchema.nullable(),
+    cancellingAt: z.string().nullable(),
+    finishedAt: z.string().nullable(),
+  })
+  .strict();
+export type CancelTaskResponse = z.infer<typeof CancelTaskResponseSchema>;
 
 /**
  * Strict sessionStorage recovery payload (ADR 0004 Q40).
