@@ -1,0 +1,267 @@
+import {
+  DEFAULT_LOCALE,
+  DEFAULT_SYSTEM_SETTINGS,
+  SYSTEM_SETTING_KEYS,
+  SystemSettingValueSchemas,
+  normalizeLocale,
+  type Locale,
+  type PublicSystemInfo,
+  type SystemSettingItem,
+  type SystemSettingKey,
+  type SystemSettingsResponse,
+  type UpdateSystemSettingItem,
+} from '@abi/shared';
+import {
+  BadRequestException,
+  ConflictException,
+  Inject,
+  Injectable,
+  NotFoundException,
+  OnModuleDestroy,
+  OnModuleInit,
+} from '@nestjs/common';
+import type { EntityManager } from 'typeorm';
+import { CLOCK, type Clock } from '../../core/clock/clock.js';
+import { SystemSettingEntity } from '../../core/database/entities/system-setting.entity.js';
+import { PlatformDatabaseService } from '../../core/database/platform-database.service.js';
+import { setDefaultLocaleResolver } from '../../core/http/default-locale.hook.js';
+import { emitStructuredLog } from '../../core/logging/structured-logger.js';
+import { unpackMutationRows } from '../../identity/token.util.js';
+import { AuditWriteService } from '../audit/audit-write.service.js';
+
+export interface SystemSettingActorMeta {
+  readonly userId: string;
+  readonly username: string;
+  readonly httpMethod: string | null;
+  readonly httpPath: string | null;
+  readonly ipAddress: string | null;
+  readonly userAgent: string | null;
+}
+
+interface SettingRow {
+  key: SystemSettingKey;
+  value: unknown;
+  version: number;
+  updated_by: string | null;
+  updated_at: Date | string;
+}
+
+const SETTING_ORDER = new Map<SystemSettingKey, number>(
+  SYSTEM_SETTING_KEYS.map((key, index) => [key, index]),
+);
+
+function parseSettingItem(row: SettingRow): SystemSettingItem {
+  const schema = SystemSettingValueSchemas[row.key];
+  const parsed = schema.safeParse(row.value);
+  const value = parsed.success ? parsed.data : DEFAULT_SYSTEM_SETTINGS[row.key];
+  const updatedAt =
+    row.updated_at instanceof Date
+      ? row.updated_at.toISOString()
+      : new Date(row.updated_at).toISOString();
+
+  return {
+    key: row.key,
+    value,
+    version: row.version,
+    updatedBy: row.updated_by,
+    updatedAt,
+  } as SystemSettingItem;
+}
+
+@Injectable()
+export class SystemSettingsService implements OnModuleInit, OnModuleDestroy {
+  private cachedDefaultLocale: Locale = DEFAULT_LOCALE;
+  private readonly localeResolver = () => this.cachedDefaultLocale;
+
+  constructor(
+    @Inject(PlatformDatabaseService) private readonly db: PlatformDatabaseService,
+    @Inject(CLOCK) private readonly clock: Clock,
+    @Inject(AuditWriteService) private readonly audit: AuditWriteService,
+  ) {
+    setDefaultLocaleResolver(this.localeResolver);
+  }
+
+  async onModuleInit(): Promise<void> {
+    await this.refreshDefaultLocaleCache();
+  }
+
+  onModuleDestroy(): void {
+    setDefaultLocaleResolver(null);
+  }
+
+  getCachedDefaultLocale(): Locale {
+    return this.cachedDefaultLocale;
+  }
+
+  async refreshDefaultLocaleCache(): Promise<Locale> {
+    try {
+      const repo = this.db.getRepository(SystemSettingEntity);
+      const row = await repo.findOne({ where: { key: 'instance.defaultLocale' } });
+      const normalized =
+        row && typeof row.value === 'string' ? normalizeLocale(row.value) : null;
+      this.cachedDefaultLocale = normalized ?? DEFAULT_SYSTEM_SETTINGS['instance.defaultLocale'];
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Unable to refresh default locale setting';
+      emitStructuredLog('warn', SystemSettingsService.name, message);
+    }
+    return this.cachedDefaultLocale;
+  }
+
+  async getPublicInfo(): Promise<PublicSystemInfo> {
+    const rows = await this.db.query<Pick<SettingRow, 'key' | 'value'>>(
+      `SELECT key, value
+       FROM abi_system_setting
+       WHERE key IN ('instance.name', 'instance.defaultLocale')`,
+    );
+
+    let instanceName: string = DEFAULT_SYSTEM_SETTINGS['instance.name'];
+    let defaultLocale: Locale = DEFAULT_SYSTEM_SETTINGS['instance.defaultLocale'];
+
+    for (const row of rows) {
+      if (row.key === 'instance.name') {
+        const parsed = SystemSettingValueSchemas['instance.name'].safeParse(row.value);
+        if (parsed.success) {
+          instanceName = parsed.data;
+        }
+      } else if (row.key === 'instance.defaultLocale') {
+        const parsed = SystemSettingValueSchemas['instance.defaultLocale'].safeParse(row.value);
+        if (parsed.success) {
+          defaultLocale = parsed.data;
+        }
+      }
+    }
+
+    this.cachedDefaultLocale = defaultLocale;
+    return { instanceName, defaultLocale };
+  }
+
+  async getSettings(manager?: EntityManager): Promise<SystemSettingsResponse> {
+    const rows = await this.db.query<SettingRow>(
+      `SELECT key, value, version, updated_by, updated_at
+       FROM abi_system_setting`,
+      [],
+      manager,
+    );
+
+    const items = rows
+      .filter((row): row is SettingRow => SETTING_ORDER.has(row.key))
+      .map(parseSettingItem)
+      .sort((a, b) => (SETTING_ORDER.get(a.key) ?? 0) - (SETTING_ORDER.get(b.key) ?? 0));
+
+    const localeItem = items.find((item) => item.key === 'instance.defaultLocale');
+    if (localeItem && localeItem.key === 'instance.defaultLocale' && !manager) {
+      this.cachedDefaultLocale = localeItem.value;
+    }
+
+    return { items };
+  }
+
+  async updateSettings(
+    items: readonly UpdateSystemSettingItem[],
+    actor: SystemSettingActorMeta,
+  ): Promise<SystemSettingsResponse> {
+    const seen = new Set<SystemSettingKey>();
+    for (const item of items) {
+      if (seen.has(item.key)) {
+        throw new BadRequestException({
+          errorCode: 'VALIDATION_ERROR',
+          messageKey: 'system.duplicateSettingKey',
+        });
+      }
+      seen.add(item.key);
+    }
+
+    const now = this.clock.now();
+    let nextDefaultLocale: Locale | null = null;
+
+    const response = await this.db.runInTransaction(async (manager) => {
+      for (const item of items) {
+        const lockedRows = await this.db.query<SettingRow>(
+          `SELECT key, value, version, updated_by, updated_at
+           FROM abi_system_setting
+           WHERE key = $1
+           FOR UPDATE`,
+          [item.key],
+          manager,
+        );
+        const current = lockedRows[0];
+        if (!current) {
+          throw new NotFoundException({
+            errorCode: 'NOT_FOUND',
+            messageKey: 'system.settingNotFound',
+          });
+        }
+
+        if (current.version !== item.version) {
+          throw new ConflictException({
+            errorCode: 'CONFLICT',
+            messageKey: 'system.settingVersionConflict',
+            errors: [
+              {
+                field: item.key,
+                code: 'VERSION_CONFLICT',
+                message: `Expected version ${item.version}, current version is ${current.version}`,
+              },
+            ],
+          });
+        }
+
+        const updatedRaw = await this.db.query(
+          `UPDATE abi_system_setting
+           SET value = $1::jsonb,
+               version = version + 1,
+               updated_by = $2,
+               updated_at = $3
+           WHERE key = $4 AND version = $5
+           RETURNING key, value, version, updated_by, updated_at`,
+          [JSON.stringify(item.value), actor.userId, now, item.key, item.version],
+          manager,
+        );
+        const updated = unpackMutationRows<SettingRow>(updatedRaw)[0];
+        if (!updated) {
+          throw new ConflictException({
+            errorCode: 'CONFLICT',
+            messageKey: 'system.settingVersionConflict',
+          });
+        }
+
+        await this.audit.recordOperation(
+          {
+            occurredAt: now,
+            actorUserId: actor.userId,
+            actorUsername: actor.username,
+            action: 'system.settings.update',
+            resourceKind: 'system_setting',
+            resourceId: item.key,
+            outcome: 'allowed',
+            httpMethod: actor.httpMethod,
+            httpPath: actor.httpPath,
+            ipAddress: actor.ipAddress,
+            userAgent: actor.userAgent,
+            detail: {
+              key: item.key,
+              before: current.value,
+              after: item.value,
+              previousVersion: current.version,
+              nextVersion: updated.version,
+            },
+          },
+          manager,
+        );
+
+        if (item.key === 'instance.defaultLocale') {
+          nextDefaultLocale = item.value;
+        }
+      }
+
+      return this.getSettings(manager);
+    });
+
+    if (nextDefaultLocale) {
+      this.cachedDefaultLocale = nextDefaultLocale;
+    }
+
+    return response;
+  }
+}

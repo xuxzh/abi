@@ -48,6 +48,7 @@ export interface FetchApiOptions {
 const NO_REFRESH_PATHS = new Set([
   '/api/v1/setup/status',
   '/api/v1/setup/bootstrap',
+  '/api/v1/system/public',
   '/api/v1/auth/login',
   '/api/v1/auth/refresh',
   '/api/v1/auth/logout',
