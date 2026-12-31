@@ -43,6 +43,7 @@ import type { AuthContext } from '../identity/index.js';
 import { getNaturalMinuteWindow } from '../models/model-probe-rate-limiter.service.js';
 import { AuditWriteService } from '../system/audit/audit-write.service.js';
 import { ExecutionLockService } from './execution-lock.service.js';
+import { SkillCatalogService } from './skill-catalog.service.js';
 import { computeTaskRequestFingerprint } from './task-fingerprint.js';
 
 /** Transaction-scoped PG advisory lock key ('ABI3') serializing user/global active-task checks. */
@@ -202,6 +203,7 @@ export class TaskAdmissionService implements OnModuleDestroy {
     @Inject(CLOCK) private readonly clock: Clock,
     @Optional() @Inject(TASK_DISPATCHER) private dispatcher?: TaskDispatcher,
     @Optional() @Inject(ExecutionLockService) private readonly executionLock?: ExecutionLockService,
+    @Optional() @Inject(SkillCatalogService) private readonly skillCatalog?: SkillCatalogService,
   ) {}
 
   setDispatcherIfUnset(dispatcher: TaskDispatcher): void {
@@ -433,6 +435,13 @@ export class TaskAdmissionService implements OnModuleDestroy {
           lastTask?.model_id ?? null,
         );
 
+        const resolvedSkill = this.skillCatalog
+          ? this.skillCatalog.resolveSkillForAdmission({
+              content: input.content,
+              explicitSkillId: input.skillId,
+            })
+          : { pinned: null, effectiveContent: input.content };
+
         const resolvedRecipient = {
           providerId: resolvedModel.provider_id,
           protocol: resolvedModel.provider_protocol,
@@ -570,6 +579,7 @@ export class TaskAdmissionService implements OnModuleDestroy {
           explicitAction: input.action ?? null,
           content: input.content,
           relatedUserContent,
+          effectiveContent: resolvedSkill.effectiveContent,
           modelIdSpecified: Object.prototype.hasOwnProperty.call(input, 'modelId'),
           explicitModelId: input.modelId ?? null,
           skillIdSpecified: Object.prototype.hasOwnProperty.call(input, 'skillId'),
@@ -597,6 +607,7 @@ export class TaskAdmissionService implements OnModuleDestroy {
           outputPricePerMillion: resolvedModel.output_price_per_million,
           cacheReadPricePerMillion: resolvedModel.cache_read_price_per_million,
           cacheWritePricePerMillion: resolvedModel.cache_write_price_per_million,
+          skill: resolvedSkill.pinned,
           budgets: {
             maxModelCalls: TASK_MAX_MODEL_CALLS,
             maxToolCalls: TASK_MAX_TOOL_CALLS,
@@ -619,6 +630,7 @@ export class TaskAdmissionService implements OnModuleDestroy {
              model_id,
              provider_id,
              skill_id,
+             skill_version,
              input_snapshot,
              config_snapshot,
              next_event_seq,
@@ -627,7 +639,7 @@ export class TaskAdmissionService implements OnModuleDestroy {
              updated_at
            )
            VALUES (
-             $1, $2, $3, $4, $5, $6, $7, 'accepted', $8, $9, $10, $11::jsonb, $12::jsonb, 2, $13, $13, $13
+             $1, $2, $3, $4, $5, $6, $7, 'accepted', $8, $9, $10, $11, $12::jsonb, $13::jsonb, 2, $14, $14, $14
            )
            RETURNING
              id,
@@ -653,7 +665,8 @@ export class TaskAdmissionService implements OnModuleDestroy {
             input.relatedTaskId ?? null,
             resolvedModel.id,
             resolvedModel.provider_id,
-            input.skillId ?? null,
+            resolvedSkill.pinned?.id ?? null,
+            resolvedSkill.pinned?.version ?? null,
             JSON.stringify(inputSnapshot),
             JSON.stringify(configSnapshot),
             now.toISOString(),
