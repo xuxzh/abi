@@ -20,7 +20,10 @@ import {
   Input,
   Label,
 } from '@/components/ui';
+import { useAuthStore } from '@/stores/auth-store';
+import { ModelRoleGrantsPanel } from './ModelRoleGrantsPanel';
 import {
+  DEFAULT_MODEL_QUERY_KEY,
   MODELS_QUERY_KEY,
   MODEL_PROVIDERS_QUERY_KEY,
   archiveModel,
@@ -31,9 +34,11 @@ import {
   disableModelProvider,
   enableModel,
   enableModelProvider,
+  fetchDefaultModel,
   fetchModelProviders,
   fetchProviderModels,
   testModelProviderConnection,
+  updateDefaultModel,
 } from './models-api';
 
 interface ProviderFormState {
@@ -105,6 +110,7 @@ function statusBadgeVariant(status: string): 'default' | 'secondary' | 'destruct
 export function ModelsManagementPage() {
   const { t } = useTranslation(['models', 'common']);
   const queryClient = useQueryClient();
+  const canManageGrants = useAuthStore((state) => Boolean(state.capabilities?.settings.roles));
 
   const [selectedProviderId, setSelectedProviderId] = useState<string | null>(null);
   const [showCreateProvider, setShowCreateProvider] = useState(false);
@@ -129,10 +135,28 @@ export function ModelsManagementPage() {
     enabled: Boolean(selectedProvider),
   });
 
+  const defaultModelQuery = useQuery({
+    queryKey: DEFAULT_MODEL_QUERY_KEY,
+    queryFn: ({ signal }) => fetchDefaultModel(signal),
+  });
+
   const invalidateAll = async () => {
     await queryClient.invalidateQueries({ queryKey: MODEL_PROVIDERS_QUERY_KEY });
     await queryClient.invalidateQueries({ queryKey: MODELS_QUERY_KEY });
+    await queryClient.invalidateQueries({ queryKey: DEFAULT_MODEL_QUERY_KEY });
   };
+
+  const setDefaultModelMutation = useMutation({
+    mutationFn: (modelId: string | null) =>
+      updateDefaultModel(modelId, defaultModelQuery.data?.version ?? 1),
+    onSuccess: async () => {
+      setFeedback({ kind: 'success', message: t('models:defaultModelUpdated') });
+      await invalidateAll();
+    },
+    onError: (err) => {
+      setFeedback({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
+    },
+  });
 
   const createProviderMutation = useMutation({
     mutationFn: async () => {
@@ -502,55 +526,79 @@ export function ModelsManagementPage() {
                   <p className="text-sm text-muted-foreground">{t('models:emptyModels')}</p>
                 ) : (
                   <div className="flex flex-col gap-2">
-                    {models.map((model) => (
-                      <div
-                        key={model.id}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-split p-3"
-                      >
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span className="font-medium">{model.displayName}</span>
-                            <Badge variant={statusBadgeVariant(model.status)}>
-                              {t(`models:status_${model.status}`)}
-                            </Badge>
-                            <Badge variant={model.chatReady ? 'default' : 'outline'}>
-                              {model.chatReady
-                                ? t('models:chatReady')
-                                : t('models:probeRequired')}
-                            </Badge>
+                    {models.map((model: ModelSummary) => {
+                      const isDefault = defaultModelQuery.data?.modelId === model.id;
+                      return (
+                        <div
+                          key={model.id}
+                          className="rounded-sm border border-split p-3"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <div className="flex items-center gap-2">
+                                <span className="font-medium">{model.displayName}</span>
+                                <Badge variant={statusBadgeVariant(model.status)}>
+                                  {t(`models:status_${model.status}`)}
+                                </Badge>
+                                <Badge variant={model.chatReady ? 'default' : 'outline'}>
+                                  {model.chatReady
+                                    ? t('models:chatReady')
+                                    : t('models:probeRequired')}
+                                </Badge>
+                                {isDefault && (
+                                  <Badge variant="secondary">{t('models:defaultModelBadge')}</Badge>
+                                )}
+                              </div>
+                              <p className="mt-1 text-xs text-muted-foreground">
+                                {model.upstreamModelId} · {model.contextWindowTokens} /{' '}
+                                {model.maxOutputTokens} · {model.currency}
+                              </p>
+                            </div>
+                            <div className="flex gap-2">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="secondary"
+                                disabled={setDefaultModelMutation.isPending}
+                                onClick={() =>
+                                  setDefaultModelMutation.mutate(isDefault ? null : model.id)
+                                }
+                              >
+                                {isDefault ? t('models:clearDefault') : t('models:setDefault')}
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="secondary"
+                                onClick={() =>
+                                  toggleModelMutation.mutate({
+                                    id: model.id,
+                                    enable: model.status === 'disabled',
+                                  })
+                                }
+                              >
+                                {model.status === 'disabled'
+                                  ? t('models:enable')
+                                  : t('models:disable')}
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="destructive"
+                                onClick={() => archiveModelMutation.mutate(model.id)}
+                              >
+                                {t('models:archive')}
+                              </Button>
+                            </div>
                           </div>
-                          <p className="mt-1 text-xs text-muted-foreground">
-                            {model.upstreamModelId} · {model.contextWindowTokens} /{' '}
-                            {model.maxOutputTokens} · {model.currency}
-                          </p>
+                          <ModelRoleGrantsPanel
+                            modelId={model.id}
+                            canManageGrants={canManageGrants}
+                            onFeedback={setFeedback}
+                          />
                         </div>
-                        <div className="flex gap-2">
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="secondary"
-                            onClick={() =>
-                              toggleModelMutation.mutate({
-                                id: model.id,
-                                enable: model.status === 'disabled',
-                              })
-                            }
-                          >
-                            {model.status === 'disabled'
-                              ? t('models:enable')
-                              : t('models:disable')}
-                          </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="destructive"
-                            onClick={() => archiveModelMutation.mutate(model.id)}
-                          >
-                            {t('models:archive')}
-                          </Button>
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>

@@ -1,4 +1,5 @@
 export * from './model-capability-probe.service.js';
+export * from './model-catalog.controller.js';
 export * from './model-outbound-guard.service.js';
 export * from './model-probe-rate-limiter.service.js';
 export * from './model-providers.controller.js';

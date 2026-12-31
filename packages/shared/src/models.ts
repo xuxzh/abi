@@ -478,3 +478,135 @@ export const RunModelCapabilityProbeResponseSchema = z
   })
   .strict();
 export type RunModelCapabilityProbeResponse = z.infer<typeof RunModelCapabilityProbeResponseSchema>;
+
+export const AvailableModelItemSchema = z
+  .object({
+    id: z.string().uuid(),
+    providerId: z.string().uuid(),
+    providerName: z.string().min(1).max(128),
+    providerProtocol: ModelProviderProtocolSchema,
+    upstreamModelId: z.string().min(1).max(128),
+    displayName: z.string().min(1).max(128),
+    contextWindowTokens: z.number().int().min(1),
+    maxOutputTokens: z.number().int().min(1),
+    currency: ModelCurrencySchema,
+    inputPricePerMillion: z.string().nullable(),
+    outputPricePerMillion: z.string().nullable(),
+    cacheReadPricePerMillion: z.string().nullable(),
+    cacheWritePricePerMillion: z.string().nullable(),
+    toolCallingStatus: ModelProbeStatusSchema,
+    usageStatus: ModelProbeStatusSchema,
+    cancelStatus: ModelProbeStatusSchema,
+    isDefault: z.boolean(),
+  })
+  .strict();
+export type AvailableModelItem = z.infer<typeof AvailableModelItemSchema>;
+
+export const AvailableModelCatalogResponseSchema = z
+  .object({
+    items: z.array(AvailableModelItemSchema),
+    defaultModelId: z.string().uuid().nullable(),
+  })
+  .strict();
+export type AvailableModelCatalogResponse = z.infer<typeof AvailableModelCatalogResponseSchema>;
+
+export const CreateModelRoleGrantRequestSchema = z
+  .object({
+    roleId: z.string().uuid(),
+  })
+  .strict();
+export type CreateModelRoleGrantRequest = z.infer<typeof CreateModelRoleGrantRequestSchema>;
+
+export const DefaultModelSettingResponseSchema = z
+  .object({
+    modelId: z.string().uuid().nullable(),
+    version: z.number().int().min(1),
+    updatedBy: z.string().uuid().nullable(),
+    updatedAt: z.string(),
+  })
+  .strict();
+export type DefaultModelSettingResponse = z.infer<typeof DefaultModelSettingResponseSchema>;
+
+export const UpdateDefaultModelRequestSchema = z
+  .object({
+    modelId: z.string().uuid().nullable(),
+    version: z.number().int().min(1),
+  })
+  .strict();
+export type UpdateDefaultModelRequest = z.infer<typeof UpdateDefaultModelRequestSchema>;
+
+export interface ResolveSelectedModelInput {
+  readonly availableModelIds: readonly string[];
+  readonly explicitModelId?: string | null;
+  readonly conversationLastModelId?: string | null;
+  readonly defaultModelId?: string | null;
+}
+
+export type ModelSelectionResolution =
+  | {
+      readonly status: 'selected';
+      readonly modelId: string;
+      readonly source: 'explicit' | 'conversation' | 'default' | 'single_candidate';
+    }
+  | {
+      readonly status: 'reconfirmation_required';
+      readonly invalidModelId: string;
+      readonly source: 'explicit' | 'conversation';
+    }
+  | {
+      readonly status: 'selection_required';
+      readonly candidateCount: number;
+    }
+  | {
+      readonly status: 'unavailable';
+      readonly candidateCount: 0;
+    };
+
+/**
+ * Resolve which model to use for a turn per ADR 0004 Q15:
+ * 1. Explicit choice (if invalid, force reconfirmation)
+ * 2. Current conversation's last model (if invalid, force reconfirmation — takes priority over auto-selection)
+ * 3. Instance default model (if available)
+ * 4. Sole available candidate (if exactly one)
+ * 5. Otherwise require explicit selection (multiple candidates) or report unavailable (zero candidates)
+ */
+export function resolveSelectedModel(input: ResolveSelectedModelInput): ModelSelectionResolution {
+  const uniqueIds = [...new Set(input.availableModelIds)];
+  const availableSet = new Set(uniqueIds);
+
+  if (input.explicitModelId) {
+    if (availableSet.has(input.explicitModelId)) {
+      return { status: 'selected', modelId: input.explicitModelId, source: 'explicit' };
+    }
+    return {
+      status: 'reconfirmation_required',
+      invalidModelId: input.explicitModelId,
+      source: 'explicit',
+    };
+  }
+
+  if (input.conversationLastModelId) {
+    if (availableSet.has(input.conversationLastModelId)) {
+      return { status: 'selected', modelId: input.conversationLastModelId, source: 'conversation' };
+    }
+    return {
+      status: 'reconfirmation_required',
+      invalidModelId: input.conversationLastModelId,
+      source: 'conversation',
+    };
+  }
+
+  if (input.defaultModelId && availableSet.has(input.defaultModelId)) {
+    return { status: 'selected', modelId: input.defaultModelId, source: 'default' };
+  }
+
+  if (uniqueIds.length === 1) {
+    return { status: 'selected', modelId: uniqueIds[0]!, source: 'single_candidate' };
+  }
+
+  if (uniqueIds.length > 1) {
+    return { status: 'selection_required', candidateCount: uniqueIds.length };
+  }
+
+  return { status: 'unavailable', candidateCount: 0 };
+}

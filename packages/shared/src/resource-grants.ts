@@ -48,6 +48,22 @@ export const CreateResourceGrantRequestSchema = z
         message: `Action "${val.action}" is not allowed for resource kind "${val.resourceKind}"`,
       });
     }
+    if (val.resourceKind === 'model') {
+      if (val.subjectType !== 'role') {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['subjectType'],
+          message: 'Model grants only allow role subjects',
+        });
+      }
+      if (val.resourceId === null || !z.string().uuid().safeParse(val.resourceId).success) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['resourceId'],
+          message: 'Model grants require a concrete model UUID',
+        });
+      }
+    }
   });
 export type CreateResourceGrantRequest = z.infer<typeof CreateResourceGrantRequestSchema>;
 

@@ -12,8 +12,16 @@ import type {
   RevokeResourceGrantRequest,
   UserStatus,
 } from '@abi/shared';
-import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Inject,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
+import { z } from 'zod';
 import { CLOCK, type Clock } from '../core/clock/clock.js';
 import { ResourceGrantEntity } from '../core/database/entities/resource-grant.entity.js';
 import { isPgUniqueViolation, toIsoString } from '../core/database/pg-helpers.js';
@@ -21,6 +29,7 @@ import { PlatformDatabaseService } from '../core/database/platform-database.serv
 import type { MutationAuditMeta } from '../core/http/mutation-meta.js';
 import { AuditWriteService } from '../system/audit/audit-write.service.js';
 import type { AuthContext } from './auth-context.js';
+import { AuthorizationService } from './authorization.service.js';
 
 interface ResourceGrantRow {
   id: string;
@@ -105,6 +114,7 @@ export class ResourceGrantsService {
   constructor(
     @Inject(PlatformDatabaseService) private readonly db: PlatformDatabaseService,
     @Inject(CLOCK) private readonly clock: Clock,
+    @Inject(AuthorizationService) private readonly authz: AuthorizationService,
     @Inject(AuditWriteService) private readonly audit: AuditWriteService,
   ) {}
 
@@ -215,6 +225,29 @@ export class ResourceGrantsService {
     const resourceId = input.resourceId ?? null;
 
     return this.db.runInTransaction(async (manager) => {
+      if (input.resourceKind === 'model') {
+        await this.assertModelGrantPermissions(actor.userId, manager);
+        if (input.subjectType !== 'role') {
+          throw new BadRequestException({
+            errorCode: 'VALIDATION_ERROR',
+            messageKey: 'authz.modelGrantRoleOnly',
+          });
+        }
+        if (input.action !== 'use') {
+          throw new BadRequestException({
+            errorCode: 'VALIDATION_ERROR',
+            messageKey: 'authz.modelGrantActionInvalid',
+          });
+        }
+        if (!resourceId || !z.string().uuid().safeParse(resourceId).success) {
+          throw new BadRequestException({
+            errorCode: 'VALIDATION_ERROR',
+            messageKey: 'authz.modelGrantConcreteIdRequired',
+          });
+        }
+        await this.assertActiveModelTargetExists(resourceId, manager);
+      }
+
       const subjectCode = await this.assertSubjectExists(
         input.subjectType,
         input.subjectId,
@@ -338,6 +371,10 @@ export class ResourceGrantsService {
         });
       }
 
+      if (grant.resource_kind === 'model') {
+        await this.assertModelGrantPermissions(actor.userId, manager);
+      }
+
       await this.db.query(
         `UPDATE abi_resource_grant
          SET revoked_at = $1, revoked_by = $2, revoke_reason = $3
@@ -373,6 +410,57 @@ export class ResourceGrantsService {
 
       return this.loadGrantOrThrow(grant.id, manager);
     });
+  }
+
+  private async assertModelGrantPermissions(
+    actorUserId: string,
+    manager: EntityManager,
+  ): Promise<void> {
+    const check = await this.authz.checkPermissions(
+      actorUserId,
+      ['model.manage', 'role.manage'],
+      manager,
+    );
+    if (!check.allowed) {
+      throw new ForbiddenException({
+        errorCode: 'FORBIDDEN',
+        messageKey: 'error.FORBIDDEN',
+      });
+    }
+  }
+
+  private async assertActiveModelTargetExists(
+    modelId: string,
+    manager: EntityManager,
+  ): Promise<void> {
+    const rows = await this.db.query<{ id: string; status: string; provider_status: string }>(
+      `SELECT m.id, m.status, p.status AS provider_status
+       FROM abi_model m
+       INNER JOIN abi_model_provider p ON p.id = m.provider_id
+       WHERE m.id = $1
+       FOR SHARE`,
+      [modelId],
+      manager,
+    );
+    const model = rows[0];
+    if (!model) {
+      throw new NotFoundException({
+        errorCode: 'NOT_FOUND',
+        messageKey: 'model.notFound',
+      });
+    }
+    if (model.status === 'archived') {
+      throw new ConflictException({
+        errorCode: 'CONFLICT',
+        messageKey: 'model.archived',
+      });
+    }
+    if (model.provider_status === 'archived') {
+      throw new ConflictException({
+        errorCode: 'CONFLICT',
+        messageKey: 'model.providerArchived',
+      });
+    }
   }
 
   private async assertSubjectExists(

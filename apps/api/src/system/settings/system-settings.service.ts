@@ -4,6 +4,7 @@ import {
   SYSTEM_SETTING_KEYS,
   SystemSettingValueSchemas,
   normalizeLocale,
+  type DefaultModelSettingResponse,
   type Locale,
   type PasswordPolicy,
   type PublicSystemInfo,
@@ -15,6 +16,7 @@ import {
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Inject,
   Injectable,
   NotFoundException,
@@ -29,6 +31,7 @@ import { PlatformDatabaseService } from '../../core/database/platform-database.s
 import { setDefaultLocaleResolver } from '../../core/http/default-locale.hook.js';
 import type { ActorAuditMeta } from '../../core/http/mutation-meta.js';
 import { emitStructuredLog } from '../../core/logging/structured-logger.js';
+import { AuthorizationService } from '../../identity/index.js';
 import { AuditWriteService } from '../audit/audit-write.service.js';
 
 interface SettingRow {
@@ -66,6 +69,7 @@ export class SystemSettingsService implements OnModuleInit, OnModuleDestroy {
   constructor(
     @Inject(PlatformDatabaseService) private readonly db: PlatformDatabaseService,
     @Inject(CLOCK) private readonly clock: Clock,
+    @Inject(AuthorizationService) private readonly authz: AuthorizationService,
     @Inject(AuditWriteService) private readonly audit: AuditWriteService,
   ) {
     setDefaultLocaleResolver(this.localeResolver);
@@ -153,6 +157,39 @@ export class SystemSettingsService implements OnModuleInit, OnModuleDestroy {
     return { items };
   }
 
+  async getDefaultModelSetting(manager?: EntityManager): Promise<DefaultModelSettingResponse> {
+    const rows = await this.db.query<SettingRow>(
+      `SELECT key, value, version, updated_by, updated_at
+       FROM abi_system_setting
+       WHERE key = 'model.defaultModelId'`,
+      [],
+      manager,
+    );
+    const row = rows[0];
+    if (!row) {
+      throw new NotFoundException({
+        errorCode: 'NOT_FOUND',
+        messageKey: 'system.settingNotFound',
+      });
+    }
+    const parsed = SystemSettingValueSchemas['model.defaultModelId'].safeParse(row.value);
+    return {
+      modelId: parsed.success ? parsed.data : null,
+      version: row.version,
+      updatedBy: row.updated_by,
+      updatedAt: toIsoString(row.updated_at),
+    };
+  }
+
+  async updateDefaultModelSetting(
+    modelId: string | null,
+    version: number,
+    actor: ActorAuditMeta,
+  ): Promise<DefaultModelSettingResponse> {
+    await this.updateSettings([{ key: 'model.defaultModelId', value: modelId, version }], actor);
+    return this.getDefaultModelSetting();
+  }
+
   async updateSettings(
     items: readonly UpdateSystemSettingItem[],
     actor: ActorAuditMeta,
@@ -168,11 +205,56 @@ export class SystemSettingsService implements OnModuleInit, OnModuleDestroy {
       seen.add(item.key);
     }
 
+    if (seen.has('model.defaultModelId')) {
+      const hasModelManage = await this.authz.hasPermissions(actor.userId ?? '', ['model.manage']);
+      if (!hasModelManage) {
+        throw new ForbiddenException({
+          errorCode: 'FORBIDDEN',
+          messageKey: 'error.FORBIDDEN',
+        });
+      }
+    }
+
     const now = this.clock.now();
     let nextDefaultLocale: Locale | null = null;
 
     const response = await this.db.runInTransaction(async (manager) => {
       for (const item of items) {
+        if (item.key === 'model.defaultModelId' && item.value !== null) {
+          const modelRows = await this.db.query<{
+            id: string;
+            status: string;
+            provider_status: string;
+          }>(
+            `SELECT m.id, m.status, p.status AS provider_status
+             FROM abi_model m
+             INNER JOIN abi_model_provider p ON p.id = m.provider_id
+             WHERE m.id = $1
+             FOR SHARE`,
+            [item.value],
+            manager,
+          );
+          const targetModel = modelRows[0];
+          if (!targetModel) {
+            throw new NotFoundException({
+              errorCode: 'NOT_FOUND',
+              messageKey: 'model.notFound',
+            });
+          }
+          if (targetModel.status === 'archived') {
+            throw new ConflictException({
+              errorCode: 'CONFLICT',
+              messageKey: 'model.archived',
+            });
+          }
+          if (targetModel.provider_status === 'archived') {
+            throw new ConflictException({
+              errorCode: 'CONFLICT',
+              messageKey: 'model.providerArchived',
+            });
+          }
+        }
+
         const lockedRows = await this.db.query<SettingRow>(
           `SELECT key, value, version, updated_by, updated_at
            FROM abi_system_setting

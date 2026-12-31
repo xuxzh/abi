@@ -3,6 +3,8 @@ import {
   isModelChatReady,
   normalizeProviderBaseUrl,
   type ArchiveModelProviderResponse,
+  type AvailableModelCatalogResponse,
+  type AvailableModelItem,
   type CreateModelProviderRequest,
   type CreateModelRequest,
   type ModelCurrency,
@@ -29,6 +31,7 @@ import {
 } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
 import { PlatformDatabaseService } from '../core/database/platform-database.service.js';
+import { unpackMutationRows } from '../core/database/pg-helpers.js';
 import { currentTraceId } from '../core/http/request-context.js';
 import { AuditWriteService } from '../system/audit/audit-write.service.js';
 import { ModelOutboundGuardService } from './model-outbound-guard.service.js';
@@ -675,7 +678,7 @@ export class ModelProvidersService {
         };
       }
 
-      const archivedModels = await this.db.query<{ id: string }>(
+      const archivedModelsRaw = await this.db.query(
         `UPDATE abi_model
          SET status = 'archived',
              archived_at = now(),
@@ -694,6 +697,49 @@ export class ModelProvidersService {
         [id, actorUserId],
         manager,
       );
+      const archivedModels = unpackMutationRows<{ id: string }>(archivedModelsRaw);
+
+      const revokedGrantsRaw = await this.db.query(
+        `UPDATE abi_resource_grant
+         SET revoked_at = now(),
+             revoked_by = $2,
+             revoke_reason = 'provider_archived'
+         WHERE resource_kind = 'model'
+           AND revoked_at IS NULL
+           AND resource_id IN (SELECT id::text FROM abi_model WHERE provider_id = $1)
+         RETURNING id, subject_id, resource_id`,
+        [id, actorUserId],
+        manager,
+      );
+      const revokedGrants = unpackMutationRows<{
+        id: string;
+        subject_id: string;
+        resource_id: string;
+      }>(revokedGrantsRaw);
+
+      for (const grant of revokedGrants) {
+        await this.auditWrite.recordOperation(
+          {
+            actorUserId,
+            action: 'resource_grant.revoke',
+            resourceKind: 'model',
+            resourceId: grant.resource_id,
+            outcome: 'allowed',
+            traceId: currentTraceId(),
+            detail: {
+              grantId: grant.id,
+              subjectType: 'role',
+              subjectId: grant.subject_id,
+              resourceKind: 'model',
+              resourceId: grant.resource_id,
+              action: 'use',
+              revokeReason: 'provider_archived',
+              providerId: id,
+            },
+          },
+          manager,
+        );
+      }
 
       const clearedSecretCount = await this.secretService.deleteAllSecretsForProvider(id, manager);
 
@@ -722,6 +768,7 @@ export class ModelProvidersService {
             name: existing.name,
             protocol: existing.protocol,
             archivedModelCount: archivedModels.length,
+            revokedGrantCount: revokedGrants.length,
             clearedSecretCount,
           },
         },
@@ -1021,6 +1068,46 @@ export class ModelProvidersService {
         manager,
       );
 
+      const revokedGrantsRaw = await this.db.query(
+        `UPDATE abi_resource_grant
+         SET revoked_at = now(),
+             revoked_by = $2,
+             revoke_reason = 'model_archived'
+         WHERE resource_kind = 'model'
+           AND resource_id = $1
+           AND revoked_at IS NULL
+         RETURNING id, subject_id`,
+        [id, actorUserId],
+        manager,
+      );
+      const revokedGrants = unpackMutationRows<{
+        id: string;
+        subject_id: string;
+      }>(revokedGrantsRaw);
+
+      for (const grant of revokedGrants) {
+        await this.auditWrite.recordOperation(
+          {
+            actorUserId,
+            action: 'resource_grant.revoke',
+            resourceKind: 'model',
+            resourceId: id,
+            outcome: 'allowed',
+            traceId: currentTraceId(),
+            detail: {
+              grantId: grant.id,
+              subjectType: 'role',
+              subjectId: grant.subject_id,
+              resourceKind: 'model',
+              resourceId: id,
+              action: 'use',
+              revokeReason: 'model_archived',
+            },
+          },
+          manager,
+        );
+      }
+
       await this.auditWrite.recordOperation(
         {
           actorUserId,
@@ -1033,6 +1120,7 @@ export class ModelProvidersService {
             providerId: existing.provider_id,
             upstreamModelId: existing.upstream_model_id,
             displayName: existing.display_name,
+            revokedGrantCount: revokedGrants.length,
           },
         },
         manager,
@@ -1040,5 +1128,71 @@ export class ModelProvidersService {
 
       return mapModelRow(await this.getModelRowOrThrow(id, manager));
     });
+  }
+
+  /**
+   * List models currently usable by the caller in chat:
+   * - Requires provider.status = 'active', model.status = 'active', text_ready = true, streaming_ready = true
+   * - Requires an active role-based abi_resource_grant (resource_kind = 'model', action = 'use', concrete resource_id = model.id)
+   * - Strictly NO admin bypass and NO outbound credentials/baseUrl exposed.
+   */
+  async listAvailableModelsForUser(userId: string): Promise<AvailableModelCatalogResponse> {
+    const settingRows = await this.db.query<{ value: unknown }>(
+      `SELECT value FROM abi_system_setting WHERE key = 'model.defaultModelId'`,
+    );
+    const configuredDefaultId =
+      typeof settingRows[0]?.value === 'string' ? settingRows[0].value : null;
+
+    const rows = await this.db.query<ModelRow>(
+      `${MODEL_SELECT_SQL}
+       WHERE p.status = 'active'
+         AND m.status = 'active'
+         AND m.text_ready = true
+         AND m.streaming_ready = true
+         AND EXISTS (
+           SELECT 1
+           FROM abi_resource_grant rg
+           INNER JOIN abi_role_member rm ON rm.role_id = rg.subject_id
+           WHERE rg.revoked_at IS NULL
+             AND rg.subject_type = 'role'
+             AND rg.resource_kind = 'model'
+             AND rg.action = 'use'
+             AND rg.resource_id = m.id::text
+             AND rm.user_id = $1
+         )
+       ORDER BY m.display_name ASC, m.created_at DESC`,
+      [userId],
+    );
+
+    const items: AvailableModelItem[] = rows.map((row) => ({
+      id: row.id,
+      providerId: row.provider_id,
+      providerName: row.provider_name,
+      providerProtocol: row.provider_protocol,
+      upstreamModelId: row.upstream_model_id,
+      displayName: row.display_name,
+      contextWindowTokens: row.context_window_tokens,
+      maxOutputTokens: row.max_output_tokens,
+      currency: row.currency,
+      inputPricePerMillion: row.input_price_per_million,
+      outputPricePerMillion: row.output_price_per_million,
+      cacheReadPricePerMillion: row.cache_read_price_per_million,
+      cacheWritePricePerMillion: row.cache_write_price_per_million,
+      toolCallingStatus: row.tool_calling_status,
+      usageStatus: row.usage_status,
+      cancelStatus: row.cancel_status,
+      isDefault: configuredDefaultId !== null && row.id === configuredDefaultId,
+    }));
+
+    // Only reveal defaultModelId if it is actually present in the user's authorized available list.
+    const visibleDefaultId =
+      configuredDefaultId && items.some((item) => item.id === configuredDefaultId)
+        ? configuredDefaultId
+        : null;
+
+    return {
+      items,
+      defaultModelId: visibleDefaultId,
+    };
   }
 }

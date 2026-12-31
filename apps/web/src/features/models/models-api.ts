@@ -1,17 +1,25 @@
 import {
   ArchiveModelProviderResponseSchema,
+  AvailableModelCatalogResponseSchema,
+  DefaultModelSettingResponseSchema,
   ModelListResponseSchema,
   ModelProviderListResponseSchema,
   ModelProviderSummarySchema,
   ModelSummarySchema,
+  ResourceGrantItemSchema,
+  ResourceGrantListResponseSchema,
   TestModelProviderConnectionResponseSchema,
   type ArchiveModelProviderResponse,
+  type AvailableModelCatalogResponse,
   type CreateModelProviderRequest,
   type CreateModelRequest,
+  type DefaultModelSettingResponse,
   type ModelListResponse,
   type ModelProviderListResponse,
   type ModelProviderSummary,
   type ModelSummary,
+  type ResourceGrantItem,
+  type ResourceGrantListResponse,
   type TestModelProviderConnectionRequest,
   type TestModelProviderConnectionResponse,
   type UpdateModelProviderRequest,
@@ -21,6 +29,8 @@ import { fetchApiData } from '@/lib/http';
 
 export const MODEL_PROVIDERS_QUERY_KEY = ['model-providers'] as const;
 export const MODELS_QUERY_KEY = ['models'] as const;
+export const DEFAULT_MODEL_QUERY_KEY = ['models', 'default'] as const;
+export const AVAILABLE_MODELS_QUERY_KEY = ['models', 'available'] as const;
 
 export function fetchModelProviders(
   includeArchived = false,
@@ -129,4 +139,62 @@ export function archiveModel(id: string): Promise<ModelSummary> {
   return fetchApiData(`/api/v1/models/${id}/archive`, ModelSummarySchema, {
     method: 'POST',
   });
+}
+
+export function fetchAvailableModels(
+  signal?: AbortSignal,
+): Promise<AvailableModelCatalogResponse> {
+  return fetchApiData('/api/v1/models/available', AvailableModelCatalogResponseSchema, {
+    signal,
+  });
+}
+
+export function fetchDefaultModel(signal?: AbortSignal): Promise<DefaultModelSettingResponse> {
+  return fetchApiData('/api/v1/models/default', DefaultModelSettingResponseSchema, {
+    signal,
+  });
+}
+
+export function updateDefaultModel(
+  modelId: string | null,
+  version: number,
+): Promise<DefaultModelSettingResponse> {
+  return fetchApiData('/api/v1/models/default', DefaultModelSettingResponseSchema, {
+    method: 'PUT',
+    body: JSON.stringify({ modelId, version }),
+  });
+}
+
+export function fetchModelGrants(
+  modelId: string,
+  signal?: AbortSignal,
+): Promise<ResourceGrantListResponse> {
+  return fetchApiData(`/api/v1/models/${modelId}/grants`, ResourceGrantListResponseSchema, {
+    signal,
+  });
+}
+
+export function createModelRoleGrant(
+  modelId: string,
+  roleId: string,
+): Promise<ResourceGrantItem> {
+  return fetchApiData(`/api/v1/models/${modelId}/grants`, ResourceGrantItemSchema, {
+    method: 'POST',
+    body: JSON.stringify({ roleId }),
+  });
+}
+
+export function revokeModelRoleGrant(
+  modelId: string,
+  grantId: string,
+  reason = '',
+): Promise<ResourceGrantItem> {
+  return fetchApiData(
+    `/api/v1/models/${modelId}/grants/${grantId}/revoke`,
+    ResourceGrantItemSchema,
+    {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    },
+  );
 }
