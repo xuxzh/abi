@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Alert,
+  Badge,
   Button,
   Card,
   CardContent,
@@ -16,6 +17,7 @@ import {
   Label,
 } from '@/components/ui';
 import { cn } from '@/lib/cn';
+import { StaleSessionError } from '@/lib/http';
 import { useAuthStore } from '@/stores/auth-store';
 import {
   EMPTY_CONVERSATION_DRAFT,
@@ -30,7 +32,10 @@ import {
   createConversation,
   fetchConversationDetail,
   fetchConversations,
+  lookupTaskReceipt,
   renameConversation,
+  sealTaskRequest,
+  submitConversationTask,
   syncConversationIntoCaches,
 } from './conversations-api';
 
@@ -58,16 +63,33 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
   );
   const migrateDraft = useConversationStore((state) => state.migrateDraft);
   const pendingNewCreationId = useConversationStore((state) => state.pendingNewCreationId);
+  const pendingSubmission = useConversationStore((state) => state.pendingSubmission);
+  const receiptOutcome = useConversationStore((state) => state.receiptOutcome);
+  const recoveredReceipt = useConversationStore((state) => state.recoveredReceipt);
+  const receiptErrorMessage = useConversationStore((state) => state.receiptErrorMessage);
+  const hydratePendingSubmission = useConversationStore((state) => state.hydratePendingSubmission);
+  const setReceiptState = useConversationStore((state) => state.setReceiptState);
+  const clearPendingSubmissionState = useConversationStore(
+    (state) => state.clearPendingSubmissionState,
+  );
+  const currentUserId = useAuthStore((state) => state.user?.id ?? null);
 
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleInput, setTitleInput] = useState('');
   const [actionError, setActionError] = useState<string | null>(null);
+  const [sealLostError, setSealLostError] = useState(false);
+
+  // Hydrate strict ID-only recovery metadata from sessionStorage for the active user.
+  useEffect(() => {
+    hydratePendingSubmission(currentUserId);
+  }, [currentUserId, hydratePendingSubmission]);
 
   // Reset inline rename editor when navigating to a different conversation.
   useEffect(() => {
     setEditingTitle(false);
     setTitleInput('');
     setActionError(null);
+    setSealLostError(false);
   }, [conversationId]);
 
   const listQuery = useQuery({
@@ -184,6 +206,135 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
       sessionGeneration: useAuthStore.getState().sessionGeneration,
     });
   }
+
+  const checkReceiptMutation = useMutation({
+    mutationFn: async (variables: {
+      readonly conversationId: string;
+      readonly clientRequestId: string;
+      readonly sessionGeneration: number;
+    }) => {
+      return lookupTaskReceipt(variables.conversationId, variables.clientRequestId);
+    },
+    onMutate: () => {
+      setSealLostError(false);
+      setReceiptState({ outcome: 'checking', errorMessage: null });
+    },
+    onSuccess: (result, variables) => {
+      if (useAuthStore.getState().sessionGeneration !== variables.sessionGeneration) {
+        return;
+      }
+      if (result.status === 'accepted') {
+        setReceiptState({ outcome: 'accepted', receipt: result.receipt, errorMessage: null });
+      } else if (result.status === 'sealed') {
+        setReceiptState({ outcome: 'sealed', receipt: null, errorMessage: null });
+      } else if (result.status === 'not_found') {
+        setReceiptState({ outcome: 'not_found', errorMessage: null });
+      } else {
+        setReceiptState({ outcome: 'network_error', errorMessage: result.message });
+      }
+    },
+    onError: (error, variables) => {
+      if (
+        error instanceof StaleSessionError ||
+        useAuthStore.getState().sessionGeneration !== variables.sessionGeneration
+      ) {
+        return;
+      }
+      setReceiptState({
+        outcome: 'network_error',
+        errorMessage: error instanceof Error ? error.message : String(error),
+      });
+    },
+  });
+
+  const sealMutation = useMutation({
+    mutationFn: async (variables: {
+      readonly conversationId: string;
+      readonly clientRequestId: string;
+      readonly sessionGeneration: number;
+    }) => {
+      return sealTaskRequest(variables.conversationId, variables.clientRequestId);
+    },
+    onSuccess: (result, variables) => {
+      if (useAuthStore.getState().sessionGeneration !== variables.sessionGeneration) {
+        return;
+      }
+      setSealLostError(false);
+      if (result.status === 'accepted') {
+        setReceiptState({ outcome: 'accepted', receipt: result.receipt, errorMessage: null });
+      } else {
+        setReceiptState({ outcome: 'sealed', receipt: null, errorMessage: null });
+      }
+    },
+    onError: (error, variables) => {
+      if (
+        error instanceof StaleSessionError ||
+        useAuthStore.getState().sessionGeneration !== variables.sessionGeneration
+      ) {
+        return;
+      }
+      setSealLostError(true);
+      setReceiptState({
+        outcome: 'network_error',
+        errorMessage: error instanceof Error ? error.message : String(error),
+      });
+    },
+  });
+
+  const retrySameMutation = useMutation({
+    mutationFn: async (variables: {
+      readonly conversationId: string;
+      readonly clientRequestId: string;
+      readonly content: string;
+      readonly modelId: string | null;
+      readonly skillId: string | null;
+      readonly sessionGeneration: number;
+    }) => {
+      return submitConversationTask(variables.conversationId, {
+        clientRequestId: variables.clientRequestId,
+        content: variables.content,
+        modelId: variables.modelId,
+        skillId: variables.skillId,
+      });
+    },
+    onSuccess: (result, variables) => {
+      if (useAuthStore.getState().sessionGeneration !== variables.sessionGeneration) {
+        return;
+      }
+      setSealLostError(false);
+      setReceiptState({ outcome: 'accepted', receipt: result.receipt, errorMessage: null });
+    },
+    onError: (error, variables) => {
+      if (
+        error instanceof StaleSessionError ||
+        useAuthStore.getState().sessionGeneration !== variables.sessionGeneration
+      ) {
+        return;
+      }
+      setReceiptState({
+        outcome: 'network_error',
+        errorMessage: error instanceof Error ? error.message : String(error),
+      });
+    },
+  });
+
+  const activePending =
+    pendingSubmission &&
+    pendingSubmission.userId === currentUserId &&
+    pendingSubmission.conversationId === conversationId &&
+    pendingSubmission.clientRequestId
+      ? pendingSubmission
+      : null;
+
+  const recoveredTaskId =
+    recoveredReceipt?.clientRequestId === activePending?.clientRequestId
+      ? recoveredReceipt?.taskId ?? null
+      : activePending?.taskId ?? null;
+
+  const canRetrySameBody =
+    Boolean(activePending) &&
+    draftState.draft.trim().length > 0 &&
+    (receiptOutcome === 'network_error' || receiptOutcome === 'not_found');
 
   const displayTitle = activeConversation
     ? activeConversation.title || t('conversations:untitledConversation')
@@ -337,6 +488,122 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
                 <div className="rounded-sm border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
                   {t('conversations:blankStateMessage')}
                 </div>
+              )}
+
+              {activeConversation && activePending && (
+                <Alert
+                  variant={receiptOutcome === 'network_error' ? 'destructive' : 'default'}
+                  className="space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-medium">{t('conversations:recoveryTitle')}</span>
+                    <Badge variant={receiptOutcome === 'sealed' ? 'secondary' : 'outline'}>
+                      {receiptOutcome === 'checking' && t('conversations:recoveryStatusChecking')}
+                      {receiptOutcome === 'network_error' && t('conversations:recoveryStatusNetworkError')}
+                      {receiptOutcome === 'not_found' && t('conversations:recoveryStatusNotFound')}
+                      {receiptOutcome === 'accepted' && t('conversations:recoveryStatusAccepted')}
+                      {receiptOutcome === 'sealed' && t('conversations:recoveryStatusSealed')}
+                      {receiptOutcome === 'idle' && t('conversations:recoveryStatusNotFound')}
+                    </Badge>
+                  </div>
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-xs text-muted-foreground">
+                    <span>
+                      {t('conversations:recoveryRequestIdLabel')}: {activePending.clientRequestId}
+                    </span>
+                    {recoveredTaskId && (
+                      <span>
+                        {t('conversations:recoveryTaskIdLabel')}: {recoveredTaskId}
+                      </span>
+                    )}
+                  </div>
+                  {sealLostError && (
+                    <p className="text-xs text-destructive">
+                      {t('conversations:recoverySealResponseLost')}
+                    </p>
+                  )}
+                  {receiptErrorMessage && !sealLostError && (
+                    <p className="text-xs text-muted-foreground">{receiptErrorMessage}</p>
+                  )}
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      disabled={checkReceiptMutation.isPending || sealMutation.isPending}
+                      onClick={() =>
+                        checkReceiptMutation.mutate({
+                          conversationId: activePending.conversationId!,
+                          clientRequestId: activePending.clientRequestId!,
+                          sessionGeneration: useAuthStore.getState().sessionGeneration,
+                        })
+                      }
+                    >
+                      {t('conversations:recoveryCheckButton')}
+                    </Button>
+                    {canRetrySameBody && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        disabled={retrySameMutation.isPending}
+                        onClick={() =>
+                          retrySameMutation.mutate({
+                            conversationId: activePending.conversationId!,
+                            clientRequestId: activePending.clientRequestId!,
+                            content: draftState.draft,
+                            modelId: draftState.selectedModelId,
+                            skillId: draftState.selectedSkillId,
+                            sessionGeneration: useAuthStore.getState().sessionGeneration,
+                          })
+                        }
+                      >
+                        {t('conversations:recoveryRetrySameButton')}
+                      </Button>
+                    )}
+                    {receiptOutcome !== 'accepted' && receiptOutcome !== 'sealed' && (
+                      <Button
+                        type="button"
+                        variant="destructive"
+                        size="sm"
+                        disabled={sealMutation.isPending}
+                        onClick={() =>
+                          sealMutation.mutate({
+                            conversationId: activePending.conversationId!,
+                            clientRequestId: activePending.clientRequestId!,
+                            sessionGeneration: useAuthStore.getState().sessionGeneration,
+                          })
+                        }
+                      >
+                        {sealMutation.isPending
+                          ? t('conversations:recoverySealingButton')
+                          : t('conversations:recoverySealButton')}
+                      </Button>
+                    )}
+                    {receiptOutcome === 'sealed' && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() => {
+                          setSealLostError(false);
+                          clearPendingSubmissionState();
+                        }}
+                      >
+                        {t('conversations:recoveryStartNewButton')}
+                      </Button>
+                    )}
+                    {receiptOutcome === 'accepted' && recoveredTaskId && (
+                      <Button
+                        type="button"
+                        variant="destructive"
+                        size="sm"
+                        disabled
+                        title={recoveredTaskId}
+                      >
+                        {t('conversations:recoveryStopTaskButton')}
+                      </Button>
+                    )}
+                  </div>
+                </Alert>
               )}
 
               {activeConversation && (

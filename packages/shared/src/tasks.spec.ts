@@ -4,6 +4,8 @@ import {
   TASK_ALLOWED_TRANSITIONS,
   TASK_MAX_INPUT_BYTES,
   TASK_STATUSES,
+  PendingSubmissionRecordSchema,
+  SealRequestResponseSchema,
   TaskReceiptSchema,
   canTransitionTaskStatus,
   isActiveTaskStatus,
@@ -105,6 +107,70 @@ describe('tasks shared contract', () => {
       TaskReceiptSchema.safeParse({
         ...receipt,
         extraField: true,
+      }).success,
+    ).toBe(false);
+  });
+
+  it('validates SealRequestResponseSchema strictly for accepted and sealed outcomes', () => {
+    const receipt = {
+      conversationId: UUID_1,
+      clientRequestId: UUID_2,
+      taskId: UUID_3,
+      acceptedAt: '2026-12-31T12:00:00.000Z',
+      status: 'accepted' as const,
+      action: 'send' as const,
+      reasonCode: null,
+    };
+
+    const accepted = SealRequestResponseSchema.parse({
+      status: 'accepted',
+      receipt,
+      sealedAt: null,
+    });
+    expect(accepted.status).toBe('accepted');
+
+    const sealed = SealRequestResponseSchema.parse({
+      status: 'sealed',
+      conversationId: UUID_1,
+      clientRequestId: UUID_2,
+      sealedAt: '2026-12-31T12:01:00.000Z',
+      receipt: null,
+    });
+    expect(sealed.status).toBe('sealed');
+
+    expect(
+      SealRequestResponseSchema.safeParse({
+        status: 'sealed',
+        conversationId: UUID_1,
+        clientRequestId: UUID_2,
+        sealedAt: '2026-12-31T12:01:00.000Z',
+        receipt,
+      }).success,
+    ).toBe(false);
+  });
+
+  it('restricts PendingSubmissionRecordSchema strictly to IDs and lastEventSeq (no body/credentials)', () => {
+    const valid = PendingSubmissionRecordSchema.parse({
+      userId: UUID_1,
+      clientCreationId: UUID_2,
+      conversationId: UUID_1,
+      clientRequestId: UUID_3,
+      taskId: null,
+      lastEventSeq: 0,
+    });
+    expect(valid.clientRequestId).toBe(UUID_3);
+
+    expect(
+      PendingSubmissionRecordSchema.safeParse({
+        ...valid,
+        content: 'must never be persisted',
+      }).success,
+    ).toBe(false);
+
+    expect(
+      PendingSubmissionRecordSchema.safeParse({
+        ...valid,
+        accessToken: 'secret-token',
       }).success,
     ).toBe(false);
   });
