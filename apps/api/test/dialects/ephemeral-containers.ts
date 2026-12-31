@@ -20,6 +20,13 @@ export interface EphemeralMysqlHandle {
   stop(): void;
 }
 
+export interface EphemeralMssqlHandle {
+  readonly host: string;
+  readonly port: number;
+  readonly saPassword: string;
+  stop(): void;
+}
+
 function waitMs(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
@@ -177,6 +184,74 @@ export function startEphemeralMysql8(): EphemeralMysqlHandle {
       rootPassword,
       user,
       password,
+      stop: () => removeContainer(name),
+    };
+  } catch (error) {
+    removeContainer(name);
+    throw error;
+  }
+}
+
+export function startEphemeralMssql2022(): EphemeralMssqlHandle {
+  const name = `abi-m2-biz-mssql-${process.pid}-${randomBytes(4).toString('hex')}`;
+  // SQL Server requires upper, lower, digit, and symbol complexity.
+  const saPassword = `Abi!${randomBytes(8).toString('hex')}9`;
+
+  const run = spawnSync(
+    'docker',
+    [
+      'run',
+      '-d',
+      '--name',
+      name,
+      '-e',
+      'ACCEPT_EULA=Y',
+      '-e',
+      `MSSQL_SA_PASSWORD=${saPassword}`,
+      '-e',
+      'MSSQL_PID=Developer',
+      '-p',
+      '127.0.0.1::1433',
+      'mcr.microsoft.com/mssql/server:2022-latest',
+    ],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  if (run.status !== 0) {
+    throw new Error(`Failed to start sql server 2022 container: ${run.stderr.trim()}`);
+  }
+
+  try {
+    // SQL Server 2022 runs under amd64 emulation on Apple Silicon, so allow generous boot time.
+    const deadline = Date.now() + 180_000;
+    let ready = false;
+    while (Date.now() < deadline) {
+      const check = spawnSync(
+        'docker',
+        [
+          'exec',
+          name,
+          'sh',
+          '-c',
+          'SQLCMD=$(command -v sqlcmd || echo /opt/mssql-tools18/bin/sqlcmd); [ -x "$SQLCMD" ] || SQLCMD=/opt/mssql-tools/bin/sqlcmd; "$SQLCMD" -S 127.0.0.1 -U sa -P "$1" -C -Q "SET NOCOUNT ON; SELECT 1" -h -1 -W',
+          '--',
+          saPassword,
+        ],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+      );
+      if (check.status === 0 && /\b1\b/.test(check.stdout)) {
+        ready = true;
+        break;
+      }
+      waitMs(1_000);
+    }
+    if (!ready) {
+      throw new Error(`Timed out waiting for SQL Server 2022 container ${name}`);
+    }
+    const port = resolvePort(name, '1433/tcp');
+    return {
+      host: '127.0.0.1',
+      port,
+      saPassword,
       stop: () => removeContainer(name),
     };
   } catch (error) {

@@ -1,0 +1,89 @@
+diff --git a/lib/value-parser.js b/lib/value-parser.js
+index 496b9c737e0f007628fc20068aa94ec0c87756b2..fb1920f63eac978fe85f5c2ba72c526b3cd37c75 100644
+--- a/lib/value-parser.js
++++ b/lib/value-parser.js
+@@ -16,7 +16,6 @@ function _interopRequireDefault(e) { return e && e.__esModule ? e : { default: e
+ const NULL = (1 << 16) - 1;
+ const MAX = (1 << 16) - 1;
+ const THREE_AND_A_THIRD = 3 + 1 / 3;
+-const MONEY_DIVISOR = 10000;
+ const PLP_NULL = 0xFFFFFFFFFFFFFFFFn;
+ const UNKNOWN_PLP_LEN = 0xFFFFFFFFFFFFFFFEn;
+ const DEFAULT_ENCODING = 'utf8';
+@@ -43,13 +42,20 @@ function readReal(buf, offset) {
+ function readFloat(buf, offset) {
+   return (0, _helpers.readDoubleLE)(buf, offset);
+ }
++function formatFixedDecimal(value, scale) {
++  const negative = value < 0n;
++  const digits = (negative ? -value : value).toString().padStart(scale + 1, '0');
++  const integer = scale === 0 ? digits : digits.slice(0, -scale);
++  const fraction = scale === 0 ? '' : `.${digits.slice(-scale)}`;
++  return `${negative ? '-' : ''}${integer}${fraction}`;
++}
+ function readSmallMoney(buf, offset) {
+   let value;
+   ({
+     offset,
+     value
+   } = (0, _helpers.readInt32LE)(buf, offset));
+-  return new _helpers.Result(value / MONEY_DIVISOR, offset);
++  return new _helpers.Result(formatFixedDecimal(BigInt(value), 4), offset);
+ }
+ function readMoney(buf, offset) {
+   let high;
+@@ -62,7 +68,8 @@ function readMoney(buf, offset) {
+     offset,
+     value: low
+   } = (0, _helpers.readUInt32LE)(buf, offset));
+-  return new _helpers.Result((low + 0x100000000 * high) / MONEY_DIVISOR, offset);
++  const value = (BigInt(high) << 32n) + BigInt(low);
++  return new _helpers.Result(formatFixedDecimal(value, 4), offset);
+ }
+ function readBit(buf, offset) {
+   let value;
+@@ -459,32 +466,20 @@ function readNumeric(buf, offset, dataLength, _precision, scale) {
+     offset,
+     value: sign
+   } = (0, _helpers.readUInt8)(buf, offset));
+-  sign = sign === 1 ? 1 : -1;
+-  let value;
+-  if (dataLength === 5) {
+-    ({
+-      offset,
+-      value
+-    } = (0, _helpers.readUInt32LE)(buf, offset));
+-  } else if (dataLength === 9) {
+-    ({
+-      offset,
+-      value
+-    } = (0, _helpers.readUNumeric64LE)(buf, offset));
+-  } else if (dataLength === 13) {
+-    ({
+-      offset,
+-      value
+-    } = (0, _helpers.readUNumeric96LE)(buf, offset));
+-  } else if (dataLength === 17) {
+-    ({
+-      offset,
+-      value
+-    } = (0, _helpers.readUNumeric128LE)(buf, offset));
+-  } else {
++  if (![5, 9, 13, 17].includes(dataLength)) {
+     throw new Error((0, _sprintfJs.sprintf)('Unsupported numeric dataLength %d', dataLength));
+   }
+-  return new _helpers.Result(value * sign / Math.pow(10, scale), offset);
++  const magnitudeLength = dataLength - 1;
++  if (buf.length < offset + magnitudeLength) {
++    throw new _helpers.NotEnoughDataError(offset + magnitudeLength);
++  }
++  let magnitude = 0n;
++  for (let index = magnitudeLength - 1; index >= 0; index -= 1) {
++    magnitude = (magnitude << 8n) + BigInt(buf[offset + index]);
++  }
++  offset += magnitudeLength;
++  const value = sign === 1 ? magnitude : -magnitude;
++  return new _helpers.Result(formatFixedDecimal(value, scale), offset);
+ }
+ function readVariant(buf, offset, options, dataLength) {
+   let baseType;

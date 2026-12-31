@@ -120,18 +120,9 @@ export function compileNamedParams(
     }
   }
 
-  if (dialect !== 'postgresql' && dialect !== 'mysql') {
-    throw new DialectExecutionError(
-      'CAPABILITY_NOT_SUPPORTED',
-      `Named parameter compilation is not yet implemented for dialect: ${dialect}`,
-      dialect,
-      'compileParams',
-    );
-  }
-
   const paramNames: string[] = [];
   const seenNames = new Set<string>();
-  const pgIndexByName = new Map<string, number>();
+  const indexedByName = new Map<string, number>();
   const values: QueryParamValue[] = [];
   const chunks: string[] = [];
   let cursor = 0;
@@ -140,19 +131,41 @@ export function compileNamedParams(
     chunks.push(sql.slice(cursor, occurrence.start));
     const value = validatedParams[occurrence.name]!;
 
+    if ((dialect === 'mssql' || dialect === 'dmdb') && Array.isArray(value)) {
+      throw new DialectExecutionError(
+        'CAPABILITY_NOT_SUPPORTED',
+        `Array query parameters are not supported for dialect ${dialect}: :${occurrence.name}`,
+        dialect,
+        'compileParams',
+      );
+    }
+
     if (!seenNames.has(occurrence.name)) {
       seenNames.add(occurrence.name);
       paramNames.push(occurrence.name);
     }
 
     if (dialect === 'postgresql') {
-      let pgIndex = pgIndexByName.get(occurrence.name);
+      let pgIndex = indexedByName.get(occurrence.name);
       if (pgIndex === undefined) {
         pgIndex = values.length + 1;
-        pgIndexByName.set(occurrence.name, pgIndex);
+        indexedByName.set(occurrence.name, pgIndex);
         values.push(value);
       }
       chunks.push(`$${pgIndex}`);
+    } else if (dialect === 'mssql') {
+      let mssqlIndex = indexedByName.get(occurrence.name);
+      if (mssqlIndex === undefined) {
+        mssqlIndex = values.length + 1;
+        indexedByName.set(occurrence.name, mssqlIndex);
+        values.push(value);
+      }
+      chunks.push(`@p${mssqlIndex}`);
+    } else if (dialect === 'dmdb') {
+      // DM8 dmdb 1.0.52452 returns null when re-binding the same positional slot,
+      // so assign strictly sequential :1, :2, ... in appearance order.
+      values.push(value);
+      chunks.push(`:${values.length}`);
     } else {
       values.push(value);
       chunks.push('?');

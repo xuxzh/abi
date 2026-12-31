@@ -13,6 +13,12 @@ import {
   DialectRegistryService,
   defaultDriverResolver,
 } from './dialects/dialect-registry.service.js';
+import {
+  DMDB_MODULE_LOADER,
+  defaultDmdbModuleLoader,
+} from './dialects/dmdb/dmdb-module-loader.js';
+import { DmdbAdapter } from './dialects/dmdb/dmdb.adapter.js';
+import { MssqlAdapter } from './dialects/mssql/mssql.adapter.js';
 import { MysqlAdapter } from './dialects/mysql/mysql.adapter.js';
 import { PostgresqlAdapter } from './dialects/postgresql/postgresql.adapter.js';
 import { ExternalPoolManagerService } from './pool-manager/external-pool-manager.service.js';
@@ -26,10 +32,18 @@ import { ExternalPoolManagerService } from './pool-manager/external-pool-manager
     ConnectionSecurityGuardService,
     PostgresqlAdapter,
     MysqlAdapter,
+    MssqlAdapter,
+    { provide: DMDB_MODULE_LOADER, useValue: defaultDmdbModuleLoader },
+    DmdbAdapter,
     {
       provide: DIALECT_ADAPTERS,
-      useFactory: (pg: PostgresqlAdapter, mysql: MysqlAdapter) => [pg, mysql],
-      inject: [PostgresqlAdapter, MysqlAdapter],
+      useFactory: (
+        pg: PostgresqlAdapter,
+        mysql: MysqlAdapter,
+        mssql: MssqlAdapter,
+        dmdb: DmdbAdapter,
+      ) => [pg, mysql, mssql, dmdb],
+      inject: [PostgresqlAdapter, MysqlAdapter, MssqlAdapter, DmdbAdapter],
     },
     { provide: DRIVER_RESOLVER, useValue: defaultDriverResolver },
     DialectRegistryService,
@@ -42,6 +56,9 @@ import { ExternalPoolManagerService } from './pool-manager/external-pool-manager
     ExternalPoolManagerService,
     PostgresqlAdapter,
     MysqlAdapter,
+    MssqlAdapter,
+    DmdbAdapter,
+    DMDB_MODULE_LOADER,
     DNS_LOOKUP,
     DIALECT_ADAPTERS,
     DRIVER_RESOLVER,

@@ -78,6 +78,41 @@ describe('sql-param-compiler', () => {
     ).toThrow(DialectExecutionError);
   });
 
+  it('compiles MSSQL named params to @p1..@pN reusing indices for repeated names', () => {
+    const compiled = compileNamedParams(
+      'mssql',
+      "SELECT [col:name], ':literal' FROM [dbo].[orders] WHERE status = :status AND amount >= :min AND fallback = :status",
+      { status: 'paid', min: '12345.6789' },
+    );
+    expect(compiled.sql).toBe(
+      "SELECT [col:name], ':literal' FROM [dbo].[orders] WHERE status = @p1 AND amount >= @p2 AND fallback = @p1",
+    );
+    expect(compiled.values).toEqual(['paid', '12345.6789']);
+    expect(compiled.paramNames).toEqual(['status', 'min']);
+  });
+
+  it('compiles DM8 named params to :1..:N in appearance order duplicating repeated values', () => {
+    const compiled = compileNamedParams(
+      'dmdb',
+      'SELECT "col:name", \':literal\' FROM ORDERS WHERE status = :status AND amount >= :min AND fallback = :status',
+      { status: 'paid', min: 99 },
+    );
+    expect(compiled.sql).toBe(
+      'SELECT "col:name", \':literal\' FROM ORDERS WHERE status = :1 AND amount >= :2 AND fallback = :3',
+    );
+    expect(compiled.values).toEqual(['paid', 99, 'paid']);
+    expect(compiled.paramNames).toEqual(['status', 'min']);
+  });
+
+  it('rejects array parameters for MSSQL and DM8 cleanly', () => {
+    expect(() =>
+      compileNamedParams('mssql', 'SELECT id FROM orders WHERE id = :ids', { ids: [1, 2] }),
+    ).toThrow(/Array query parameters are not supported for dialect mssql/);
+    expect(() =>
+      compileNamedParams('dmdb', 'SELECT id FROM orders WHERE id = :ids', { ids: [1, 2] }),
+    ).toThrow(/Array query parameters are not supported for dialect dmdb/);
+  });
+
   it('ignores malformed unclosed trailing tokens cleanly and preserves quoted colons', () => {
     const compiled = compileNamedParams(
       'postgresql',

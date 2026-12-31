@@ -286,11 +286,14 @@ describe('M2-1 database baseline, constraints, and dialects endpoint (real PG 18
       'mssql',
       'dmdb',
     ]);
-    // pg is installed; dmdb is absent so must truthfully report unavailable
+    // pg, mysql, and mssql are installed; dmdb is absent so must truthfully report unavailable
     expect(parsedUse.dialects.find((d) => d.dialect === 'postgresql')?.available).toBe(true);
+    expect(parsedUse.dialects.find((d) => d.dialect === 'mysql')?.available).toBe(true);
+    expect(parsedUse.dialects.find((d) => d.dialect === 'mssql')?.available).toBe(true);
     const dmdb = parsedUse.dialects.find((d) => d.dialect === 'dmdb')!;
     expect(dmdb.available).toBe(false);
     expect(dmdb.reasonCode).toBe('DRIVER_NOT_INSTALLED');
+    expect(dmdb.supports.serverSideCancel).toBe(false);
 
     // Only data_source.manage -> 200
     const manageOnly = await createUserAndLogin({

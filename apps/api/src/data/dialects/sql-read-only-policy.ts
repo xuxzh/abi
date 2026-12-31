@@ -54,6 +54,51 @@ const COMMON_FORBIDDEN_PATTERNS: ReadonlyArray<{ label: string; pattern: RegExp 
   { label: 'INTO OUTFILE/DUMPFILE', pattern: /\bINTO\s+(?:OUTFILE|DUMPFILE)\b/i },
 ];
 
+const DIALECT_FORBIDDEN_KEYWORDS: Readonly<Record<DataSourceDialect, readonly string[]>> = {
+  postgresql: [],
+  mysql: [],
+  mssql: [
+    'OPENROWSET',
+    'OPENDATASOURCE',
+    'OPENQUERY',
+    'BULK',
+    'TABLOCK',
+    'TABLOCKX',
+    'HOLDLOCK',
+    'UPDLOCK',
+    'XLOCK',
+    'READCOMMITTEDLOCK',
+    'ROWLOCK',
+    'PAGLOCK',
+    'NOLOCK',
+    'XP_CMDSHELL',
+    'SP_OACREATE',
+    'SP_EXECUTESQL',
+    'SP_CONFIGURE',
+  ],
+  dmdb: [
+    'EXPLAIN',
+    'ANALYZE',
+    'AUDIT',
+    'NOAUDIT',
+    'MONITOR',
+    'BACKUP',
+    'RESTORE',
+    'RECOVER',
+    'DUMP',
+    'IMPORT',
+    'EXPORT',
+  ],
+};
+
+const DMDB_FORBIDDEN_PREFIXES: readonly string[] = [
+  'DBMS_',
+  'UTL_',
+  'SF_',
+  'SP_',
+  'BAK_',
+];
+
 const DIALECT_DANGEROUS_FUNCTIONS: Readonly<Record<DataSourceDialect, readonly string[]>> = {
   postgresql: [
     'pg_read_file',
@@ -168,6 +213,25 @@ export function stripSingleTrailingSemicolon(
   return (sql.slice(0, semiPos) + sql.slice(semiPos + 1)).trimEnd();
 }
 
+const MSSQL_IDENT_SEGMENT = '(?:\\[(?:[^\\]]|\\]\\])+\\]|"(?:[^"]|"")+"|[A-Za-z_#@][A-Za-z0-9_$#@]*)';
+const MSSQL_FOUR_PART_REF_PATTERN = new RegExp(
+  `(?<![A-Za-z0-9_$#@.])` +
+    `${MSSQL_IDENT_SEGMENT}\\s*\\.\\s*` +
+    `(?:${MSSQL_IDENT_SEGMENT})?\\s*\\.\\s*` +
+    `(?:${MSSQL_IDENT_SEGMENT})?\\s*\\.\\s*` +
+    `${MSSQL_IDENT_SEGMENT}`,
+);
+
+/**
+ * Detects SQL Server 4-part linked-server references (`server.db.schema.object`,
+ * including bracketed/double-quoted segments and omitted db/schema slots like `server..schema.object`).
+ * Comments and string literals are masked before scanning.
+ */
+export function hasMssqlLinkedServerReference(sql: string): boolean {
+  const { cleaned } = scanSqlNoise('mssql', sql, { preserveQuotedIdentifiers: true });
+  return MSSQL_FOUR_PART_REF_PATTERN.test(cleaned);
+}
+
 /**
  * Dialect-aware static lexical safety gate for Controlled Queries.
  * Rejects empty/unclosed/executable-comment SQL, multi-statement stacking,
@@ -203,16 +267,53 @@ export function assertReadOnlySql(dialect: DataSourceDialect, sql: string): void
     }
   }
 
+  for (const kw of DIALECT_FORBIDDEN_KEYWORDS[dialect]) {
+    const pattern = new RegExp(`\\b${kw}\\b`, 'i');
+    if (pattern.test(trimmed)) {
+      throw readOnlyError(dialect, `SQL contains forbidden keyword: ${kw}`);
+    }
+  }
+
   for (const rule of COMMON_FORBIDDEN_PATTERNS) {
     if (rule.pattern.test(trimmed)) {
       throw readOnlyError(dialect, `SQL contains forbidden clause: ${rule.label}`);
     }
   }
 
+  if (dialect === 'mssql' && hasMssqlLinkedServerReference(sql)) {
+    throw readOnlyError(
+      dialect,
+      'Four-part linked server references are not allowed in SQL Server queries',
+    );
+  }
+
   // Scan dangerous functions with quoted identifiers unquoted so
-  // `"pg_read_file"(...)` and `` `load_file`(...) `` cannot bypass the check.
+  // `"pg_read_file"(...)`, `` `load_file`(...) ``, and `"dbms_sql".open_cursor()`
+  // cannot bypass the check.
   const scanWithQuotes = scanSqlNoise(dialect, sql, { preserveQuotedIdentifiers: true });
   const unquoted = unquoteForFunctionScan(scanWithQuotes.cleaned);
+
+  if (dialect === 'dmdb') {
+    for (const prefix of DMDB_FORBIDDEN_PREFIXES) {
+      const prefixPattern = new RegExp(`\\b${prefix}[A-Za-z0-9_]*`, 'i');
+      const unquotedMatch = trimmed.match(prefixPattern);
+      if (unquotedMatch) {
+        throw readOnlyError(
+          dialect,
+          `SQL contains forbidden DM8 system symbol: ${unquotedMatch[0].toUpperCase()}`,
+        );
+      }
+      const quotedCallPattern = new RegExp(`\\b${prefix}[A-Za-z0-9_]*\\s*[.(]`, 'i');
+      const quotedMatch = unquoted.match(quotedCallPattern);
+      if (quotedMatch) {
+        throw readOnlyError(
+          dialect,
+          `SQL calls forbidden DM8 system symbol: ${quotedMatch[0].replace(/\s*[.(]$/, '').toUpperCase()}`,
+        );
+      }
+    }
+  }
+
   for (const fn of DIALECT_DANGEROUS_FUNCTIONS[dialect]) {
     const fnPattern = new RegExp(`\\b${fn}\\s*\\(`, 'i');
     if (fnPattern.test(unquoted)) {
