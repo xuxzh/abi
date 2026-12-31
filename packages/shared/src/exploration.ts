@@ -7,6 +7,10 @@ import {
 } from './controlled-query.js';
 import { ApprovedScopeColumnRefSchema } from './data-source-schema.js';
 import { DataSourceDialectSchema, DataSourceEgressPolicySchema } from './data-sources.js';
+import {
+  EgressDecisionSchema,
+  type EgressDecision,
+} from './egress-gate.js';
 
 export const DATA_SOURCE_SCOPE_MODES = ['none', 'single', 'authorized_all'] as const;
 export const DataSourceScopeModeSchema = z.enum(DATA_SOURCE_SCOPE_MODES);
@@ -23,7 +27,6 @@ export const EXPLORATION_RESULT_DEFAULT_MAX_ROWS = 500;
 export const EXPLORATION_RESULT_MAX_ROWS = 2_000;
 export const EXPLORATION_RESULT_MAX_BYTES = 2 * 1024 * 1024; // 2 MiB UTF-8 serialized JSON
 
-export const EXPLORATION_RESULT_DEFAULT_RETENTION_DAYS = 7;
 export const EXPLORATION_RESULT_MIN_RETENTION_DAYS = 1;
 export const EXPLORATION_RESULT_MAX_RETENTION_DAYS = 90;
 
@@ -33,15 +36,8 @@ export const ExplorationResultRetentionDaysSchema = z
   .min(EXPLORATION_RESULT_MIN_RETENTION_DAYS)
   .max(EXPLORATION_RESULT_MAX_RETENTION_DAYS);
 
-export const EXPLORATION_EGRESS_DECISIONS = [
-  'metadata_only',
-  'aggregate_allowed',
-  'detail_allowed',
-  'downgraded_to_user_only',
-  'blocked',
-] as const;
-export const ExplorationEgressDecisionSchema = z.enum(EXPLORATION_EGRESS_DECISIONS);
-export type ExplorationEgressDecision = z.infer<typeof ExplorationEgressDecisionSchema>;
+export type ExplorationEgressDecision = EgressDecision;
+export const ExplorationEgressDecisionSchema = EgressDecisionSchema;
 
 export const EXPLORATION_TRUNCATION_REASONS = ['source_limit', 'row_limit', 'byte_limit'] as const;
 export const ExplorationTruncationReasonSchema = z.enum(EXPLORATION_TRUNCATION_REASONS);

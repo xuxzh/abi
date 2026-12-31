@@ -79,6 +79,10 @@
       "types": "./dist/semantics.d.ts",
       "default": "./dist/semantics.js"
     },
+    "./egress-gate": {
+      "types": "./dist/egress-gate.d.ts",
+      "default": "./dist/egress-gate.js"
+    },
     "./exploration": {
       "types": "./dist/exploration.d.ts",
       "default": "./dist/exploration.js"

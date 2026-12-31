@@ -425,3 +425,115 @@ export const ConfirmedSemanticCatalogResponseSchema = z
   })
   .strict();
 export type ConfirmedSemanticCatalogResponse = z.infer<typeof ConfirmedSemanticCatalogResponseSchema>;
+
+// --- AI Semantic Suggestion Contracts (ADR 0005 Q5, Q13; ticket #42) ---
+
+export const SEMANTIC_SUGGESTION_RATE_LIMIT_PER_MINUTE = 5;
+export const SEMANTIC_SUGGESTION_MAX_GLOBAL_CONCURRENCY = 2;
+export const SEMANTIC_SUGGESTION_TIMEOUT_MS = 60_000;
+export const SEMANTIC_SUGGESTION_MAX_OUTPUT_TOKENS = 4_096;
+
+export const GenerateSemanticSuggestionsRequestSchema = z
+  .object({
+    modelId: z.string().uuid(),
+    tables: z.array(SemanticTableRefSchema).min(1).max(30).optional(),
+  })
+  .strict();
+export type GenerateSemanticSuggestionsRequest = z.infer<
+  typeof GenerateSemanticSuggestionsRequestSchema
+>;
+
+export const AiSuggestedTableSchema = z.object({
+  database: NonWildcardIdentifierSchema,
+  schema: NonWildcardIdentifierSchema,
+  table: NonWildcardIdentifierSchema,
+  displayName: z.string().trim().min(1).max(128),
+  description: z.string().trim().max(2000).default(''),
+  aliases: SemanticAliasesSchema.default([]),
+});
+export type AiSuggestedTable = z.infer<typeof AiSuggestedTableSchema>;
+
+export const AiSuggestedColumnSchema = z.object({
+  database: NonWildcardIdentifierSchema,
+  schema: NonWildcardIdentifierSchema,
+  table: NonWildcardIdentifierSchema,
+  column: NonWildcardIdentifierSchema,
+  displayName: z.string().trim().min(1).max(128),
+  description: z.string().trim().max(2000).default(''),
+  aliases: SemanticAliasesSchema.default([]),
+  semanticRole: SemanticColumnRoleSchema.nullable().optional(),
+  unit: z.string().trim().min(1).max(64).nullable().optional(),
+  enumValues: z.array(SemanticColumnEnumValueSchema).max(100).default([]),
+});
+export type AiSuggestedColumn = z.infer<typeof AiSuggestedColumnSchema>;
+
+export const AiSuggestedRelationSchema = z.object({
+  source: SemanticColumnRefSchema,
+  target: SemanticColumnRefSchema,
+  joinType: SemanticRelationJoinTypeSchema.default('inner'),
+  cardinality: SemanticRelationCardinalitySchema.default('many_to_one'),
+  description: z.string().trim().max(2000).default(''),
+});
+export type AiSuggestedRelation = z.infer<typeof AiSuggestedRelationSchema>;
+
+export const AiSuggestedTermSchema = z.object({
+  kind: SemanticTermKindSchema,
+  code: SemanticTermCodeSchema,
+  name: z.string().trim().min(1).max(128),
+  aliases: SemanticAliasesSchema.default([]),
+  definition: z.string().trim().min(1).max(4000),
+  filterSql: z.string().trim().max(2000).nullable().optional(),
+  aggregationSql: z.string().trim().max(2000).nullable().optional(),
+  referencedColumns: z.array(SemanticColumnRefSchema).max(50).default([]),
+  unit: z.string().trim().min(1).max(64).nullable().optional(),
+  currencyNote: z.string().trim().max(1000).nullable().optional(),
+});
+export type AiSuggestedTerm = z.infer<typeof AiSuggestedTermSchema>;
+
+export const AiSemanticSuggestionPayloadSchema = z.object({
+  tables: z.array(AiSuggestedTableSchema).max(50).default([]),
+  columns: z.array(AiSuggestedColumnSchema).max(300).default([]),
+  relations: z.array(AiSuggestedRelationSchema).max(100).default([]),
+  terms: z.array(AiSuggestedTermSchema).max(100).default([]),
+});
+export type AiSemanticSuggestionPayload = z.infer<typeof AiSemanticSuggestionPayloadSchema>;
+
+export const SemanticSuggestionUsageSummarySchema = z
+  .object({
+    usageAvailable: z.boolean(),
+    inputTokens: z.number().int().min(0).nullable(),
+    outputTokens: z.number().int().min(0).nullable(),
+    estimatedCost: z.string().nullable(),
+    currency: z.enum(['CNY', 'USD']),
+  })
+  .strict();
+export type SemanticSuggestionUsageSummary = z.infer<typeof SemanticSuggestionUsageSummarySchema>;
+
+const SemanticSuggestionCountsSchema = z
+  .object({
+    tables: z.number().int().min(0),
+    columns: z.number().int().min(0),
+    relations: z.number().int().min(0),
+    terms: z.number().int().min(0),
+  })
+  .strict();
+
+export const GenerateSemanticSuggestionsResponseSchema = z
+  .object({
+    dataSourceId: z.string().uuid(),
+    modelId: z.string().uuid(),
+    usageId: z.string().uuid(),
+    usage: SemanticSuggestionUsageSummarySchema,
+    createdCount: z.number().int().min(0),
+    updatedDraftCount: z.number().int().min(0),
+    skippedConfirmedCount: z.number().int().min(0),
+    skippedManualDraftCount: z.number().int().min(0),
+    rejectedOutOfScopeCount: z.number().int().min(0),
+    created: SemanticSuggestionCountsSchema,
+    updatedDrafts: SemanticSuggestionCountsSchema,
+    entries: z.array(ConfirmSemanticEntryTargetSchema),
+  })
+  .strict();
+export type GenerateSemanticSuggestionsResponse = z.infer<
+  typeof GenerateSemanticSuggestionsResponseSchema
+>;

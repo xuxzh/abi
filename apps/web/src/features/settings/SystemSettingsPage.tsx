@@ -42,6 +42,15 @@ interface FormDraft {
   forbiddenUsername: boolean;
   sessionTtlHours: string;
   retentionDays: string;
+  explorationMaxModelRows: string;
+  explorationMaxModelBytes: string;
+  explorationMaxModelCellChars: string;
+  explorationResultRetentionDays: string;
+  explorationExportMaxRows: string;
+  explorationExportMaxBytes: string;
+  explorationExportRateLimit: string;
+  agentMaxModelCallsPerTask: string;
+  agentMaxToolCallsPerTask: string;
 }
 
 function getSetting<K extends SystemSettingItem['key']>(
@@ -65,6 +74,33 @@ function responseToDraft(data: SystemSettingsResponse): FormDraft {
   const retention =
     getSetting(data.items, 'audit.retentionDays')?.value ??
     DEFAULT_SYSTEM_SETTINGS['audit.retentionDays'];
+  const explorationMaxModelRows =
+    getSetting(data.items, 'exploration.maxModelRows')?.value ??
+    DEFAULT_SYSTEM_SETTINGS['exploration.maxModelRows'];
+  const explorationMaxModelBytes =
+    getSetting(data.items, 'exploration.maxModelBytes')?.value ??
+    DEFAULT_SYSTEM_SETTINGS['exploration.maxModelBytes'];
+  const explorationMaxModelCellChars =
+    getSetting(data.items, 'exploration.maxModelCellChars')?.value ??
+    DEFAULT_SYSTEM_SETTINGS['exploration.maxModelCellChars'];
+  const explorationResultRetentionDays =
+    getSetting(data.items, 'explorationResult.retentionDays')?.value ??
+    DEFAULT_SYSTEM_SETTINGS['explorationResult.retentionDays'];
+  const explorationExportMaxRows =
+    getSetting(data.items, 'exploration.exportMaxRows')?.value ??
+    DEFAULT_SYSTEM_SETTINGS['exploration.exportMaxRows'];
+  const explorationExportMaxBytes =
+    getSetting(data.items, 'exploration.exportMaxBytes')?.value ??
+    DEFAULT_SYSTEM_SETTINGS['exploration.exportMaxBytes'];
+  const explorationExportRateLimit =
+    getSetting(data.items, 'exploration.exportRateLimitPerUserPerMinute')?.value ??
+    DEFAULT_SYSTEM_SETTINGS['exploration.exportRateLimitPerUserPerMinute'];
+  const agentMaxModelCallsPerTask =
+    getSetting(data.items, 'agent.maxModelCallsPerTask')?.value ??
+    DEFAULT_SYSTEM_SETTINGS['agent.maxModelCallsPerTask'];
+  const agentMaxToolCallsPerTask =
+    getSetting(data.items, 'agent.maxToolCallsPerTask')?.value ??
+    DEFAULT_SYSTEM_SETTINGS['agent.maxToolCallsPerTask'];
 
   return {
     instanceName: name,
@@ -74,6 +110,15 @@ function responseToDraft(data: SystemSettingsResponse): FormDraft {
     forbiddenUsername: policy.forbiddenUsername,
     sessionTtlHours: String(sessionTtl),
     retentionDays: String(retention),
+    explorationMaxModelRows: String(explorationMaxModelRows),
+    explorationMaxModelBytes: String(explorationMaxModelBytes),
+    explorationMaxModelCellChars: String(explorationMaxModelCellChars),
+    explorationResultRetentionDays: String(explorationResultRetentionDays),
+    explorationExportMaxRows: String(explorationExportMaxRows),
+    explorationExportMaxBytes: String(explorationExportMaxBytes),
+    explorationExportRateLimit: String(explorationExportRateLimit),
+    agentMaxModelCallsPerTask: String(agentMaxModelCallsPerTask),
+    agentMaxToolCallsPerTask: String(agentMaxToolCallsPerTask),
   };
 }
 
@@ -143,6 +188,45 @@ function buildChangedItems(
       value: nextRetention,
       version: retentionRow.version,
     });
+  }
+
+  const numericMappings: Array<{
+    key:
+      | 'exploration.maxModelRows'
+      | 'exploration.maxModelBytes'
+      | 'exploration.maxModelCellChars'
+      | 'explorationResult.retentionDays'
+      | 'exploration.exportMaxRows'
+      | 'exploration.exportMaxBytes'
+      | 'exploration.exportRateLimitPerUserPerMinute'
+      | 'agent.maxModelCallsPerTask'
+      | 'agent.maxToolCallsPerTask';
+    raw: string;
+  }> = [
+    { key: 'exploration.maxModelRows', raw: draft.explorationMaxModelRows },
+    { key: 'exploration.maxModelBytes', raw: draft.explorationMaxModelBytes },
+    { key: 'exploration.maxModelCellChars', raw: draft.explorationMaxModelCellChars },
+    { key: 'explorationResult.retentionDays', raw: draft.explorationResultRetentionDays },
+    { key: 'exploration.exportMaxRows', raw: draft.explorationExportMaxRows },
+    { key: 'exploration.exportMaxBytes', raw: draft.explorationExportMaxBytes },
+    {
+      key: 'exploration.exportRateLimitPerUserPerMinute',
+      raw: draft.explorationExportRateLimit,
+    },
+    { key: 'agent.maxModelCallsPerTask', raw: draft.agentMaxModelCallsPerTask },
+    { key: 'agent.maxToolCallsPerTask', raw: draft.agentMaxToolCallsPerTask },
+  ];
+
+  for (const mapping of numericMappings) {
+    const row = getSetting(loaded.items, mapping.key);
+    const parsed = Number.parseInt(mapping.raw, 10);
+    if (row && parsed !== row.value) {
+      changes.push({
+        key: mapping.key,
+        value: parsed,
+        version: row.version,
+      });
+    }
   }
 
   return changes;
@@ -281,6 +365,35 @@ export function SystemSettingsPage() {
   const policyRow = getSetting(settingsQuery.data.items, 'security.passwordPolicy');
   const ttlRow = getSetting(settingsQuery.data.items, 'security.sessionTtlHours');
   const retentionRow = getSetting(settingsQuery.data.items, 'audit.retentionDays');
+  const maxModelRowsRow = getSetting(settingsQuery.data.items, 'exploration.maxModelRows');
+  const maxModelBytesRow = getSetting(settingsQuery.data.items, 'exploration.maxModelBytes');
+  const maxModelCellCharsRow = getSetting(
+    settingsQuery.data.items,
+    'exploration.maxModelCellChars',
+  );
+  const explorationRetentionRow = getSetting(
+    settingsQuery.data.items,
+    'explorationResult.retentionDays',
+  );
+  const exportMaxRowsRow = getSetting(settingsQuery.data.items, 'exploration.exportMaxRows');
+  const exportMaxBytesRow = getSetting(settingsQuery.data.items, 'exploration.exportMaxBytes');
+  const exportRateLimitRow = getSetting(
+    settingsQuery.data.items,
+    'exploration.exportRateLimitPerUserPerMinute',
+  );
+  const maxModelCallsRow = getSetting(settingsQuery.data.items, 'agent.maxModelCallsPerTask');
+  const maxToolCallsRow = getSetting(settingsQuery.data.items, 'agent.maxToolCallsPerTask');
+  const hasExplorationSettings = Boolean(
+    maxModelRowsRow ||
+      maxModelBytesRow ||
+      maxModelCellCharsRow ||
+      explorationRetentionRow ||
+      exportMaxRowsRow ||
+      exportMaxBytesRow ||
+      exportRateLimitRow ||
+      maxModelCallsRow ||
+      maxToolCallsRow,
+  );
 
   return (
     <Card>
@@ -510,6 +623,259 @@ export function SystemSettingsPage() {
               </p>
             </div>
           </section>
+
+          {hasExplorationSettings && (
+            <>
+              <Separator />
+
+              {/* Exploration & Egress Policy */}
+              <section className="space-y-4">
+                <div className="space-y-1">
+                  <h3 className="text-sm font-semibold">
+                    {t('settings:systemExplorationSection')}
+                  </h3>
+                  <p className="text-xs text-muted-foreground">
+                    {t('settings:systemExplorationHint')}
+                  </p>
+                </div>
+
+                <div className="grid gap-4 sm:grid-cols-2">
+                  {maxModelRowsRow && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <Label htmlFor="sys-exp-max-model-rows">
+                          {t('settings:systemMaxModelRowsLabel')}
+                        </Label>
+                        <Badge variant="outline">
+                          {t('settings:systemVersionLabel', { version: maxModelRowsRow.version })}
+                        </Badge>
+                      </div>
+                      <Input
+                        id="sys-exp-max-model-rows"
+                        type="number"
+                        min={1}
+                        max={500}
+                        value={draft.explorationMaxModelRows}
+                        disabled={!canWrite || saveMutation.isPending}
+                        onChange={(e) =>
+                          setDraft({ ...draft, explorationMaxModelRows: e.target.value })
+                        }
+                        required
+                      />
+                    </div>
+                  )}
+
+                  {maxModelBytesRow && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <Label htmlFor="sys-exp-max-model-bytes">
+                          {t('settings:systemMaxModelBytesLabel')}
+                        </Label>
+                        <Badge variant="outline">
+                          {t('settings:systemVersionLabel', { version: maxModelBytesRow.version })}
+                        </Badge>
+                      </div>
+                      <Input
+                        id="sys-exp-max-model-bytes"
+                        type="number"
+                        min={1024}
+                        max={65536}
+                        value={draft.explorationMaxModelBytes}
+                        disabled={!canWrite || saveMutation.isPending}
+                        onChange={(e) =>
+                          setDraft({ ...draft, explorationMaxModelBytes: e.target.value })
+                        }
+                        required
+                      />
+                    </div>
+                  )}
+
+                  {maxModelCellCharsRow && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <Label htmlFor="sys-exp-max-cell-chars">
+                          {t('settings:systemMaxModelCellCharsLabel')}
+                        </Label>
+                        <Badge variant="outline">
+                          {t('settings:systemVersionLabel', {
+                            version: maxModelCellCharsRow.version,
+                          })}
+                        </Badge>
+                      </div>
+                      <Input
+                        id="sys-exp-max-cell-chars"
+                        type="number"
+                        min={16}
+                        max={4096}
+                        value={draft.explorationMaxModelCellChars}
+                        disabled={!canWrite || saveMutation.isPending}
+                        onChange={(e) =>
+                          setDraft({ ...draft, explorationMaxModelCellChars: e.target.value })
+                        }
+                        required
+                      />
+                    </div>
+                  )}
+
+                  {explorationRetentionRow && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <Label htmlFor="sys-exp-retention-days">
+                          {t('settings:systemExplorationRetentionDaysLabel')}
+                        </Label>
+                        <Badge variant="outline">
+                          {t('settings:systemVersionLabel', {
+                            version: explorationRetentionRow.version,
+                          })}
+                        </Badge>
+                      </div>
+                      <Input
+                        id="sys-exp-retention-days"
+                        type="number"
+                        min={1}
+                        max={90}
+                        value={draft.explorationResultRetentionDays}
+                        disabled={!canWrite || saveMutation.isPending}
+                        onChange={(e) =>
+                          setDraft({ ...draft, explorationResultRetentionDays: e.target.value })
+                        }
+                        required
+                      />
+                    </div>
+                  )}
+
+                  {exportMaxRowsRow && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <Label htmlFor="sys-exp-export-max-rows">
+                          {t('settings:systemExportMaxRowsLabel')}
+                        </Label>
+                        <Badge variant="outline">
+                          {t('settings:systemVersionLabel', { version: exportMaxRowsRow.version })}
+                        </Badge>
+                      </div>
+                      <Input
+                        id="sys-exp-export-max-rows"
+                        type="number"
+                        min={100}
+                        max={10000}
+                        value={draft.explorationExportMaxRows}
+                        disabled={!canWrite || saveMutation.isPending}
+                        onChange={(e) =>
+                          setDraft({ ...draft, explorationExportMaxRows: e.target.value })
+                        }
+                        required
+                      />
+                    </div>
+                  )}
+
+                  {exportMaxBytesRow && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <Label htmlFor="sys-exp-export-max-bytes">
+                          {t('settings:systemExportMaxBytesLabel')}
+                        </Label>
+                        <Badge variant="outline">
+                          {t('settings:systemVersionLabel', {
+                            version: exportMaxBytesRow.version,
+                          })}
+                        </Badge>
+                      </div>
+                      <Input
+                        id="sys-exp-export-max-bytes"
+                        type="number"
+                        min={65536}
+                        max={52428800}
+                        value={draft.explorationExportMaxBytes}
+                        disabled={!canWrite || saveMutation.isPending}
+                        onChange={(e) =>
+                          setDraft({ ...draft, explorationExportMaxBytes: e.target.value })
+                        }
+                        required
+                      />
+                    </div>
+                  )}
+
+                  {exportRateLimitRow && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <Label htmlFor="sys-exp-export-rate-limit">
+                          {t('settings:systemExportRateLimitLabel')}
+                        </Label>
+                        <Badge variant="outline">
+                          {t('settings:systemVersionLabel', {
+                            version: exportRateLimitRow.version,
+                          })}
+                        </Badge>
+                      </div>
+                      <Input
+                        id="sys-exp-export-rate-limit"
+                        type="number"
+                        min={1}
+                        max={60}
+                        value={draft.explorationExportRateLimit}
+                        disabled={!canWrite || saveMutation.isPending}
+                        onChange={(e) =>
+                          setDraft({ ...draft, explorationExportRateLimit: e.target.value })
+                        }
+                        required
+                      />
+                    </div>
+                  )}
+
+                  {maxModelCallsRow && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <Label htmlFor="sys-agent-max-model-calls">
+                          {t('settings:systemMaxModelCallsLabel')}
+                        </Label>
+                        <Badge variant="outline">
+                          {t('settings:systemVersionLabel', { version: maxModelCallsRow.version })}
+                        </Badge>
+                      </div>
+                      <Input
+                        id="sys-agent-max-model-calls"
+                        type="number"
+                        min={1}
+                        max={20}
+                        value={draft.agentMaxModelCallsPerTask}
+                        disabled={!canWrite || saveMutation.isPending}
+                        onChange={(e) =>
+                          setDraft({ ...draft, agentMaxModelCallsPerTask: e.target.value })
+                        }
+                        required
+                      />
+                    </div>
+                  )}
+
+                  {maxToolCallsRow && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <Label htmlFor="sys-agent-max-tool-calls">
+                          {t('settings:systemMaxToolCallsLabel')}
+                        </Label>
+                        <Badge variant="outline">
+                          {t('settings:systemVersionLabel', { version: maxToolCallsRow.version })}
+                        </Badge>
+                      </div>
+                      <Input
+                        id="sys-agent-max-tool-calls"
+                        type="number"
+                        min={0}
+                        max={50}
+                        value={draft.agentMaxToolCallsPerTask}
+                        disabled={!canWrite || saveMutation.isPending}
+                        onChange={(e) =>
+                          setDraft({ ...draft, agentMaxToolCallsPerTask: e.target.value })
+                        }
+                        required
+                      />
+                    </div>
+                  )}
+                </div>
+              </section>
+            </>
+          )}
 
           {canWrite && (
             <div className="flex justify-end pt-2">

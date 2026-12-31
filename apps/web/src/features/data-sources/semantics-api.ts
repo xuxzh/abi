@@ -1,14 +1,19 @@
 import {
+  AvailableModelCatalogResponseSchema,
   ConfirmSemanticEntriesResponseSchema,
+  GenerateSemanticSuggestionsResponseSchema,
   SemanticCatalogManageResponseSchema,
   SemanticColumnEntrySchema,
   SemanticRelationEntrySchema,
   SemanticTableEntrySchema,
   SemanticTermEntrySchema,
+  type AvailableModelCatalogResponse,
   type ConfirmSemanticEntriesRequest,
   type ConfirmSemanticEntriesResponse,
   type CreateSemanticRelationRequest,
   type CreateSemanticTermRequest,
+  type GenerateSemanticSuggestionsRequest,
+  type GenerateSemanticSuggestionsResponse,
   type SemanticCatalogManageResponse,
   type SemanticColumnEntry,
   type SemanticRelationEntry,
@@ -24,6 +29,36 @@ import { fetchApiData } from '@/lib/http';
 
 export function dataSourceSemanticsQueryKey(dataSourceId: string) {
   return ['data-sources', 'semantics', dataSourceId] as const;
+}
+
+export function semanticSuggestionModelsQueryKey(dataSourceId: string) {
+  return ['data-sources', 'semantics', dataSourceId, 'models'] as const;
+}
+
+export async function fetchSemanticSuggestionModels(
+  dataSourceId: string,
+  signal?: AbortSignal,
+): Promise<AvailableModelCatalogResponse> {
+  return fetchApiData(
+    `/api/v1/data-sources/${dataSourceId}/semantics/models`,
+    AvailableModelCatalogResponseSchema,
+    { method: 'GET', signal },
+  );
+}
+
+export async function generateSemanticSuggestions(
+  dataSourceId: string,
+  input: GenerateSemanticSuggestionsRequest,
+): Promise<GenerateSemanticSuggestionsResponse> {
+  return fetchApiData(
+    `/api/v1/data-sources/${dataSourceId}/semantics/suggestions`,
+    GenerateSemanticSuggestionsResponseSchema,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    },
+  );
 }
 
 const DeleteSemanticEntryResponseSchema = z
