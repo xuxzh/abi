@@ -2,14 +2,20 @@ import {
   CreateDataSourceRequestSchema,
   DataSourceListQuerySchema,
   TestDataSourceConnectionRequestSchema,
+  UpdateApprovedScopeRequestSchema,
   UpdateDataSourceRequestSchema,
+  type ApprovedScopeResponse,
   type CreateDataSourceRequest,
+  type DataSourceCatalogResponse,
   type DataSourceListQuery,
   type DataSourceListResponse,
   type DataSourceSummary,
   type DialectListResponse,
+  type RawSchemaWithScopeResponse,
+  type SchemaSnapshot,
   type TestDataSourceConnectionRequest,
   type TestDataSourceConnectionResponse,
+  type UpdateApprovedScopeRequest,
   type UpdateDataSourceRequest,
 } from '@abi/shared';
 import {
@@ -23,6 +29,7 @@ import {
   Param,
   Patch,
   Post,
+  Put,
   Query,
   Req,
   Res,
@@ -34,6 +41,7 @@ import { buildMutationMeta } from '../core/http/mutation-meta.js';
 import { ZodValidationPipe } from '../core/http/zod-validation.pipe.js';
 import { AuthGuard, CurrentAuth, type AuthContext } from '../identity/index.js';
 import { AnyPermissionGuard, RequireAnyPermission } from './any-permission.guard.js';
+import { DataSourceSchemaService } from './data-source-schema.service.js';
 import {
   DataSourceRateLimitException,
   DataSourcesService,
@@ -49,6 +57,7 @@ export class DataSourcesController {
   constructor(
     @Inject(DialectRegistryService) private readonly dialectRegistry: DialectRegistryService,
     @Inject(DataSourcesService) private readonly dataSources: DataSourcesService,
+    @Inject(DataSourceSchemaService) private readonly dataSourceSchema: DataSourceSchemaService,
   ) {}
 
   @Get('dialects')
@@ -154,6 +163,80 @@ export class DataSourcesController {
     @Req() request: Request,
   ): Promise<DataSourceSummary> {
     return this.dataSources.setStatus(id, 'disabled', auth, buildMutationMeta(request));
+  }
+
+  @Post(':id/sync-schema')
+  @HttpCode(HttpStatus.OK)
+  @RequireAnyPermission('data_source.manage')
+  async syncSchema(
+    @Param('id', new ZodValidationPipe(UuidParamSchema)) id: string,
+    @CurrentAuth() auth: AuthContext,
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<SchemaSnapshot> {
+    const abortController = new AbortController();
+    const onClose = () => {
+      if (!response.writableEnded) {
+        abortController.abort();
+      }
+    };
+    request.on('aborted', onClose);
+    response.on('close', onClose);
+    try {
+      return await this.dataSourceSchema.syncSchema(
+        id,
+        auth,
+        buildMutationMeta(request),
+        abortController.signal,
+      );
+    } finally {
+      request.off('aborted', onClose);
+      response.off('close', onClose);
+    }
+  }
+
+  @Get(':id/schema/raw')
+  @RequireAnyPermission('data_source.manage')
+  async getRawSchema(
+    @Param('id', new ZodValidationPipe(UuidParamSchema)) id: string,
+    @CurrentAuth() auth: AuthContext,
+  ): Promise<RawSchemaWithScopeResponse> {
+    return this.dataSourceSchema.getRawSchemaWithScope(id, auth);
+  }
+
+  @Get(':id/approved-scope')
+  @RequireAnyPermission('data_source.manage')
+  async getApprovedScope(
+    @Param('id', new ZodValidationPipe(UuidParamSchema)) id: string,
+    @CurrentAuth() auth: AuthContext,
+  ): Promise<ApprovedScopeResponse> {
+    return this.dataSourceSchema.getApprovedScope(id, auth);
+  }
+
+  @Put(':id/approved-scope')
+  @RequireAnyPermission('data_source.manage')
+  async updateApprovedScope(
+    @Param('id', new ZodValidationPipe(UuidParamSchema)) id: string,
+    @Body(new ZodValidationPipe(UpdateApprovedScopeRequestSchema))
+    body: UpdateApprovedScopeRequest,
+    @CurrentAuth() auth: AuthContext,
+    @Req() request: Request,
+  ): Promise<ApprovedScopeResponse> {
+    return this.dataSourceSchema.updateApprovedScope(
+      id,
+      body,
+      auth,
+      buildMutationMeta(request),
+    );
+  }
+
+  @Get(':id/catalog')
+  @RequireAnyPermission('data_source.use')
+  async getCatalog(
+    @Param('id', new ZodValidationPipe(UuidParamSchema)) id: string,
+    @CurrentAuth() auth: AuthContext,
+  ): Promise<DataSourceCatalogResponse> {
+    return this.dataSourceSchema.getCatalog(id, auth);
   }
 
   @Delete(':id')

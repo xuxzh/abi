@@ -1,13 +1,20 @@
 import {
+  ApprovedScopeResponseSchema,
   DataSourceListResponseSchema,
   DataSourceSummarySchema,
   DialectListResponseSchema,
+  RawSchemaWithScopeResponseSchema,
+  SchemaSnapshotSchema,
   TestDataSourceConnectionResponseSchema,
+  type ApprovedScopeColumnRef,
+  type ApprovedScopeResponse,
   type CreateDataSourceRequest,
   type DataSourceListQuery,
   type DataSourceListResponse,
   type DataSourceSummary,
   type DialectCapabilities,
+  type RawSchemaWithScopeResponse,
+  type SchemaSnapshot,
   type TestDataSourceConnectionRequest,
   type TestDataSourceConnectionResponse,
   type UpdateDataSourceRequest,
@@ -20,6 +27,10 @@ export const DATA_SOURCE_DIALECTS_QUERY_KEY = ['data-sources', 'dialects'] as co
 
 export function dataSourcesListQueryKey(filters: Partial<DataSourceListQuery>) {
   return ['data-sources', 'list', filters] as const;
+}
+
+export function dataSourceRawSchemaQueryKey(dataSourceId: string) {
+  return ['data-sources', 'schema-raw', dataSourceId] as const;
 }
 
 const DeleteDataSourceResponseSchema = z
@@ -121,4 +132,35 @@ export async function testDataSourceConnection(
       signal,
     },
   );
+}
+
+export async function syncDataSourceSchema(
+  id: string,
+  signal?: AbortSignal,
+): Promise<SchemaSnapshot> {
+  return fetchApiData(`/api/v1/data-sources/${id}/sync-schema`, SchemaSnapshotSchema, {
+    method: 'POST',
+    signal,
+  });
+}
+
+export async function fetchRawSchemaWithScope(
+  id: string,
+  signal?: AbortSignal,
+): Promise<RawSchemaWithScopeResponse> {
+  return fetchApiData(`/api/v1/data-sources/${id}/schema/raw`, RawSchemaWithScopeResponseSchema, {
+    method: 'GET',
+    signal,
+  });
+}
+
+export async function updateApprovedScope(
+  id: string,
+  columns: ApprovedScopeColumnRef[],
+): Promise<ApprovedScopeResponse> {
+  return fetchApiData(`/api/v1/data-sources/${id}/approved-scope`, ApprovedScopeResponseSchema, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ columns }),
+  });
 }

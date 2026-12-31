@@ -25,6 +25,21 @@ export {
   type DataSourceSecretContext,
   type EncryptedDataSourceSecret,
 } from './data-source-secret.crypto.js';
+export {
+  DataSourceSchemaService,
+  compareApprovedScopeWithSnapshot,
+  computeSchemaFingerprint,
+  diffApprovedScope,
+  normalizeApprovedScopeRefs,
+  projectActiveCatalogTables,
+  scopeRefKey,
+  snapshotTableKey,
+  validateApprovedScopeSelection,
+  type ApprovedActiveCatalogProjection,
+  type ApprovedScopeComparison,
+  type ApprovedScopeDiff,
+  type ApprovedScopeRowInput,
+} from './data-source-schema.service.js';
 export { DataSourceSecretService } from './data-source-secret.service.js';
 export {
   toDataSourceSummary,

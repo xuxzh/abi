@@ -26,6 +26,7 @@ import { useAuthStore } from '@/stores/auth-store';
 import { useUiStore } from '@/stores/ui-store';
 import { DataSourceAccessGrantsTab } from './DataSourceAccessGrantsTab';
 import { DataSourceForm } from './DataSourceForm';
+import { DataSourceSchemaScopeTab } from './DataSourceSchemaScopeTab';
 import {
   DATA_SOURCES_QUERY_KEY,
   DATA_SOURCE_DIALECTS_QUERY_KEY,
@@ -40,7 +41,7 @@ import {
 const SELECT_CLASS_NAME =
   'flex h-9 w-full rounded-sm border border-input bg-card px-3 py-1 text-sm text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50';
 
-type DetailTabId = 'connection' | 'grants';
+type DetailTabId = 'connection' | 'scope' | 'grants';
 
 function extractErrorMessage(error: unknown): string {
   if (error instanceof ApiClientError) {
@@ -153,11 +154,13 @@ export function DataSourcesPage({ headerActions }: DataSourcesPageProps = {}) {
     return <Badge variant="secondary">{t('dataSources:statusUnverified')}</Badge>;
   }
 
-  // Keep detail tab list explicit so M2-5 can add the "scope" tab cleanly.
   const detailTabs: Array<{ id: DetailTabId; label: string }> = [
     { id: 'connection', label: t('dataSources:tabConnection') },
     ...(effectiveSelected?.canManage
-      ? [{ id: 'grants' as const, label: t('dataSources:tabGrants') }]
+      ? [
+          { id: 'scope' as const, label: t('dataSources:tabScope') },
+          { id: 'grants' as const, label: t('dataSources:tabGrants') },
+        ]
       : []),
   ];
 
@@ -530,6 +533,8 @@ export function DataSourcesPage({ headerActions }: DataSourcesPageProps = {}) {
                       </dl>
                     </div>
                   )
+                ) : effectiveTab === 'scope' ? (
+                  <DataSourceSchemaScopeTab dataSource={effectiveSelected} />
                 ) : (
                   <DataSourceAccessGrantsTab
                     dataSourceId={effectiveSelected.id}
