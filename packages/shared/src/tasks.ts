@@ -1,0 +1,149 @@
+import { z } from 'zod';
+
+export const TASK_STATUSES = [
+  'accepted',
+  'running',
+  'cancelling',
+  'succeeded',
+  'failed',
+  'cancelled',
+  'interrupted',
+] as const;
+export const TaskStatusSchema = z.enum(TASK_STATUSES);
+export type TaskStatus = z.infer<typeof TaskStatusSchema>;
+
+export const ACTIVE_TASK_STATUSES = ['accepted', 'running', 'cancelling'] as const;
+export type ActiveTaskStatus = (typeof ACTIVE_TASK_STATUSES)[number];
+
+export const TERMINAL_TASK_STATUSES = [
+  'succeeded',
+  'failed',
+  'cancelled',
+  'interrupted',
+] as const;
+export type TerminalTaskStatus = (typeof TERMINAL_TASK_STATUSES)[number];
+
+export const TASK_ACTIONS = ['send', 'regenerate', 'continue'] as const;
+export const TaskActionSchema = z.enum(TASK_ACTIONS);
+export type TaskAction = z.infer<typeof TaskActionSchema>;
+
+export const TASK_HISTORY_MODES = ['default', 'include_history', 'current_turn_only'] as const;
+export const TaskHistoryModeSchema = z.enum(TASK_HISTORY_MODES);
+export type TaskHistoryMode = z.infer<typeof TaskHistoryModeSchema>;
+
+export const TASK_TERMINATION_CATEGORIES = [
+  'normal',
+  'user_cancel',
+  'restart',
+  'network',
+  'security',
+  'error',
+] as const;
+export const TaskTerminationCategorySchema = z.enum(TASK_TERMINATION_CATEGORIES);
+export type TaskTerminationCategory = z.infer<typeof TaskTerminationCategorySchema>;
+
+export const TASK_MESSAGE_ROLES = ['user', 'assistant'] as const;
+export const TaskMessageRoleSchema = z.enum(TASK_MESSAGE_ROLES);
+export type TaskMessageRole = z.infer<typeof TaskMessageRoleSchema>;
+
+export const TASK_MESSAGE_STATUSES = [
+  'pending',
+  'streaming',
+  'completed',
+  'partial',
+  'hidden',
+  'failed',
+] as const;
+export const TaskMessageStatusSchema = z.enum(TASK_MESSAGE_STATUSES);
+export type TaskMessageStatus = z.infer<typeof TaskMessageStatusSchema>;
+
+export const TASK_ALLOWED_TRANSITIONS: Record<TaskStatus, readonly TaskStatus[]> = {
+  accepted: ['running', 'cancelled', 'failed', 'interrupted'],
+  running: ['succeeded', 'failed', 'cancelling', 'interrupted'],
+  cancelling: ['cancelled', 'interrupted'],
+  succeeded: [],
+  failed: [],
+  cancelled: [],
+  interrupted: [],
+};
+
+const ACTIVE_STATUS_SET = new Set<string>(ACTIVE_TASK_STATUSES);
+const TERMINAL_STATUS_SET = new Set<string>(TERMINAL_TASK_STATUSES);
+
+export function isActiveTaskStatus(status: TaskStatus): status is ActiveTaskStatus {
+  return ACTIVE_STATUS_SET.has(status);
+}
+
+export function isTerminalTaskStatus(status: TaskStatus): status is TerminalTaskStatus {
+  return TERMINAL_STATUS_SET.has(status);
+}
+
+export function canTransitionTaskStatus(from: TaskStatus, to: TaskStatus): boolean {
+  return TASK_ALLOWED_TRANSITIONS[from].includes(to);
+}
+
+export const TASK_REQUEST_FINGERPRINT_VERSION = 1;
+export const TASK_MAX_ACTIVE_PER_USER = 2;
+export const TASK_MAX_ACTIVE_GLOBAL = 8;
+export const TASK_MAX_ACTIVE_PER_CONVERSATION = 1;
+export const TASK_RATE_LIMIT_PER_USER_PER_MINUTE = 20;
+export const TASK_MAX_INPUT_BYTES = 32 * 1024;
+export const TASK_MAX_OUTPUT_TOKENS = 4096;
+export const TASK_MAX_MODEL_CALLS = 6;
+export const TASK_MAX_TOOL_CALLS = 10;
+export const TASK_TIMEOUT_MS = 180_000;
+export const TASK_RATE_LIMIT_SCOPE = 'task_admission';
+
+const utf8Encoder = new TextEncoder();
+
+export const SubmitTaskRequestSchema = z
+  .object({
+    clientRequestId: z.string().uuid(),
+    // Preserve optional vs explicit values so the versioned request fingerprint
+    // distinguishes omission from explicit choices or explicit clears (null).
+    action: TaskActionSchema.optional(),
+    content: z.string().min(1),
+    modelId: z.string().uuid().nullable().optional(),
+    skillId: z.string().min(1).max(64).nullable().optional(),
+    historyMode: TaskHistoryModeSchema.optional(),
+    relatedTaskId: z.string().uuid().nullable().optional(),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    if (value.content.trim().length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['content'],
+        message: 'Task content must not be empty or whitespace-only',
+      });
+    }
+    if (utf8Encoder.encode(value.content).byteLength > TASK_MAX_INPUT_BYTES) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['content'],
+        message: `Task content must not exceed ${TASK_MAX_INPUT_BYTES} UTF-8 bytes`,
+      });
+    }
+  });
+export type SubmitTaskRequest = z.infer<typeof SubmitTaskRequestSchema>;
+
+export const TaskReceiptSchema = z
+  .object({
+    conversationId: z.string().uuid(),
+    clientRequestId: z.string().uuid(),
+    taskId: z.string().uuid(),
+    acceptedAt: z.string(),
+    status: TaskStatusSchema,
+    action: TaskActionSchema,
+    reasonCode: z.string().nullable(),
+  })
+  .strict();
+export type TaskReceipt = z.infer<typeof TaskReceiptSchema>;
+
+export const SubmitTaskResponseSchema = z
+  .object({
+    receipt: TaskReceiptSchema,
+    replayed: z.boolean(),
+  })
+  .strict();
+export type SubmitTaskResponse = z.infer<typeof SubmitTaskResponseSchema>;

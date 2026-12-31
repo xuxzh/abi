@@ -1,0 +1,830 @@
+import {
+  TASK_MAX_ACTIVE_GLOBAL,
+  TASK_MAX_ACTIVE_PER_USER,
+  TASK_MAX_MODEL_CALLS,
+  TASK_MAX_OUTPUT_TOKENS,
+  TASK_MAX_TOOL_CALLS,
+  TASK_RATE_LIMIT_PER_USER_PER_MINUTE,
+  TASK_RATE_LIMIT_SCOPE,
+  TASK_TIMEOUT_MS,
+  canTransitionTaskStatus,
+  type ModelCurrency,
+  type ModelProviderProtocol,
+  type SubmitTaskRequest,
+  type SubmitTaskResponse,
+  type TaskAction,
+  type TaskReceipt,
+  type TaskStatus,
+  type TaskTerminationCategory,
+} from '@abi/shared';
+import {
+  BadRequestException,
+  ConflictException,
+  HttpException,
+  HttpStatus,
+  Inject,
+  Injectable,
+  Logger,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
+import type { EntityManager } from 'typeorm';
+import { CLOCK, type Clock } from '../core/clock/clock.js';
+import { PlatformDatabaseService } from '../core/database/platform-database.service.js';
+import type { MutationAuditMeta } from '../core/http/mutation-meta.js';
+import type { AuthContext } from '../identity/index.js';
+import { getNaturalMinuteWindow } from '../models/model-probe-rate-limiter.service.js';
+import { AuditWriteService } from '../system/audit/audit-write.service.js';
+import { computeTaskRequestFingerprint } from './task-fingerprint.js';
+
+/** Transaction-scoped PG advisory lock key ('ABI3') serializing user/global active-task checks. */
+const TASK_ADMISSION_CONCURRENCY_LOCK_KEY = 0x41424933;
+
+export const TASK_DISPATCHER = Symbol('TASK_DISPATCHER');
+
+export interface TaskDispatcher {
+  dispatch(taskId: string): void | Promise<void>;
+}
+
+interface ConversationLockRow {
+  id: string;
+  owner_user_id: string;
+  status: 'active' | 'archived';
+}
+
+interface TaskRow {
+  id: string;
+  conversation_id: string;
+  owner_user_id: string;
+  client_request_id: string;
+  request_fingerprint_version: number;
+  request_fingerprint: string;
+  action: TaskAction;
+  status: TaskStatus;
+  reason_code: string | null;
+  termination_category: TaskTerminationCategory | null;
+  execution_id: string | null;
+  next_event_seq: number;
+  accepted_at: Date | string;
+}
+
+interface AuthorizedModelRow {
+  id: string;
+  provider_id: string;
+  provider_name: string;
+  provider_protocol: ModelProviderProtocol;
+  provider_config_version: number;
+  model_config_version: number;
+  upstream_model_id: string;
+  display_name: string;
+  context_window_tokens: number;
+  max_output_tokens: number;
+  currency: ModelCurrency;
+  input_price_per_million: string | null;
+  output_price_per_million: string | null;
+  cache_read_price_per_million: string | null;
+  cache_write_price_per_million: string | null;
+}
+
+export interface ClaimedTask {
+  readonly taskId: string;
+  readonly conversationId: string;
+  readonly ownerUserId: string;
+  readonly clientRequestId: string;
+  readonly executionId: string;
+  readonly status: TaskStatus;
+}
+
+export interface TransitionTaskInput {
+  readonly taskId: string;
+  readonly executionId: string;
+  readonly expectedStatus: TaskStatus;
+  readonly nextStatus: TaskStatus;
+  readonly reasonCode?: string | null;
+  readonly terminationCategory?: TaskTerminationCategory | null;
+  readonly eventType?: string;
+  readonly eventPayload?: Record<string, unknown>;
+}
+
+class CrossUserDeniedError extends Error {
+  constructor(
+    readonly conversationId: string,
+    readonly attemptedAction: 'task.submit' | 'receipt.read',
+  ) {
+    super('Cross-user conversation access denied');
+  }
+}
+
+function toIsoString(value: Date | string): string {
+  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+}
+
+function toTaskReceipt(row: TaskRow): TaskReceipt {
+  return {
+    conversationId: row.conversation_id,
+    clientRequestId: row.client_request_id,
+    taskId: row.id,
+    acceptedAt: toIsoString(row.accepted_at),
+    status: row.status,
+    action: row.action,
+    reasonCode: row.reason_code,
+  };
+}
+
+function extractRows<T>(result: unknown): T[] {
+  if (!Array.isArray(result)) {
+    return [];
+  }
+  if (result.length === 2 && Array.isArray(result[0]) && typeof result[1] === 'number') {
+    return result[0] as T[];
+  }
+  return result as T[];
+}
+
+@Injectable()
+export class TaskAdmissionService {
+  private readonly logger = new Logger(TaskAdmissionService.name);
+
+  constructor(
+    @Inject(PlatformDatabaseService) private readonly db: PlatformDatabaseService,
+    @Inject(AuditWriteService) private readonly audit: AuditWriteService,
+    @Inject(CLOCK) private readonly clock: Clock,
+    @Optional() @Inject(TASK_DISPATCHER) private readonly dispatcher?: TaskDispatcher,
+  ) {}
+
+  async submitTask(
+    auth: AuthContext,
+    conversationId: string,
+    input: SubmitTaskRequest,
+    meta: MutationAuditMeta,
+  ): Promise<SubmitTaskResponse> {
+    const fingerprint = computeTaskRequestFingerprint(input);
+    const now = this.clock.now();
+
+    let result: SubmitTaskResponse;
+    try {
+      result = await this.db.runInTransaction(async (manager) => {
+        // 1. Lock the conversation row first (fixed lock order prevents deadlocks).
+        const convRows = (await manager.query(
+          `SELECT id, owner_user_id, status
+           FROM abi_agent_conversation
+           WHERE id = $1
+           FOR UPDATE`,
+          [conversationId],
+        )) as ConversationLockRow[];
+
+        const conv = convRows[0];
+        if (!conv) {
+          throw new NotFoundException({
+            errorCode: 'NOT_FOUND',
+            messageKey: 'conversation.notFound',
+          });
+        }
+        if (conv.owner_user_id !== auth.userId) {
+          throw new CrossUserDeniedError(conversationId, 'task.submit');
+        }
+
+        // 2. Check idempotency key BEFORE conversation status, model eligibility, or budgets.
+        const existingRows = (await manager.query(
+          `SELECT
+             id,
+             conversation_id,
+             owner_user_id,
+             client_request_id,
+             request_fingerprint_version,
+             request_fingerprint,
+             action,
+             status,
+             reason_code,
+             termination_category,
+             execution_id,
+             next_event_seq,
+             accepted_at
+           FROM abi_agent_task
+           WHERE conversation_id = $1 AND client_request_id = $2
+           LIMIT 1`,
+          [conversationId, input.clientRequestId],
+        )) as TaskRow[];
+
+        const existing = existingRows[0];
+        if (existing) {
+          const storedHash = existing.request_fingerprint.trim();
+          if (
+            existing.request_fingerprint_version !== fingerprint.version ||
+            storedHash !== fingerprint.hash
+          ) {
+            throw new ConflictException({
+              errorCode: 'CONFLICT',
+              messageKey: 'task.requestFingerprintMismatch',
+            });
+          }
+          return {
+            receipt: toTaskReceipt(existing),
+            replayed: true,
+          };
+        }
+
+        // 3. New request checks only: conversation must be active, model must be authorized & ready.
+        if (conv.status !== 'active') {
+          throw new ConflictException({
+            errorCode: 'CONFLICT',
+            messageKey: 'task.conversationArchived',
+          });
+        }
+
+        const resolvedModel = await this.resolveAuthorizedModel(
+          manager,
+          auth.userId,
+          input.modelId,
+        );
+
+        // 4. Serialize cross-conversation active-task quota checks with a transaction-scoped advisory lock.
+        await manager.query('SELECT pg_advisory_xact_lock($1)', [
+          TASK_ADMISSION_CONCURRENCY_LOCK_KEY,
+        ]);
+
+        const convActiveRows = (await manager.query(
+          `SELECT 1 AS active
+           FROM abi_agent_task
+           WHERE conversation_id = $1
+             AND status IN ('accepted', 'running', 'cancelling')
+           LIMIT 1`,
+          [conversationId],
+        )) as Array<{ active: number }>;
+
+        if (convActiveRows.length > 0) {
+          throw new ConflictException({
+            errorCode: 'TASK_ALREADY_ACTIVE',
+            messageKey: 'task.alreadyActive',
+          });
+        }
+
+        const userActiveRows = (await manager.query(
+          `SELECT COUNT(*)::int AS cnt
+           FROM abi_agent_task
+           WHERE owner_user_id = $1
+             AND status IN ('accepted', 'running', 'cancelling')`,
+          [auth.userId],
+        )) as Array<{ cnt: number }>;
+
+        if (Number(userActiveRows[0]?.cnt ?? 0) >= TASK_MAX_ACTIVE_PER_USER) {
+          throw new HttpException(
+            {
+              errorCode: 'RATE_LIMITED',
+              messageKey: 'task.userConcurrencyLimited',
+              retryAfterSeconds: 5,
+            },
+            HttpStatus.TOO_MANY_REQUESTS,
+          );
+        }
+
+        const globalActiveRows = (await manager.query(
+          `SELECT COUNT(*)::int AS cnt
+           FROM abi_agent_task
+           WHERE status IN ('accepted', 'running', 'cancelling')`,
+        )) as Array<{ cnt: number }>;
+
+        if (Number(globalActiveRows[0]?.cnt ?? 0) >= TASK_MAX_ACTIVE_GLOBAL) {
+          throw new HttpException(
+            {
+              errorCode: 'RATE_LIMITED',
+              messageKey: 'task.globalConcurrencyLimited',
+              retryAfterSeconds: 5,
+            },
+            HttpStatus.TOO_MANY_REQUESTS,
+          );
+        }
+
+        // 5. Consume one rate-limit token atomically inside the same transaction.
+        const { windowStart, retryAfterSeconds, expiresAt } = getNaturalMinuteWindow(now);
+        const bucketRows = (await manager.query(
+          `INSERT INTO abi_agent_rate_bucket (scope, subject_key, window_start, count, expires_at)
+           VALUES ($1, $2, $3, 1, $4)
+           ON CONFLICT (scope, subject_key, window_start) DO UPDATE
+           SET count = abi_agent_rate_bucket.count + 1
+           WHERE abi_agent_rate_bucket.count < $5
+           RETURNING count`,
+          [
+            TASK_RATE_LIMIT_SCOPE,
+            auth.userId,
+            windowStart.toISOString(),
+            expiresAt.toISOString(),
+            TASK_RATE_LIMIT_PER_USER_PER_MINUTE,
+          ],
+        )) as Array<{ count: number }>;
+
+        if (bucketRows.length === 0) {
+          throw new HttpException(
+            {
+              errorCode: 'RATE_LIMITED',
+              messageKey: 'task.rateLimited',
+              retryAfterSeconds,
+            },
+            HttpStatus.TOO_MANY_REQUESTS,
+          );
+        }
+
+        // 6. Freeze input & configuration snapshots and write task + user message + event atomically.
+        const effectiveAction: TaskAction = input.action ?? 'send';
+        const effectiveMaxOutputTokens = Math.min(
+          resolvedModel.max_output_tokens,
+          TASK_MAX_OUTPUT_TOKENS,
+        );
+
+        const inputSnapshot = {
+          action: effectiveAction,
+          explicitAction: input.action ?? null,
+          content: input.content,
+          modelIdSpecified: Object.prototype.hasOwnProperty.call(input, 'modelId'),
+          explicitModelId: input.modelId ?? null,
+          skillIdSpecified: Object.prototype.hasOwnProperty.call(input, 'skillId'),
+          explicitSkillId: input.skillId ?? null,
+          historyMode: input.historyMode ?? null,
+          relatedTaskId: input.relatedTaskId ?? null,
+        };
+
+        const configSnapshot = {
+          modelId: resolvedModel.id,
+          providerId: resolvedModel.provider_id,
+          providerName: resolvedModel.provider_name,
+          protocol: resolvedModel.provider_protocol,
+          upstreamModelId: resolvedModel.upstream_model_id,
+          displayName: resolvedModel.display_name,
+          providerConfigVersion: resolvedModel.provider_config_version,
+          modelConfigVersion: resolvedModel.model_config_version,
+          contextWindowTokens: resolvedModel.context_window_tokens,
+          maxOutputTokens: effectiveMaxOutputTokens,
+          currency: resolvedModel.currency,
+          inputPricePerMillion: resolvedModel.input_price_per_million,
+          outputPricePerMillion: resolvedModel.output_price_per_million,
+          cacheReadPricePerMillion: resolvedModel.cache_read_price_per_million,
+          cacheWritePricePerMillion: resolvedModel.cache_write_price_per_million,
+          budgets: {
+            maxModelCalls: TASK_MAX_MODEL_CALLS,
+            maxToolCalls: TASK_MAX_TOOL_CALLS,
+            maxOutputTokens: effectiveMaxOutputTokens,
+            timeoutMs: TASK_TIMEOUT_MS,
+          },
+          resolvedAt: now.toISOString(),
+        };
+
+        const insertedTasks = (await manager.query(
+          `INSERT INTO abi_agent_task (
+             conversation_id,
+             owner_user_id,
+             client_request_id,
+             request_fingerprint_version,
+             request_fingerprint,
+             action,
+             related_task_id,
+             status,
+             model_id,
+             provider_id,
+             skill_id,
+             input_snapshot,
+             config_snapshot,
+             next_event_seq,
+             accepted_at,
+             created_at,
+             updated_at
+           )
+           VALUES (
+             $1, $2, $3, $4, $5, $6, $7, 'accepted', $8, $9, $10, $11::jsonb, $12::jsonb, 2, $13, $13, $13
+           )
+           RETURNING
+             id,
+             conversation_id,
+             owner_user_id,
+             client_request_id,
+             request_fingerprint_version,
+             request_fingerprint,
+             action,
+             status,
+             reason_code,
+             termination_category,
+             execution_id,
+             next_event_seq,
+             accepted_at`,
+          [
+            conversationId,
+            auth.userId,
+            input.clientRequestId,
+            fingerprint.version,
+            fingerprint.hash,
+            effectiveAction,
+            input.relatedTaskId ?? null,
+            resolvedModel.id,
+            resolvedModel.provider_id,
+            input.skillId ?? null,
+            JSON.stringify(inputSnapshot),
+            JSON.stringify(configSnapshot),
+            now.toISOString(),
+          ],
+        )) as TaskRow[];
+
+        const task = insertedTasks[0]!;
+
+        const insertedMessages = (await manager.query(
+          `INSERT INTO abi_agent_message (
+             conversation_id,
+             task_id,
+             owner_user_id,
+             role,
+             status,
+             content,
+             covered_event_seq,
+             created_at,
+             updated_at
+           )
+           VALUES ($1, $2, $3, 'user', 'completed', $4, 1, $5, $5)
+           RETURNING id`,
+          [conversationId, task.id, auth.userId, input.content, now.toISOString()],
+        )) as Array<{ id: string }>;
+
+        const userMessageId = insertedMessages[0]!.id;
+
+        await manager.query(
+          `UPDATE abi_agent_task
+           SET user_message_id = $1
+           WHERE id = $2`,
+          [userMessageId, task.id],
+        );
+
+        await manager.query(
+          `INSERT INTO abi_agent_task_event (
+             conversation_id,
+             task_id,
+             seq,
+             event_type,
+             payload,
+             created_at
+           )
+           VALUES ($1, $2, 1, 'task.accepted', $3::jsonb, $4)`,
+          [
+            conversationId,
+            task.id,
+            JSON.stringify({
+              taskId: task.id,
+              conversationId,
+              clientRequestId: task.client_request_id,
+              action: effectiveAction,
+              userMessageId,
+              acceptedAt: toIsoString(task.accepted_at),
+            }),
+            now.toISOString(),
+          ],
+        );
+
+        await manager.query(
+          `UPDATE abi_agent_conversation
+           SET last_activity_at = $1, updated_at = $1
+           WHERE id = $2`,
+          [now.toISOString(), conversationId],
+        );
+
+        return {
+          receipt: toTaskReceipt(task),
+          replayed: false,
+        };
+      });
+    } catch (error) {
+      if (error instanceof CrossUserDeniedError) {
+        await this.auditCrossUserDenied(auth, error.conversationId, error.attemptedAction, meta);
+        throw new NotFoundException({
+          errorCode: 'NOT_FOUND',
+          messageKey: 'conversation.notFound',
+        });
+      }
+      throw error;
+    }
+
+    // 7. Dispatch ONLY after the PG transaction has committed.
+    if (!result.replayed && this.dispatcher) {
+      try {
+        await this.dispatcher.dispatch(result.receipt.taskId);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unknown dispatch error';
+        this.logger.error(`Post-commit task dispatch failed for ${result.receipt.taskId}: ${message}`);
+      }
+    }
+
+    return result;
+  }
+
+  async getReceipt(
+    auth: AuthContext,
+    conversationId: string,
+    clientRequestId: string,
+    meta: MutationAuditMeta,
+  ): Promise<TaskReceipt> {
+    const convRows = (await this.db.query(
+      `SELECT owner_user_id
+       FROM abi_agent_conversation
+       WHERE id = $1
+       LIMIT 1`,
+      [conversationId],
+    )) as Array<{ owner_user_id: string }>;
+
+    const conv = convRows[0];
+    if (!conv) {
+      throw new NotFoundException({
+        errorCode: 'NOT_FOUND',
+        messageKey: 'conversation.notFound',
+      });
+    }
+    if (conv.owner_user_id !== auth.userId) {
+      await this.auditCrossUserDenied(auth, conversationId, 'receipt.read', meta);
+      throw new NotFoundException({
+        errorCode: 'NOT_FOUND',
+        messageKey: 'conversation.notFound',
+      });
+    }
+
+    const taskRows = (await this.db.query(
+      `SELECT
+         id,
+         conversation_id,
+         owner_user_id,
+         client_request_id,
+         request_fingerprint_version,
+         request_fingerprint,
+         action,
+         status,
+         reason_code,
+         termination_category,
+         execution_id,
+         next_event_seq,
+         accepted_at
+       FROM abi_agent_task
+       WHERE conversation_id = $1 AND client_request_id = $2
+       LIMIT 1`,
+      [conversationId, clientRequestId],
+    )) as TaskRow[];
+
+    if (!taskRows[0]) {
+      throw new NotFoundException({
+        errorCode: 'NOT_FOUND',
+        messageKey: 'task.notFound',
+      });
+    }
+
+    return toTaskReceipt(taskRows[0]);
+  }
+
+  /**
+   * Atomically claims an `accepted` task for a single executor instance.
+   * Only the caller that successfully transitions `accepted -> running` gets a non-null result.
+   */
+  async claimTask(taskId: string, executionId: string): Promise<ClaimedTask | null> {
+    const nowIso = this.clock.now().toISOString();
+    const updated = extractRows<TaskRow>(
+      await this.db.query(
+        `UPDATE abi_agent_task
+         SET status = 'running',
+             execution_id = $2,
+             claimed_at = $3,
+             started_at = $3,
+             updated_at = $3
+         WHERE id = $1
+           AND status = 'accepted'
+         RETURNING
+           id,
+           conversation_id,
+           owner_user_id,
+           client_request_id,
+           request_fingerprint_version,
+           request_fingerprint,
+           action,
+           status,
+           reason_code,
+           termination_category,
+           execution_id,
+           next_event_seq,
+           accepted_at`,
+        [taskId, executionId, nowIso],
+      ),
+    );
+
+    const row = updated[0];
+    if (!row || !row.execution_id) {
+      return null;
+    }
+    return {
+      taskId: row.id,
+      conversationId: row.conversation_id,
+      ownerUserId: row.owner_user_id,
+      clientRequestId: row.client_request_id,
+      executionId: row.execution_id,
+      status: row.status,
+    };
+  }
+
+  /**
+   * Executes a guarded state transition verifying task ID, execution identity, expected status,
+   * and the ADR 0004 seven-state machine.
+   */
+  async transitionTask(input: TransitionTaskInput): Promise<TaskReceipt | null> {
+    if (!canTransitionTaskStatus(input.expectedStatus, input.nextStatus)) {
+      throw new ConflictException({
+        errorCode: 'CONFLICT',
+        messageKey: 'task.invalidTransition',
+      });
+    }
+
+    const isTerminal =
+      input.nextStatus === 'succeeded' ||
+      input.nextStatus === 'failed' ||
+      input.nextStatus === 'cancelled' ||
+      input.nextStatus === 'interrupted';
+    const isCancelling = input.nextStatus === 'cancelling';
+    const nowIso = this.clock.now().toISOString();
+
+    return this.db.runInTransaction(async (manager) => {
+      const updated = extractRows<TaskRow>(
+        await manager.query(
+          `UPDATE abi_agent_task
+           SET status = $4,
+               reason_code = COALESCE($5, reason_code),
+               termination_category = COALESCE($6, termination_category),
+               cancelling_at = CASE WHEN $7::boolean THEN $8::timestamptz ELSE cancelling_at END,
+               finished_at = CASE WHEN $9::boolean THEN $8::timestamptz ELSE finished_at END,
+               next_event_seq = CASE WHEN $10::boolean THEN next_event_seq + 1 ELSE next_event_seq END,
+               updated_at = $8
+           WHERE id = $1
+             AND execution_id = $2
+             AND status = $3
+           RETURNING
+             id,
+             conversation_id,
+             owner_user_id,
+             client_request_id,
+             request_fingerprint_version,
+             request_fingerprint,
+             action,
+             status,
+             reason_code,
+             termination_category,
+             execution_id,
+             next_event_seq,
+             accepted_at`,
+          [
+            input.taskId,
+            input.executionId,
+            input.expectedStatus,
+            input.nextStatus,
+            input.reasonCode ?? null,
+            input.terminationCategory ?? null,
+            isCancelling,
+            nowIso,
+            isTerminal,
+            Boolean(input.eventType),
+          ],
+        ),
+      );
+
+      const row = updated[0];
+      if (!row) {
+        return null;
+      }
+
+      if (input.eventType) {
+        const eventSeq = row.next_event_seq - 1;
+        await manager.query(
+          `INSERT INTO abi_agent_task_event (
+             conversation_id,
+             task_id,
+             seq,
+             event_type,
+             payload,
+             created_at
+           )
+           VALUES ($1, $2, $3, $4, $5::jsonb, $6)`,
+          [
+            row.conversation_id,
+            row.id,
+            eventSeq,
+            input.eventType,
+            JSON.stringify(input.eventPayload ?? { status: row.status }),
+            nowIso,
+          ],
+        );
+      }
+
+      return toTaskReceipt(row);
+    });
+  }
+
+  private async resolveAuthorizedModel(
+    manager: EntityManager,
+    userId: string,
+    explicitModelId: string | null | undefined,
+  ): Promise<AuthorizedModelRow> {
+    const baseSql = `
+      SELECT
+        m.id,
+        m.provider_id,
+        p.name AS provider_name,
+        p.protocol AS provider_protocol,
+        p.config_version AS provider_config_version,
+        m.config_version AS model_config_version,
+        m.upstream_model_id,
+        m.display_name,
+        m.context_window_tokens,
+        m.max_output_tokens,
+        m.currency,
+        m.input_price_per_million,
+        m.output_price_per_million,
+        m.cache_read_price_per_million,
+        m.cache_write_price_per_million
+      FROM abi_model m
+      INNER JOIN abi_model_provider p ON p.id = m.provider_id
+      WHERE p.status = 'active'
+        AND m.status = 'active'
+        AND m.text_ready = true
+        AND m.streaming_ready = true
+        AND EXISTS (
+          SELECT 1
+          FROM abi_resource_grant rg
+          INNER JOIN abi_role_member rm ON rm.role_id = rg.subject_id
+          WHERE rg.revoked_at IS NULL
+            AND rg.subject_type = 'role'
+            AND rg.resource_kind = 'model'
+            AND rg.action = 'use'
+            AND rg.resource_id = m.id::text
+            AND rm.user_id = $1
+        )`;
+
+    if (typeof explicitModelId === 'string') {
+      const rows = (await manager.query(`${baseSql} AND m.id = $2 LIMIT 1`, [
+        userId,
+        explicitModelId,
+      ])) as AuthorizedModelRow[];
+      if (!rows[0]) {
+        throw new ConflictException({
+          errorCode: 'CONFLICT',
+          messageKey: 'task.modelUnavailable',
+        });
+      }
+      return rows[0];
+    }
+
+    // No explicit model selected: check instance default, then single-candidate fallback.
+    const available = (await manager.query(
+      `${baseSql} ORDER BY m.display_name ASC, m.created_at DESC`,
+      [userId],
+    )) as AuthorizedModelRow[];
+
+    if (available.length === 0) {
+      throw new ConflictException({
+        errorCode: 'CONFLICT',
+        messageKey: 'task.modelUnavailable',
+      });
+    }
+
+    const defaultSetting = (await manager.query(
+      `SELECT value FROM abi_system_setting WHERE key = 'model.defaultModelId'`,
+    )) as Array<{ value: unknown }>;
+    const configuredDefaultId =
+      typeof defaultSetting[0]?.value === 'string' ? defaultSetting[0].value : null;
+
+    if (configuredDefaultId) {
+      const match = available.find((m) => m.id === configuredDefaultId);
+      if (match) {
+        return match;
+      }
+    }
+
+    if (available.length === 1) {
+      return available[0]!;
+    }
+
+    throw new BadRequestException({
+      errorCode: 'VALIDATION_ERROR',
+      messageKey: 'task.modelSelectionRequired',
+    });
+  }
+
+  private async auditCrossUserDenied(
+    auth: AuthContext,
+    conversationId: string,
+    attemptedAction: 'task.submit' | 'receipt.read',
+    meta: MutationAuditMeta,
+  ): Promise<void> {
+    await this.audit.recordOperationBestEffort({
+      actorUserId: auth.userId,
+      actorUsername: auth.username,
+      action: 'conversation.cross_user_access_denied',
+      resourceKind: 'conversation',
+      resourceId: conversationId,
+      outcome: 'denied',
+      httpMethod: meta.httpMethod,
+      httpPath: meta.httpPath,
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      detail: {
+        attemptedAction,
+        reasonCode: 'NOT_OWNER',
+      },
+    });
+  }
+}

@@ -63,6 +63,10 @@
       "types": "./dist/conversations.d.ts",
       "default": "./dist/conversations.js"
     },
+    "./tasks": {
+      "types": "./dist/tasks.d.ts",
+      "default": "./dist/tasks.js"
+    },
     "./models": {
       "types": "./dist/models.d.ts",
       "default": "./dist/models.js"

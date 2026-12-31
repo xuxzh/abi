@@ -1,5 +1,8 @@
 import { AccessLogEntity } from './access-log.entity.js';
 import { AgentConversationEntity } from './agent-conversation.entity.js';
+import { AgentMessageEntity } from './agent-message.entity.js';
+import { AgentTaskEventEntity } from './agent-task-event.entity.js';
+import { AgentTaskEntity } from './agent-task.entity.js';
 import { DataSourceApprovedColumnEntity } from './data-source-approved-column.entity.js';
 import { DataSourceSchemaSnapshotEntity } from './data-source-schema-snapshot.entity.js';
 import { DataSourceSecretEntity } from './data-source-secret.entity.js';
@@ -22,6 +25,9 @@ import { UserEntity } from './user.entity.js';
 export {
   AccessLogEntity,
   AgentConversationEntity,
+  AgentMessageEntity,
+  AgentTaskEntity,
+  AgentTaskEventEntity,
   DataSourceApprovedColumnEntity,
   DataSourceEntity,
   DataSourceSchemaSnapshotEntity,
@@ -60,6 +66,9 @@ export const PLATFORM_ENTITIES = [
   DataSourceSchemaSnapshotEntity,
   DataSourceApprovedColumnEntity,
   AgentConversationEntity,
+  AgentTaskEntity,
+  AgentMessageEntity,
+  AgentTaskEventEntity,
   ModelProviderEntity,
   ModelProviderSecretEntity,
   ModelEntity,
