@@ -71,6 +71,7 @@ import {
 import {
   EXPLORATION_SOURCES_QUERY_KEY,
   clearConfirmedContext,
+  dismissClarification,
   confirmedContextQueryKey,
   explorationSummaryQueryKey,
   fetchAuthorizedExplorationSources,
@@ -893,6 +894,17 @@ export function ConversationWorkbenchPage({
       next.add(clarificationId);
       return next;
     });
+    if (conversationId) {
+      void dismissClarification(conversationId, clarificationId)
+        .then(() => {
+          void queryClient.invalidateQueries({
+            queryKey: explorationSummaryQueryKey(conversationId),
+          });
+        })
+        .catch(() => {
+          // Best-effort persistence: optimistic local dismissal remains visible.
+        });
+    }
     draftInputRef.current?.focus();
   }
 

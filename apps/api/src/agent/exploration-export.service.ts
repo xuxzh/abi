@@ -6,6 +6,7 @@ import {
   SystemSettingValueSchemas,
   buildContentDispositionAttachment,
   buildExplorationMarkdownReport,
+  collectPresentationResultIds,
   serializeExplorationCsv,
   type AnalysisPresentation,
   type ApprovedScopeColumnRef,
@@ -126,21 +127,11 @@ interface ExportAuditContext {
   readonly reason?: string;
 }
 
-function collectPresentationResultIds(presentation: PresentationExportRow): string[] {
-  const ids = new Set<string>(
+function getPresentationResultIds(presentation: PresentationExportRow): string[] {
+  return collectPresentationResultIds(
+    Array.isArray(presentation.blocks) ? presentation.blocks : [],
     Array.isArray(presentation.validated_result_ids) ? presentation.validated_result_ids : [],
   );
-  const blocks = Array.isArray(presentation.blocks) ? presentation.blocks : [];
-  for (const block of blocks) {
-    if (block.type === 'kpi_cards') {
-      for (const item of block.items) {
-        ids.add(item.resultId);
-      }
-    } else {
-      ids.add(block.resultId);
-    }
-  }
-  return Array.from(ids);
 }
 
 @Injectable()
@@ -230,20 +221,6 @@ export class ExplorationExportService {
     await this.verifyResultForExport(auth, meta, row, now.getTime(), 'csv', null);
 
     const limits = await this.loadExportLimits();
-    await this.consumeRateBucketOrThrow(auth, meta, limits.rateLimitPerMinute, {
-      format: 'csv',
-      resourceKind: 'data_source',
-      resourceId: row.data_source_id,
-      dataSourceId: row.data_source_id,
-      taskId: row.task_id,
-      resultId: row.id,
-      presentationId: null,
-      rowCount: Number(row.row_count),
-      byteSize: 0,
-      truncated: Boolean(row.truncated),
-      formulaGuardAppliedCount: 0,
-    });
-
     const dataRows = Array.isArray(row.rows) ? row.rows : [];
     const columns = Array.isArray(row.columns) ? row.columns : [];
 
@@ -267,6 +244,20 @@ export class ExplorationExportService {
         messageKey: 'exploration.export.rowLimitExceeded',
       });
     }
+
+    await this.consumeRateBucketOrThrow(auth, meta, limits.rateLimitPerMinute, {
+      format: 'csv',
+      resourceKind: 'data_source',
+      resourceId: row.data_source_id,
+      dataSourceId: row.data_source_id,
+      taskId: row.task_id,
+      resultId: row.id,
+      presentationId: null,
+      rowCount: Number(row.row_count),
+      byteSize: 0,
+      truncated: Boolean(row.truncated),
+      formulaGuardAppliedCount: 0,
+    });
 
     const csv = serializeExplorationCsv({ columns, rows: dataRows });
     if (csv.byteSize > limits.maxBytes) {
@@ -447,11 +438,11 @@ export class ExplorationExportService {
     }
 
     const resultRows = presentation
-      ? await this.loadResultsByIds(collectPresentationResultIds(presentation))
+      ? await this.loadResultsByIds(getPresentationResultIds(presentation))
       : await this.loadResultsByTaskId(targetTaskId!, auth.userId);
 
     if (presentation) {
-      const expectedIds = collectPresentationResultIds(presentation);
+      const expectedIds = getPresentationResultIds(presentation);
       const foundIds = new Set(resultRows.map((r) => r.id));
       for (const expectedId of expectedIds) {
         if (!foundIds.has(expectedId)) {
@@ -527,34 +518,6 @@ export class ExplorationExportService {
       dataSourceIds.size === 1 ? Array.from(dataSourceIds)[0]! : null;
     const limits = await this.loadExportLimits();
 
-    await this.consumeRateBucketOrThrow(auth, meta, limits.rateLimitPerMinute, {
-      format: 'markdown',
-      resourceKind: primaryDataSourceId ? 'data_source' : 'conversation',
-      resourceId: primaryDataSourceId ?? conversationId,
-      dataSourceId: primaryDataSourceId,
-      dataSourceIds: Array.from(dataSourceIds),
-      taskId: targetTaskId,
-      resultId: resultRows.length === 1 ? resultRows[0]!.id : null,
-      presentationId: presentation?.id ?? null,
-      rowCount: 0,
-      byteSize: 0,
-      truncated: anyTruncated,
-      formulaGuardAppliedCount: 0,
-    });
-
-    const assistantMsgRows = targetTaskId
-      ? await this.db.query<{ content: string }>(
-          `SELECT content
-           FROM abi_agent_message
-           WHERE task_id = $1 AND role = 'assistant'
-           LIMIT 1`,
-          [targetTaskId],
-        )
-      : [];
-    const summaryText = assistantMsgRows[0]?.content
-      ? redactSensitiveText(assistantMsgRows[0].content)
-      : null;
-
     const { sections, estimatedRowCount } = buildMarkdownSections(presentation, resultRows, resultsById);
 
     if (estimatedRowCount > limits.maxRows) {
@@ -578,6 +541,34 @@ export class ExplorationExportService {
         messageKey: 'exploration.export.rowLimitExceeded',
       });
     }
+
+    await this.consumeRateBucketOrThrow(auth, meta, limits.rateLimitPerMinute, {
+      format: 'markdown',
+      resourceKind: primaryDataSourceId ? 'data_source' : 'conversation',
+      resourceId: primaryDataSourceId ?? conversationId,
+      dataSourceId: primaryDataSourceId,
+      dataSourceIds: Array.from(dataSourceIds),
+      taskId: targetTaskId,
+      resultId: resultRows.length === 1 ? resultRows[0]!.id : null,
+      presentationId: presentation?.id ?? null,
+      rowCount: estimatedRowCount,
+      byteSize: 0,
+      truncated: anyTruncated,
+      formulaGuardAppliedCount: 0,
+    });
+
+    const assistantMsgRows = targetTaskId
+      ? await this.db.query<{ content: string }>(
+          `SELECT content
+           FROM abi_agent_message
+           WHERE task_id = $1 AND role = 'assistant'
+           LIMIT 1`,
+          [targetTaskId],
+        )
+      : [];
+    const summaryText = assistantMsgRows[0]?.content
+      ? redactSensitiveText(assistantMsgRows[0].content)
+      : null;
 
     const queries: MarkdownQueryDisclosure[] = resultRows.map((row) => ({
       dataSourceName: row.data_source_name,

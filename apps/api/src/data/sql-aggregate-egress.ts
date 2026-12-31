@@ -980,12 +980,21 @@ class EgressAnalyzer {
           (firstInner.upper === 'SELECT' || firstInner.upper === 'WITH')
         ) {
           const subAnalyzer = new EgressAnalyzer(innerTokens, this.index, this.dataSourcePolicy);
-          subAnalyzer.parseQueryExpression(ctes, frame, false);
+          const subRes = subAnalyzer.parseQueryExpression(ctes, frame, false);
           for (const col of subAnalyzer.blockedColumns) {
             this.blockedColumns.add(col);
           }
           for (const reason of subAnalyzer.blockedReasons) {
             this.blockedReasons.add(reason);
+          }
+          for (const binding of subRes.outputBindings) {
+            referencedCols.push(...binding.sourceColumns);
+            if (insideMinMax && this.dataSourcePolicy === 'controlled_aggregate') {
+              this.recordBlocked(binding.sourceColumns, 'blocked_in_minmax');
+            }
+          }
+          if (!insideAggregate) {
+            hasUnaggregatedColumn = true;
           }
           i = endIdx + 1;
           continue;
@@ -1093,13 +1102,37 @@ class EgressAnalyzer {
 
         const isAggFn = AGGREGATE_FUNCTIONS.has(fnUpper) && !isWindowCall;
         const isMinMaxFn = MINMAX_FUNCTIONS.has(fnUpper);
-        const argRes = this.analyzeExpressionTokens(
-          argTokens,
-          ctes,
-          frame,
-          insideAggregate || isAggFn,
-          insideMinMax || isMinMaxFn,
-        );
+        const firstArg = argTokens[0];
+        const argRes: ExprAnalysis =
+          firstArg &&
+          firstArg.kind === 'word' &&
+          (firstArg.upper === 'SELECT' || firstArg.upper === 'WITH')
+            ? (() => {
+                const subAnalyzer = new EgressAnalyzer(argTokens, this.index, this.dataSourcePolicy);
+                const subRes = subAnalyzer.parseQueryExpression(ctes, frame, false);
+                for (const col of subAnalyzer.blockedColumns) {
+                  this.blockedColumns.add(col);
+                }
+                for (const reason of subAnalyzer.blockedReasons) {
+                  this.blockedReasons.add(reason);
+                }
+                const subRefs: ColumnEgressRef[] = [];
+                for (const binding of subRes.outputBindings) {
+                  subRefs.push(...binding.sourceColumns);
+                }
+                return {
+                  hasTopLevelAggregate: false,
+                  hasUnaggregatedColumn: !(insideAggregate || isAggFn),
+                  referencedCols: subRefs,
+                };
+              })()
+            : this.analyzeExpressionTokens(
+                argTokens,
+                ctes,
+                frame,
+                insideAggregate || isAggFn,
+                insideMinMax || isMinMaxFn,
+              );
 
         if (isMinMaxFn && this.dataSourcePolicy === 'controlled_aggregate') {
           this.recordBlocked(argRes.referencedCols, 'blocked_in_minmax');

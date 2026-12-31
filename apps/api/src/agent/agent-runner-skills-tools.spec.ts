@@ -266,7 +266,11 @@ function createRunnerHarness(options: {
     return originalQuery(sql, params);
   });
 
-  const authorization = { hasPermissions: vi.fn(async () => true) };
+  const authorization = {
+    hasPermissions: vi.fn(async () => true),
+    hasResourceAccess: vi.fn(async () => true),
+    getEffectivePermissions: vi.fn(async () => ['chat.use'] as const),
+  };
   const secrets = {
     loadDecryptedSecret: vi.fn(async () => null),
     loadDecryptedExtraHeaders: vi.fn(async () => ({})),

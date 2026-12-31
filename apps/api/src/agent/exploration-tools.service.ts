@@ -1,15 +1,17 @@
+import { randomUUID } from 'node:crypto';
 import {
+  AnalysisBlockSchema,
   CreateAnalysisPresentationInputSchema,
   EXPLORATION_CHART_TYPES,
   EXPLORATION_RESULT_DEFAULT_MAX_ROWS,
   EXPLORATION_RESULT_MAX_ROWS,
   QueryParamsSchema,
   boundExplorationRows,
+  collectPresentationResultIds,
   resolveEffectiveColumnEgress,
   type DataSourceDialect,
   type DataSourceEgressPolicy,
   type DataSourceScope,
-  type EgressDecision,
 } from '@abi/shared';
 import {
   HttpException,
@@ -18,6 +20,7 @@ import {
   type OnModuleInit,
 } from '@nestjs/common';
 import { z } from 'zod';
+import { escapeLikePattern } from '../core/database/pg-helpers.js';
 import { PlatformDatabaseService } from '../core/database/platform-database.service.js';
 import type { MutationAuditMeta } from '../core/http/mutation-meta.js';
 import { redactSensitiveText } from '../core/security/redact.js';
@@ -278,11 +281,47 @@ export class ExplorationToolsService implements OnModuleInit {
       return { ok: true };
     }
 
-    if (targetIds.length === 0 && scope.mode === 'single') {
+    const effectiveTargetIds = new Set<string>(targetIds);
+    if (
+      input.spec.name === 'present_analysis' &&
+      input.parsedArgs &&
+      typeof input.parsedArgs === 'object'
+    ) {
+      const blocksRaw = (input.parsedArgs as { blocks?: unknown }).blocks;
+      if (Array.isArray(blocksRaw)) {
+        const parsedBlocks = blocksRaw
+          .map((block) => AnalysisBlockSchema.safeParse(block))
+          .filter((res) => res.success)
+          .map((res) => res.data);
+        const resultIds = collectPresentationResultIds(parsedBlocks);
+        if (resultIds.length > 0) {
+          const resultRows = await this.db.query<{ id: string; data_source_id: string | null }>(
+            `SELECT id, data_source_id
+             FROM abi_exploration_query_result
+             WHERE id = ANY($1::uuid[])
+               AND owner_user_id = $2`,
+            [resultIds, input.userId],
+          );
+          for (const row of resultRows) {
+            if (!row.data_source_id) {
+              await this.recordToolDeniedAudit(input, null, 'presentation_result_source_deleted');
+              return {
+                ok: false,
+                code: 'DATA_SOURCE_INACTIVE',
+                reason: 'Data source for a referenced result is no longer available',
+              };
+            }
+            effectiveTargetIds.add(row.data_source_id);
+          }
+        }
+      }
+    }
+
+    if (effectiveTargetIds.size === 0 && scope.mode === 'single') {
       return this.verifySingleDataSourceAccess(input, scope.dataSourceId);
     }
 
-    for (const dsId of targetIds) {
+    for (const dsId of effectiveTargetIds) {
       if (scope.mode === 'single' && dsId !== scope.dataSourceId) {
         await this.recordToolDeniedAudit(input, dsId, 'out_of_single_data_source_scope');
         return {
@@ -432,12 +471,14 @@ export class ExplorationToolsService implements OnModuleInit {
       },
       execute: async (args, ctx): Promise<ToolExecutionOutput> => {
         const runtime = this.requireRuntime(ctx);
-        const searchPattern = args.search ? `%${args.search.toLowerCase()}%` : null;
+        const searchPattern = args.search
+          ? `%${escapeLikePattern(args.search.toLowerCase())}%`
+          : null;
         const rows = await this.db.query<AuthorizedDataSourceRow>(
           `SELECT ds.id, ds.name, ds.dialect, ds.egress_policy, ds.status
            FROM abi_data_source ds
            WHERE ds.status = 'active'
-             AND ($2::text IS NULL OR LOWER(ds.name) LIKE $2)
+             AND ($2::text IS NULL OR LOWER(ds.name) LIKE $2 ESCAPE '\\')
              AND EXISTS (
                SELECT 1
                FROM abi_resource_grant rg
@@ -743,10 +784,29 @@ export class ExplorationToolsService implements OnModuleInit {
 
           const meta = capturedMeta!;
           const bounded = boundExplorationRows(queryRes.rows, queryRes.truncated);
-          const initialDecision: EgressDecision =
-            meta.egressPolicy === 'metadata_only' ? 'metadata_only' : 'blocked';
+          const resultId = randomUUID();
+
+          const evaluation = await this.egressGate.gateAndAudit({
+            resultId,
+            dataSourceId: args.dataSourceId,
+            sql: args.sql,
+            sqlFingerprint: meta.sqlFingerprint,
+            referencedColumns: meta.referencedColumns,
+            columns: queryRes.columns,
+            rows: bounded.rows,
+            truncated: bounded.truncated,
+            durationMs: queryRes.durationMs,
+            taskSalt: runtime.taskSalt,
+            actorUserId: runtime.ownerUserId,
+            actorUsername: runtime.ownerUsername,
+            taskId: runtime.taskId,
+            modelId: runtime.modelId,
+            providerId: runtime.providerId,
+            auditMeta: INTERNAL_TOOL_AUDIT_META,
+          });
 
           const saved = await this.explorationPersistence.saveQueryResult({
+            id: resultId,
             conversationId: runtime.conversationId,
             taskId: runtime.taskId,
             ownerUserId: runtime.ownerUserId,
@@ -761,36 +821,10 @@ export class ExplorationToolsService implements OnModuleInit {
             rows: bounded.rows,
             sourceTruncated: queryRes.truncated,
             durationMs: queryRes.durationMs,
-            egressPolicyApplied: meta.egressPolicy,
-            egressDecision: initialDecision,
+            egressPolicyApplied: evaluation.egressPolicy,
+            egressDecision: evaluation.egressDecision,
+            egressModesApplied: evaluation.egressModesApplied,
           });
-
-          const evaluation = await this.egressGate.gateAndAudit({
-            resultId: saved.id,
-            dataSourceId: args.dataSourceId,
-            sql: args.sql,
-            sqlFingerprint: meta.sqlFingerprint,
-            columns: queryRes.columns,
-            rows: bounded.rows,
-            truncated: saved.truncated,
-            durationMs: queryRes.durationMs,
-            taskSalt: runtime.taskSalt,
-            actorUserId: runtime.ownerUserId,
-            actorUsername: runtime.ownerUsername,
-            taskId: runtime.taskId,
-            modelId: runtime.modelId,
-            providerId: runtime.providerId,
-            auditMeta: INTERNAL_TOOL_AUDIT_META,
-          });
-
-          if (evaluation.egressDecision !== initialDecision) {
-            await this.db.query(
-              `UPDATE abi_exploration_query_result
-               SET egress_decision = $2
-               WHERE id = $1`,
-              [saved.id, evaluation.egressDecision],
-            );
-          }
 
           await runtime.onQueryExecuted?.({
             resultId: saved.id,
@@ -798,7 +832,7 @@ export class ExplorationToolsService implements OnModuleInit {
             rowCount: saved.rowCount,
             truncated: saved.truncated,
             durationMs: queryRes.durationMs,
-            egressPolicy: meta.egressPolicy,
+            egressPolicy: evaluation.egressPolicy,
             egressDecision: evaluation.egressDecision,
             sqlFingerprint: meta.sqlFingerprint,
           });
@@ -959,6 +993,7 @@ export class ExplorationToolsService implements OnModuleInit {
             conversationId: runtime.conversationId,
             taskId: runtime.taskId,
             ownerUserId: runtime.ownerUserId,
+            scope: runtime.dataSourceScope,
             input: args,
           });
           await runtime.onPresentationReady?.({

@@ -310,10 +310,10 @@ describe('ExplorationExportButtons via #47 slots', () => {
     expect(screen.queryByRole('button', { name: /Export Markdown/i })).not.toBeInTheDocument();
   });
 
-  it('hides CSV export button when data source allowExport is false', () => {
+  it('hides CSV and Markdown export buttons when referenced data source allowExport is false', () => {
     renderWithProviders({ allowExport: false });
     expect(screen.queryByRole('button', { name: /Export CSV/i })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Export Markdown/i })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Export Markdown/i })).not.toBeInTheDocument();
   });
 
   it('exports CSV and Markdown and shows truncated notice when response header indicates truncation', async () => {

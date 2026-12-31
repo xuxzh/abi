@@ -202,6 +202,74 @@ describe('analyzeSqlForEgress', () => {
     expect(res.outputBindings[0]?.effectiveMode).toBe('block_egress');
   });
 
+  it('propagates block_egress, masked, and unaggregated status from scalar/nested/ARRAY subqueries', () => {
+    // 1. controlled_aggregate must block block_egress columns in scalar, COALESCE, CASE, ARRAY, and nested subqueries
+    const aggBlockedCases = [
+      `SELECT (SELECT phone FROM customers LIMIT 1) AS p, COUNT(*) AS cnt FROM orders`,
+      `SELECT COALESCE((SELECT phone FROM customers LIMIT 1), 'n/a') AS p, COUNT(*) AS cnt FROM orders`,
+      `SELECT CASE WHEN COUNT(*) > 0 THEN (SELECT phone FROM customers LIMIT 1) ELSE 'n/a' END AS p FROM orders`,
+      `SELECT ARRAY(SELECT phone FROM customers) AS phones, COUNT(*) AS cnt FROM orders`,
+      `SELECT (SELECT (SELECT ssn FROM customers LIMIT 1) FROM orders LIMIT 1) AS s, COUNT(*) AS cnt FROM orders`,
+    ];
+    for (const sql of aggBlockedCases) {
+      const res = analyzeSqlForEgress({
+        dialect: 'postgresql',
+        database: 'abi_demo',
+        sql,
+        dataSourcePolicy: 'controlled_aggregate',
+        activeEntries: ENTRIES,
+      });
+      expect(res.ok, sql).toBe(true);
+      expect(res.isTopLevelAggregate, sql).toBe(false);
+      expect(res.blockedAggregateColumns.length, sql).toBeGreaterThan(0);
+    }
+
+    // 2. Scalar subquery returning non-blocked column outside aggregate must still fail closed as non-aggregate
+    const scalarUnagg = analyzeSqlForEgress({
+      dialect: 'postgresql',
+      database: 'abi_demo',
+      sql: `SELECT (SELECT currency FROM orders LIMIT 1) AS cur, COUNT(*) AS cnt FROM orders`,
+      dataSourcePolicy: 'controlled_aggregate',
+      activeEntries: ENTRIES,
+    });
+    expect(scalarUnagg.isTopLevelAggregate).toBe(false);
+
+    // 3. controlled_detail must propagate block_egress and masked bindings from scalar/ARRAY/nested subqueries
+    const detailRes = analyzeSqlForEgress({
+      dialect: 'postgresql',
+      database: 'abi_demo',
+      sql: `SELECT
+              (SELECT phone FROM customers LIMIT 1) AS p,
+              COALESCE((SELECT email FROM customers LIMIT 1), 'none') AS e,
+              CASE WHEN true THEN (SELECT name FROM customers LIMIT 1) END AS n,
+              ARRAY(SELECT phone FROM customers) AS phones,
+              (SELECT (SELECT ssn FROM customers LIMIT 1) FROM orders LIMIT 1) AS nested_s
+            FROM orders`,
+      dataSourcePolicy: 'controlled_detail',
+      activeEntries: ENTRIES,
+    });
+    expect(detailRes.ok).toBe(true);
+    expect(detailRes.outputBindings[0]).toMatchObject({ outputName: 'p', effectiveMode: 'block_egress' });
+    expect(detailRes.outputBindings[1]).toMatchObject({
+      outputName: 'e',
+      effectiveMode: 'masked',
+      maskingRule: 'hash',
+    });
+    expect(detailRes.outputBindings[2]).toMatchObject({
+      outputName: 'n',
+      effectiveMode: 'masked',
+      maskingRule: 'partial_mask',
+    });
+    expect(detailRes.outputBindings[3]).toMatchObject({
+      outputName: 'phones',
+      effectiveMode: 'block_egress',
+    });
+    expect(detailRes.outputBindings[4]).toMatchObject({
+      outputName: 'nested_s',
+      effectiveMode: 'block_egress',
+    });
+  });
+
   it('fails closed on unanalyzable SQL', () => {
     const res = analyzeSqlForEgress({
       dialect: 'postgresql',

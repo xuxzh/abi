@@ -1,6 +1,10 @@
 import { z } from 'zod';
 import { ControlledQueryCellValueSchema, ControlledQueryColumnSchema } from './controlled-query.js';
-import { DataSourceEgressPolicySchema } from './data-sources.js';
+import {
+  ColumnEgressModeSchema,
+  ColumnMaskingRuleSchema,
+  DataSourceEgressPolicySchema,
+} from './data-sources.js';
 
 export const EGRESS_DECISIONS = [
   'metadata_only',
@@ -38,6 +42,17 @@ export const DEFAULT_EGRESS_LIMITS: Readonly<EgressLimits> = {
   maxModelBytes: EGRESS_DEFAULT_MAX_MODEL_BYTES,
   maxModelCellChars: EGRESS_DEFAULT_MAX_MODEL_CELL_CHARS,
 };
+
+export const AppliedColumnEgressSnapshotSchema = z
+  .object({
+    effectiveMode: ColumnEgressModeSchema,
+    maskingRule: ColumnMaskingRuleSchema.nullable(),
+  })
+  .strict();
+export type AppliedColumnEgressSnapshot = z.infer<typeof AppliedColumnEgressSnapshotSchema>;
+
+export const EgressModesAppliedMapSchema = z.record(z.string(), AppliedColumnEgressSnapshotSchema);
+export type EgressModesAppliedMap = z.infer<typeof EgressModesAppliedMapSchema>;
 
 export const EgressModelPayloadSchema = z
   .object({

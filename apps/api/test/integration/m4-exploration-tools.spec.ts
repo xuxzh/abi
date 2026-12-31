@@ -1187,4 +1187,154 @@ describe('M4-6 production ToolRegistry 5 exploration tools & dual-view execution
     );
     expect(qrRows.rows).toHaveLength(0);
   });
+
+  it('escapes LIKE wildcards in list_data_sources search and rejects present_analysis when referenced resultId belongs to a revoked/unlisted source', async () => {
+    const admin = await seedUser('admin_guard_fix', [ADMIN_ROLE_ID]);
+    const creator = await seedUser('creator_guard_fix', [CREATOR_ROLE_ID]);
+    const roleRes = await pool.query<{ id: string }>(
+      `INSERT INTO abi_role (code, name, description, is_builtin) VALUES ('explore_guard_fix', 'Explore Guard Fix', 'Explore Guard Fix', false) RETURNING id`,
+    );
+    const exploreRoleId = roleRes.rows[0]!.id;
+    await pool.query(
+      `INSERT INTO abi_role_permission (role_id, permission_code) VALUES ($1, 'data_source.use')`,
+      [exploreRoleId],
+    );
+    await pool.query(
+      `INSERT INTO abi_role_member (role_id, user_id) VALUES ($1, $2)`,
+      [exploreRoleId, creator.userId],
+    );
+    const demoA = await provisionDemo(admin);
+    const demoBRes = await pool.query<{ id: string }>(
+      `INSERT INTO abi_data_source (
+         name, dialect, host, port, database_name, default_schema, username,
+         status, egress_policy, allow_export, created_by, updated_by
+       )
+       SELECT 'Second Source', dialect, host, port, database_name, default_schema, username,
+              'active', 'controlled_aggregate', true, $1, $1
+       FROM abi_data_source WHERE id = $2
+       RETURNING id`,
+      [admin.userId, demoA],
+    );
+    const demoB = demoBRes.rows[0]!.id;
+    await grantDataSourceUse(creator.userId, demoA, admin.userId);
+    await grantDataSourceUse(creator.userId, demoB, admin.userId);
+    const model = await seedModel({
+      protocol: 'openai_chat_completions',
+      baseUrl: `${openAiMock.baseUrl}/v1`,
+      roleId: CREATOR_ROLE_ID,
+      createdBy: admin.userId,
+    });
+
+    // 1. list_data_sources with literal "%" wildcard must match nothing instead of all sources
+    openAiMock.setScript([
+      {
+        type: 'tool_calls',
+        calls: [{ id: 'ls-wild', name: 'list_data_sources', arguments: { search: '%' } }],
+      },
+      { type: 'text', text: 'Done.' },
+    ]);
+    const wildRun = await createTaskAndRun({
+      userId: creator.userId,
+      providerId: model.providerId,
+      modelId: model.modelId,
+      protocol: 'openai_chat_completions',
+      scope: { mode: 'authorized_all' },
+      content: 'Search wildcard',
+    });
+    expect(wildRun.status).toBe('succeeded');
+    expect(openAiMock.getCapturedBodies()[1]!).not.toContain('Second Source');
+
+    // 2. present_analysis claiming disclosures.dataSourceIds=[demoA] while referencing a resultId owned by demoB
+    const convRes = await pool.query<{ id: string }>(
+      `INSERT INTO abi_agent_conversation (
+         owner_user_id, client_creation_id, title, active_data_source_mode, active_data_source_id
+       ) VALUES ($1, $2, 'Pres Guard', 'authorized_all', NULL) RETURNING id`,
+      [creator.userId, randomUUID()],
+    );
+    const convId = convRes.rows[0]!.id;
+    const taskRes = await pool.query<{ id: string }>(
+      `INSERT INTO abi_agent_task (
+         conversation_id, owner_user_id, client_request_id, request_fingerprint_version,
+         request_fingerprint, action, status, model_id, provider_id,
+         input_snapshot, config_snapshot, next_event_seq, accepted_at, created_at, updated_at
+       ) VALUES ($1, $2, $3, 1, $4, 'send', 'accepted', $5, $6, $7::jsonb, $8::jsonb, 2, now(), now(), now())
+       RETURNING id`,
+      [
+        convId,
+        creator.userId,
+        randomUUID(),
+        '0'.repeat(64),
+        model.modelId,
+        model.providerId,
+        JSON.stringify({
+          action: 'send',
+          content: 'Present',
+          effectiveContent: 'Present',
+          dataSourceScope: { mode: 'authorized_all' },
+        }),
+        JSON.stringify({
+          modelId: model.modelId,
+          providerId: model.providerId,
+          providerName: 'Mock',
+          protocol: 'openai_chat_completions',
+          upstreamModelId: 'mock-model',
+          displayName: 'Mock Model',
+          providerConfigVersion: 1,
+          modelConfigVersion: 1,
+          contextWindowTokens: 32768,
+          maxOutputTokens: 4096,
+          currency: 'USD',
+          inputPricePerMillion: null,
+          outputPricePerMillion: null,
+          cacheReadPricePerMillion: null,
+          cacheWritePricePerMillion: null,
+        }),
+      ],
+    );
+    const taskId = taskRes.rows[0]!.id;
+    const resultId = randomUUID();
+    await pool.query(
+      `INSERT INTO abi_exploration_query_result (
+         id, conversation_id, task_id, owner_user_id, data_source_id, data_source_name,
+         dialect, sql_text, sql_fingerprint, param_names, referenced_columns, columns, rows,
+         row_count, rows_byte_size, truncated, duration_ms, egress_policy_applied, egress_decision, expires_at
+       ) VALUES (
+         $1, $2, $3, $4, $5, 'Second Source',
+         'postgresql', 'SELECT 1 AS c', $6, '[]'::jsonb, '[]'::jsonb,
+         '[{"name":"c","logicalType":"integer"}]'::jsonb, '[[1]]'::jsonb,
+         1, 5, false, 1, 'controlled_aggregate', 'aggregate_allowed', now() + interval '7 days'
+       )`,
+      [resultId, convId, taskId, creator.userId, demoB, 'a'.repeat(64)],
+    );
+    // Revoke access to demoB right before present_analysis runs
+    await pool.query(
+      `UPDATE abi_resource_grant SET revoked_at = now() WHERE subject_id = $1 AND resource_id = $2`,
+      [creator.userId, demoB],
+    );
+
+    openAiMock.setScript([
+      {
+        type: 'tool_calls',
+        calls: [
+          {
+            id: 'pres-spoof',
+            name: 'present_analysis',
+            arguments: {
+              title: 'Spoofed Disclosure',
+              disclosures: { dataSourceIds: [demoA] },
+              blocks: [{ type: 'table', id: 't1', resultId, columns: [{ column: 'c' }] }],
+            },
+          },
+        ],
+      },
+      { type: 'text', text: 'Handled.' },
+    ]);
+    expect(await runner.runTask(taskId)).toBe('succeeded');
+    expect(openAiMock.getCapturedBodies()[1]!).toContain('revoked or denied');
+    const savedPres = await pool.query(
+      `SELECT id FROM abi_exploration_presentation WHERE task_id = $1`,
+      [taskId],
+    );
+    expect(savedPres.rows).toHaveLength(0);
+  });
 });

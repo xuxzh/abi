@@ -413,4 +413,49 @@ describe('ExplorationExportService', () => {
     expect(text).toContain('12345678901234567890.1234');
     expect(text).toContain('```sql');
   });
+
+  it('checks maxRows BEFORE consuming a 5/min rate-limit bucket slot for CSV and Markdown', async () => {
+    const manyRows = Array.from({ length: 120 }, (_, i) => [`2026-${i}`, '1.00']);
+    const csvH = createHarness({
+      resultRow: makeResultRow({ rows: manyRows, row_count: manyRows.length }),
+      settings: [{ key: 'exploration.exportMaxRows', value: 100 }],
+    });
+    await expect(
+      csvH.service.exportExploration(USER_A, { format: 'csv', resultId: RES_ID }, META),
+    ).rejects.toThrow(BadRequestException);
+    expect(
+      csvH.query.mock.calls.some((call) => String(call[0]).includes('INSERT INTO abi_agent_rate_bucket')),
+    ).toBe(false);
+
+    const mdH = createHarness({
+      resultRow: makeResultRow({ rows: manyRows, row_count: manyRows.length }),
+      settings: [{ key: 'exploration.exportMaxRows', value: 100 }],
+      presentationRow: {
+        id: PRES_ID,
+        conversation_id: CONV_ID,
+        task_id: TASK_ID,
+        owner_user_id: USER_A.userId,
+        title: 'Too Large',
+        period_label: null,
+        caveats: [],
+        disclosures: { dataSourceIds: [DS_ID] },
+        blocks: [
+          {
+            type: 'table',
+            id: 't1',
+            resultId: RES_ID,
+            columns: [{ column: 'month' }],
+          },
+        ],
+        validated_result_ids: [RES_ID],
+        created_at: NOW,
+      },
+    });
+    await expect(
+      mdH.service.exportExploration(USER_A, { format: 'markdown', presentationId: PRES_ID }, META),
+    ).rejects.toThrow(BadRequestException);
+    expect(
+      mdH.query.mock.calls.some((call) => String(call[0]).includes('INSERT INTO abi_agent_rate_bucket')),
+    ).toBe(false);
+  });
 });

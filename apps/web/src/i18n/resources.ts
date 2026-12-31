@@ -804,7 +804,7 @@ export const WEB_I18N_RESOURCES: Record<Locale, WebNamespaceResources> = {
       chartType_scatter: '散点图',
       resultRedactedTitle: '结果明细已脱敏不可用',
       resultUnavailable_expired: '该探索结果已超过保留期限，行数据已被清理（对话文本与脱敏元信息已保留）。',
-      resultUnavailable_permission_denied: '当前账号已无权访问该数据源，结果行数据已隐藏。',
+      resultUnavailable_permission_denied: '当前用户已无权访问该数据源，结果行数据已隐藏。',
       resultUnavailable_data_source_inactive: '关联数据源已停用，结果行数据已隐藏。',
       resultUnavailable_data_source_deleted: '关联数据源已删除，结果行数据已隐藏。',
       resultUnavailable_scope_drifted: '关联表结构已发生漂移，涉及列不再有效，结果行数据已隐藏。',

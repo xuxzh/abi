@@ -4,6 +4,7 @@ import {
   TASK_MAX_MODEL_RETRIES,
   TASK_MAX_OUTPUT_TOKENS,
   TASK_MAX_TOOL_CALLS,
+  TASK_MAX_TOOL_CALLS_CEILING,
   TASK_MODEL_REQUEST_TIMEOUT_MS,
   TASK_SSE_SNAPSHOT_BYTES,
   TASK_SSE_SNAPSHOT_INTERVAL_MS,
@@ -11,11 +12,17 @@ import {
   TASK_UPSTREAM_IDLE_TIMEOUT_MS,
   resolveEffectiveColumnEgress,
   type ApprovedScopeColumnRef,
+  type ColumnEgressMode,
+  type ColumnMaskingRule,
   type DataSourceEgressPolicy,
   type DataSourceScope,
   type DataSourceScopeMode,
+  type EgressModesAppliedMap,
+  type ExplorationClarificationRequestedPayload,
   type ExplorationConfirmedContext,
   type ExplorationEgressDecision,
+  type ExplorationPresentationReadyPayload,
+  type ExplorationQueryExecutedPayload,
   type ModelCurrency,
   type ModelProviderAuthMode,
   type ModelProviderProtocol,
@@ -1527,7 +1534,7 @@ export class AgentRunnerService
 
       const maxToolCalls = Math.min(
         Math.max(0, cfg.budgets?.maxToolCalls ?? TASK_MAX_TOOL_CALLS),
-        50,
+        TASK_MAX_TOOL_CALLS_CEILING,
       );
       const initialPermissions = await this.resolveEffectivePermissions(task.owner_user_id);
       const taskSalt = generateTaskEgressSalt();
@@ -1581,7 +1588,7 @@ export class AgentRunnerService
               task.conversation_id,
               task.id,
               'exploration.query_executed',
-              payload as unknown as Record<string, unknown>,
+              payload,
             );
           },
           onPresentationReady: async (payload) => {
@@ -1589,7 +1596,7 @@ export class AgentRunnerService
               task.conversation_id,
               task.id,
               'exploration.presentation_ready',
-              payload as unknown as Record<string, unknown>,
+              payload,
             );
           },
           onClarificationRequested: async (_clarificationId, payload) => {
@@ -1599,7 +1606,7 @@ export class AgentRunnerService
                 task.conversation_id,
                 task.id,
                 'exploration.clarification_requested',
-                payload as unknown as Record<string, unknown>,
+                payload,
               );
             }
           },
@@ -1918,7 +1925,7 @@ export class AgentRunnerService
     if (pairs.length === 0) return pairs;
     const taskIds = pairs.map((p) => p.taskId);
     const resultRows = (await this.db.query(
-      `SELECT task_id, data_source_id, referenced_columns, egress_decision
+      `SELECT task_id, data_source_id, referenced_columns, egress_decision, egress_modes_applied
        FROM abi_exploration_query_result
        WHERE task_id = ANY($1::uuid[])
          AND owner_user_id = $2`,
@@ -1928,6 +1935,7 @@ export class AgentRunnerService
       data_source_id: string | null;
       referenced_columns: ApprovedScopeColumnRef[] | null;
       egress_decision: ExplorationEgressDecision;
+      egress_modes_applied: EgressModesAppliedMap | null;
     }>;
 
     if (!Array.isArray(resultRows) || resultRows.length === 0) {
@@ -1954,6 +1962,10 @@ export class AgentRunnerService
           readonly activeKeys: Set<string>;
           readonly driftedKeys: Set<string>;
           readonly blockedKeys: Set<string>;
+          readonly effectiveByKey: Map<
+            string,
+            { readonly effectiveMode: ColumnEgressMode; readonly maskingRule: ColumnMaskingRule | null }
+          >;
         };
 
     const dsCache = new Map<string, DsCheckState>();
@@ -1967,16 +1979,13 @@ export class AgentRunnerService
         return res;
       }
 
-      const hasGrant =
-        typeof this.authorization.hasResourceAccess === 'function'
-          ? await this.authorization.hasResourceAccess({
-              userId: ownerUserId,
-              requiredPermission: 'data_source.use',
-              resourceKind: 'data_source',
-              resourceId: dsId,
-              action: 'use',
-            })
-          : true;
+      const hasGrant = await this.authorization.hasResourceAccess({
+        userId: ownerUserId,
+        requiredPermission: 'data_source.use',
+        resourceKind: 'data_source',
+        resourceId: dsId,
+        action: 'use',
+      });
       if (!hasGrant) {
         const res: DsCheckState = { ok: false, reason: 'permission_denied' };
         dsCache.set(dsId, res);
@@ -1997,6 +2006,10 @@ export class AgentRunnerService
           }
           const activeKeys = new Set<string>();
           const blockedKeys = new Set<string>();
+          const effectiveByKey = new Map<
+            string,
+            { readonly effectiveMode: ColumnEgressMode; readonly maskingRule: ColumnMaskingRule | null }
+          >();
           for (const entry of catalog.activeEntries) {
             const key = scopeRefKey(entry);
             activeKeys.add(key);
@@ -2005,6 +2018,7 @@ export class AgentRunnerService
               entry.egressMode,
               entry.maskingRule,
             );
+            effectiveByKey.set(key, eff);
             if (eff.effectiveMode === 'block_egress') {
               blockedKeys.add(key);
             }
@@ -2016,6 +2030,7 @@ export class AgentRunnerService
             activeKeys,
             driftedKeys,
             blockedKeys,
+            effectiveByKey,
           };
           dsCache.set(dsId, res);
           return res;
@@ -2054,6 +2069,7 @@ export class AgentRunnerService
         activeKeys: new Set(),
         driftedKeys: new Set(),
         blockedKeys: new Set(),
+        effectiveByKey: new Map(),
       };
       dsCache.set(dsId, res);
       return res;
@@ -2123,6 +2139,28 @@ export class AgentRunnerService
             redactPolicy = dsState.egressPolicy;
             break;
           }
+          if (this.dataSourceSchema) {
+            const appliedMap = row.egress_modes_applied;
+            const maskedTightened = refs.some((ref) => {
+              const key = scopeRefKey(ref);
+              const live = dsState.effectiveByKey.get(key);
+              if (!live || live.effectiveMode !== 'masked') {
+                return false;
+              }
+              const prev = appliedMap?.[key];
+              // Conservative fail-closed: redact when legacy row has no snapshot,
+              // column was tightened to masked, or masking rule changed.
+              if (!prev || prev.effectiveMode !== 'masked') {
+                return true;
+              }
+              return (prev.maskingRule ?? 'partial_mask') !== (live.maskingRule ?? 'partial_mask');
+            });
+            if (maskedTightened) {
+              redactReason = 'egress_tightened';
+              redactPolicy = dsState.egressPolicy;
+              break;
+            }
+          }
         }
       }
 
@@ -2140,11 +2178,7 @@ export class AgentRunnerService
   }
 
   private async resolveEffectivePermissions(userId: string) {
-    if (typeof this.authorization.getEffectivePermissions === 'function') {
-      return this.authorization.getEffectivePermissions(userId);
-    }
-    const hasChat = await this.authorization.hasPermissions(userId, ['chat.use']);
-    return hasChat ? (['chat.use'] as const) : ([] as const);
+    return this.authorization.getEffectivePermissions(userId);
   }
 
   private async resolveOwnerUsername(userId: string): Promise<string> {
@@ -2494,7 +2528,10 @@ export class AgentRunnerService
       | 'exploration.query_executed'
       | 'exploration.presentation_ready'
       | 'exploration.clarification_requested',
-    payload: Record<string, unknown>,
+    payload:
+      | ExplorationQueryExecutedPayload
+      | ExplorationPresentationReadyPayload
+      | ExplorationClarificationRequestedPayload,
   ): Promise<void> {
     const nowIso = this.clock.now().toISOString();
     const minNextSeq = this.streams?.getNextMinSeq(taskId) ?? 1;
@@ -2523,7 +2560,7 @@ export class AgentRunnerService
       taskId,
       seq,
       eventType,
-      payload,
+      payload: { ...payload },
       at: nowIso,
     });
   }

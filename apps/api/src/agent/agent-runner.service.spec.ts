@@ -208,6 +208,10 @@ function createHarness(options: {
 
   const authorization = {
     hasPermissions: vi.fn(async () => options.hasChatUse ?? true),
+    hasResourceAccess: vi.fn(async () => true),
+    getEffectivePermissions: vi.fn(async () =>
+      (options.hasChatUse ?? true) ? (['chat.use'] as const) : ([] as const),
+    ),
   };
 
   const secrets = {

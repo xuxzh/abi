@@ -1,19 +1,21 @@
 import {
-  DEFAULT_EGRESS_LIMITS,
   DEFAULT_SYSTEM_SETTINGS,
   SystemSettingValueSchemas,
+  resolveEffectiveColumnEgress,
+  type ApprovedScopeColumnRef,
   type ApprovedScopeEntry,
   type ControlledQueryCellValue,
   type ControlledQueryColumn,
   type DataSourceDialect,
   type DataSourceEgressPolicy,
   type EgressLimits,
+  type EgressModesAppliedMap,
 } from '@abi/shared';
 import { Inject, Injectable } from '@nestjs/common';
 import { PlatformDatabaseService } from '../core/database/platform-database.service.js';
 import type { MutationAuditMeta } from '../core/http/mutation-meta.js';
 import { AuditWriteService } from '../system/audit/audit-write.service.js';
-import { DataSourceSchemaService } from './data-source-schema.service.js';
+import { DataSourceSchemaService, scopeRefKey } from './data-source-schema.service.js';
 import {
   buildEgressAuditDetail,
   evaluateEgressGate,
@@ -37,6 +39,7 @@ export interface GateAndAuditInput {
   readonly activeEntries?: readonly ApprovedScopeEntry[];
   readonly sql: string;
   readonly sqlFingerprint: string;
+  readonly referencedColumns?: readonly ApprovedScopeColumnRef[];
   readonly columns: readonly ControlledQueryColumn[];
   readonly rows: readonly (readonly ControlledQueryCellValue[])[];
   readonly truncated: boolean;
@@ -62,6 +65,10 @@ export interface AuditBlockedErrorInput {
   readonly modelId?: string | null;
   readonly providerId?: string | null;
   readonly auditMeta?: Partial<MutationAuditMeta>;
+}
+
+export interface GateAndAuditResult extends EgressGateEvaluation {
+  readonly egressModesApplied: EgressModesAppliedMap;
 }
 
 @Injectable()
@@ -104,7 +111,7 @@ export class EgressGateService {
    * Evaluates the Egress Gate against the live data source policy and approved column
    * egress rules, and records a zero-business-value `agent.data_egress` Operation Audit row.
    */
-  async gateAndAudit(input: GateAndAuditInput): Promise<EgressGateEvaluation> {
+  async gateAndAudit(input: GateAndAuditInput): Promise<GateAndAuditResult> {
     let dialect = input.dialect;
     let database = input.database;
     let dataSourcePolicy = input.dataSourcePolicy;
@@ -118,7 +125,7 @@ export class EgressGateService {
       activeEntries = catalog.activeEntries;
     }
 
-    const limits = await this.loadLimits().catch(() => DEFAULT_EGRESS_LIMITS);
+    const limits = await this.loadLimits();
     const evaluation = evaluateEgressGate({
       resultId: input.resultId,
       dataSourceId: input.dataSourceId,
@@ -134,6 +141,22 @@ export class EgressGateService {
       taskSalt: input.taskSalt,
       limits,
     });
+
+    const refKeyFilter =
+      input.referencedColumns && input.referencedColumns.length > 0
+        ? new Set(input.referencedColumns.map((ref) => scopeRefKey(ref)))
+        : null;
+    const egressModesApplied: EgressModesAppliedMap = {};
+    for (const entry of activeEntries) {
+      if (entry.driftStatus !== 'active') continue;
+      const key = scopeRefKey(entry);
+      if (refKeyFilter && !refKeyFilter.has(key)) continue;
+      egressModesApplied[key] = resolveEffectiveColumnEgress(
+        dataSourcePolicy,
+        entry.egressMode,
+        entry.maskingRule,
+      );
+    }
 
     const outcome = evaluation.egressDecision === 'blocked' ? 'denied' : 'allowed';
     const detail = buildEgressAuditDetail(evaluation, {
@@ -158,7 +181,10 @@ export class EgressGateService {
       detail,
     });
 
-    return evaluation;
+    return {
+      ...evaluation,
+      egressModesApplied,
+    };
   }
 
   /**

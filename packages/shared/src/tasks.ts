@@ -102,6 +102,7 @@ export const TASK_RETRY_BASE_DELAYS_MS = [500, 1500] as const;
 export const TASK_RETRY_JITTER_RATIO = 0.2;
 export const TASK_RETRY_MAX_RETRY_AFTER_MS = 30_000;
 export const TASK_MAX_TOOL_CALLS = 15;
+export const TASK_MAX_TOOL_CALLS_CEILING = 50;
 export const TASK_TIMEOUT_MS = 180_000;
 export const TASK_MODEL_REQUEST_TIMEOUT_MS = 90_000;
 export const TASK_UPSTREAM_IDLE_TIMEOUT_MS = 30_000;

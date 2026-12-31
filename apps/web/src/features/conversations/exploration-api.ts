@@ -3,11 +3,13 @@ import {
   ConfirmedContextResponseSchema,
   ConversationExplorationSummarySchema,
   DataSourceListResponseSchema,
+  ExplorationClarificationSchema,
   ExplorationQueryResultReadResponseSchema,
   type ClearConfirmedContextResponse,
   type ConfirmedContextResponse,
   type ConversationExplorationSummary,
   type DataSourceSummary,
+  type ExplorationClarification,
   type ExplorationQueryResultReadResponse,
 } from '@abi/shared';
 import { fetchApiData } from '@/lib/http';
@@ -77,5 +79,16 @@ export async function clearConfirmedContext(
     `/api/v1/conversations/${encodeURIComponent(conversationId)}/exploration/confirmed-context`,
     ClearConfirmedContextResponseSchema,
     { method: 'DELETE' },
+  );
+}
+
+export async function dismissClarification(
+  conversationId: string,
+  clarificationId: string,
+): Promise<ExplorationClarification> {
+  return fetchApiData(
+    `/api/v1/conversations/${encodeURIComponent(conversationId)}/exploration/clarifications/${encodeURIComponent(clarificationId)}/dismiss`,
+    ExplorationClarificationSchema,
+    { method: 'POST' },
   );
 }

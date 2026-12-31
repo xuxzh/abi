@@ -438,7 +438,7 @@ export function evaluateEgressGate(input: EvaluateEgressGateInput): EgressGateEv
     ...(hint ? { hint } : {}),
   };
 
-  // 6. Enforce UTF-8 JSON byte limit by trimming trailing rows.
+  // 6. Enforce UTF-8 JSON byte limit by trimming trailing rows, then verbose metadata.
   let bytes = measureBytes(payload);
   if (bytes > limits.maxModelBytes) {
     modelViewTruncated = true;
@@ -452,6 +452,50 @@ export function evaluateEgressGate(input: EvaluateEgressGateInput): EgressGateEv
       bytes = measureBytes(payload);
       if (bytes <= limits.maxModelBytes) {
         break;
+      }
+    }
+
+    if (bytes > limits.maxModelBytes && payload.hint !== undefined) {
+      const { hint: _droppedHint, ...withoutHint } = payload;
+      payload = withoutHint;
+      bytes = measureBytes(payload);
+    }
+
+    if (bytes > limits.maxModelBytes && payload.blockedColumns.length > 0) {
+      const trimmedBlocked = [...payload.blockedColumns];
+      const totalBlocked = trimmedBlocked.length;
+      while (trimmedBlocked.length > 0 && bytes > limits.maxModelBytes) {
+        trimmedBlocked.pop();
+        const suffix = `...(${totalBlocked - trimmedBlocked.length} more)`;
+        payload = {
+          ...payload,
+          blockedColumns:
+            trimmedBlocked.length > 0 ? [...trimmedBlocked, suffix] : [`(${totalBlocked} blocked)`],
+        };
+        bytes = measureBytes(payload);
+      }
+      if (bytes > limits.maxModelBytes) {
+        payload = { ...payload, blockedColumns: [] };
+        bytes = measureBytes(payload);
+      }
+    }
+
+    if (bytes > limits.maxModelBytes && payload.maskedColumns.length > 0) {
+      const trimmedMasked = [...payload.maskedColumns];
+      const totalMasked = trimmedMasked.length;
+      while (trimmedMasked.length > 0 && bytes > limits.maxModelBytes) {
+        trimmedMasked.pop();
+        const suffix = `...(${totalMasked - trimmedMasked.length} more)`;
+        payload = {
+          ...payload,
+          maskedColumns:
+            trimmedMasked.length > 0 ? [...trimmedMasked, suffix] : [`(${totalMasked} masked)`],
+        };
+        bytes = measureBytes(payload);
+      }
+      if (bytes > limits.maxModelBytes) {
+        payload = { ...payload, maskedColumns: [] };
+        bytes = measureBytes(payload);
       }
     }
   }

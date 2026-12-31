@@ -954,4 +954,223 @@ describe('M4-7 clarification terminal flow, SSE events, v2 fingerprint & multi-t
     expect(openAiFreshBody).not.toContain(secretNumericSnippet);
     expect(openAiFreshBody).not.toContain('effective_sales');
   });
+
+  it('redacts historical numeric turns when a referenced column tightens inherit -> masked, changes masking rule, or lacks egress_modes_applied snapshot', async () => {
+    const admin = await seedUserAndLogin('admin_mask_reval', [ADMIN_ROLE_ID]);
+    await ensureDataSourceUsePermission(CREATOR_ROLE_ID);
+    const creator = await seedUserAndLogin('creator_mask_reval', [CREATOR_ROLE_ID]);
+    const demo = (await demoSource.provision(admin.auth, TEST_META)).dataSource;
+    await grantDataSourceUse(creator.auth.userId, demo.id, admin.auth.userId);
+    const model = await seedModel({
+      protocol: 'openai_chat_completions',
+      baseUrl: `${openAiMock.baseUrl}/v1`,
+      roleId: CREATOR_ROLE_ID,
+      createdBy: admin.auth.userId,
+    });
+
+    const convId = await createConversation(creator.accessToken);
+    const secretVal = 'SECRET_CURRENCY_VALUE_554433.22';
+
+    openAiMock.setScript([
+      {
+        type: 'tool_calls',
+        calls: [
+          {
+            id: 'call_mask_q1',
+            name: 'run_readonly_query',
+            arguments: {
+              dataSourceId: demo.id,
+              sql: MONTHLY_EFFECTIVE_SALES_SQL,
+              purpose: 'Initial run before masking tightening',
+              intent: 'aggregate',
+            },
+          },
+        ],
+      },
+      { type: 'text', text: `Total sales was ${secretVal}.` },
+    ]);
+
+    const t1Res = await submitTask(creator.accessToken, convId, {
+      clientRequestId: randomUUID(),
+      content: 'Query monthly sales',
+      modelId: model.modelId,
+      dataSourceScope: { mode: 'single', dataSourceId: demo.id },
+    });
+    expect(t1Res.status).toBe(201);
+    const t1TaskId = apiSuccessEnvelopeSchema(SubmitTaskResponseSchema).parse(
+      await t1Res.json(),
+    ).data.receipt.taskId;
+    expect(await runner.runTask(t1TaskId)).toBe('succeeded');
+
+    // Confirm egress_modes_applied snapshot was persisted.
+    const snapRow = await pool.query<{ id: string; egress_modes_applied: Record<string, unknown> | null }>(
+      `SELECT id, egress_modes_applied FROM abi_exploration_query_result WHERE task_id = $1 LIMIT 1`,
+      [t1TaskId],
+    );
+    expect(snapRow.rows[0]?.egress_modes_applied).toBeTruthy();
+
+    // 1. Tighten orders.currency from inherit -> masked (partial_mask).
+    await pool.query(
+      `UPDATE abi_data_source_approved_column
+       SET egress_mode = 'masked', masking_rule = 'partial_mask'
+       WHERE data_source_id = $1 AND table_name = 'orders' AND column_name = 'currency'`,
+      [demo.id],
+    );
+    currentNow = new Date(currentNow.getTime() + 1_000);
+    openAiMock.setScript([{ type: 'text', text: 'History checked.' }]);
+    const t2Res = await submitTask(creator.accessToken, convId, {
+      clientRequestId: randomUUID(),
+      content: 'Repeat previous answer',
+      modelId: model.modelId,
+      dataSourceScope: { mode: 'none' },
+      historyMode: 'include_history',
+    });
+    expect(t2Res.status).toBe(201);
+    const t2TaskId = apiSuccessEnvelopeSchema(SubmitTaskResponseSchema).parse(
+      await t2Res.json(),
+    ).data.receipt.taskId;
+    expect(await runner.runTask(t2TaskId)).toBe('succeeded');
+    expect(openAiMock.getCapturedBodies()[0]!).not.toContain(secretVal);
+
+    // 2. Simulate legacy row where egress_modes_applied IS NULL while column is masked -> conservative fail-closed.
+    await pool.query(
+      `UPDATE abi_exploration_query_result SET egress_modes_applied = NULL WHERE id = $1`,
+      [snapRow.rows[0]!.id],
+    );
+    currentNow = new Date(currentNow.getTime() + 1_000);
+    openAiMock.setScript([{ type: 'text', text: 'Legacy checked.' }]);
+    const t3Res = await submitTask(creator.accessToken, convId, {
+      clientRequestId: randomUUID(),
+      content: 'Check legacy row',
+      modelId: model.modelId,
+      dataSourceScope: { mode: 'none' },
+      historyMode: 'include_history',
+    });
+    expect(t3Res.status).toBe(201);
+    const t3TaskId = apiSuccessEnvelopeSchema(SubmitTaskResponseSchema).parse(
+      await t3Res.json(),
+    ).data.receipt.taskId;
+    expect(await runner.runTask(t3TaskId)).toBe('succeeded');
+    expect(openAiMock.getCapturedBodies()[0]!).not.toContain(secretVal);
+  });
+
+  it('persists clarification superseded on new message without clarificationResponse and dismissed via API with cross-user 404', async () => {
+    const admin = await seedUserAndLogin('admin_sup_dis', [ADMIN_ROLE_ID]);
+    await ensureDataSourceUsePermission(CREATOR_ROLE_ID);
+    const creator = await seedUserAndLogin('creator_sup_dis', [CREATOR_ROLE_ID]);
+    const otherUser = await seedUserAndLogin('other_sup_dis', [CREATOR_ROLE_ID]);
+    const demo = (await demoSource.provision(admin.auth, TEST_META)).dataSource;
+    await grantDataSourceUse(creator.auth.userId, demo.id, admin.auth.userId);
+    const model = await seedModel({
+      protocol: 'openai_chat_completions',
+      baseUrl: `${openAiMock.baseUrl}/v1`,
+      roleId: CREATOR_ROLE_ID,
+      createdBy: admin.auth.userId,
+    });
+
+    const convId = await createConversation(creator.accessToken);
+
+    // Trigger clarification #1 -> supersede by sending normal message without clarificationResponse
+    openAiMock.setScript([
+      {
+        type: 'tool_calls',
+        calls: [
+          {
+            id: 'call_sup_1',
+            name: 'request_clarification',
+            arguments: { question: 'Q1?', ambiguityTags: ['status'], allowFreeText: true },
+          },
+        ],
+      },
+    ]);
+    const c1TaskId = apiSuccessEnvelopeSchema(SubmitTaskResponseSchema).parse(
+      await (
+        await submitTask(creator.accessToken, convId, {
+          clientRequestId: randomUUID(),
+          content: 'Ask 1',
+          modelId: model.modelId,
+          dataSourceScope: { mode: 'single', dataSourceId: demo.id },
+        })
+      ).json(),
+    ).data.receipt.taskId;
+    expect(await runner.runTask(c1TaskId)).toBe('succeeded');
+    const c1Row = await pool.query<{ id: string }>(
+      `SELECT id FROM abi_exploration_clarification WHERE task_id = $1`,
+      [c1TaskId],
+    );
+    const c1Id = c1Row.rows[0]!.id;
+
+    currentNow = new Date(currentNow.getTime() + 1_000);
+    openAiMock.setScript([{ type: 'text', text: 'New question handled.' }]);
+    const newMsgTaskId = apiSuccessEnvelopeSchema(SubmitTaskResponseSchema).parse(
+      await (
+        await submitTask(creator.accessToken, convId, {
+          clientRequestId: randomUUID(),
+          content: 'Never mind, just say hi',
+          modelId: model.modelId,
+          dataSourceScope: { mode: 'none' },
+        })
+      ).json(),
+    ).data.receipt.taskId;
+    expect(await runner.runTask(newMsgTaskId)).toBe('succeeded');
+    const c1After = await pool.query<{ status: string }>(
+      `SELECT status FROM abi_exploration_clarification WHERE id = $1`,
+      [c1Id],
+    );
+    expect(c1After.rows[0]!.status).toBe('superseded');
+
+    // Trigger clarification #2 -> cross-user dismiss gets 404, owner dismiss transitions open -> dismissed
+    currentNow = new Date(currentNow.getTime() + 1_000);
+    openAiMock.setScript([
+      {
+        type: 'tool_calls',
+        calls: [
+          {
+            id: 'call_dis_2',
+            name: 'request_clarification',
+            arguments: { question: 'Q2?', ambiguityTags: ['period'], allowFreeText: true },
+          },
+        ],
+      },
+    ]);
+    const c2TaskId = apiSuccessEnvelopeSchema(SubmitTaskResponseSchema).parse(
+      await (
+        await submitTask(creator.accessToken, convId, {
+          clientRequestId: randomUUID(),
+          content: 'Ask 2',
+          modelId: model.modelId,
+          dataSourceScope: { mode: 'single', dataSourceId: demo.id },
+        })
+      ).json(),
+    ).data.receipt.taskId;
+    expect(await runner.runTask(c2TaskId)).toBe('succeeded');
+    const c2Row = await pool.query<{ id: string }>(
+      `SELECT id FROM abi_exploration_clarification WHERE task_id = $1`,
+      [c2TaskId],
+    );
+    const c2Id = c2Row.rows[0]!.id;
+
+    const crossRes = await fetch(
+      `${baseUrl}/api/v1/conversations/${convId}/exploration/clarifications/${c2Id}/dismiss`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${otherUser.accessToken}` },
+      },
+    );
+    expect(crossRes.status).toBe(404);
+
+    const dismissRes = await fetch(
+      `${baseUrl}/api/v1/conversations/${convId}/exploration/clarifications/${c2Id}/dismiss`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${creator.accessToken}` },
+      },
+    );
+    expect(dismissRes.status).toBe(201);
+    const c2After = await pool.query<{ status: string }>(
+      `SELECT status FROM abi_exploration_clarification WHERE id = $1`,
+      [c2Id],
+    );
+    expect(c2After.rows[0]!.status).toBe('dismissed');
+  });
 });

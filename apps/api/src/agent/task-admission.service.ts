@@ -286,15 +286,13 @@ export class TaskAdmissionService implements OnModuleDestroy {
     @Inject(PlatformDatabaseService) private readonly db: PlatformDatabaseService,
     @Inject(AuditWriteService) private readonly audit: AuditWriteService,
     @Inject(CLOCK) private readonly clock: Clock,
+    @Inject(AuthorizationService) private readonly authorization: AuthorizationService,
     @Optional() @Inject(TASK_DISPATCHER) private dispatcher?: TaskDispatcher,
     @Optional() @Inject(ExecutionLockService) private readonly executionLock?: ExecutionLockService,
     @Optional() @Inject(SkillCatalogService) private readonly skillCatalog?: SkillCatalogService,
     @Optional()
     @Inject(TaskEventStreamService)
     private readonly streams?: TaskEventStreamService,
-    @Optional()
-    @Inject(AuthorizationService)
-    private readonly authorization?: AuthorizationService,
   ) {}
 
   setDispatcherIfUnset(dispatcher: TaskDispatcher): void {
@@ -444,7 +442,7 @@ export class TaskAdmissionService implements OnModuleDestroy {
               : { mode: 'none' };
 
         // Live authorization & active-status check on every submit when exploration is active.
-        if (effectiveDataSourceScope.mode !== 'none' && this.authorization) {
+        if (effectiveDataSourceScope.mode !== 'none') {
           const hasExplorePerm = await this.authorization.hasPermissions(
             auth.userId,
             ['chat.use', 'data_source.use'],
@@ -1049,6 +1047,14 @@ export class TaskAdmissionService implements OnModuleDestroy {
               conversationId,
               auth.userId,
             ],
+          );
+        } else {
+          await manager.query(
+            `UPDATE abi_exploration_clarification
+             SET status = 'superseded',
+                 updated_at = $1
+             WHERE conversation_id = $2 AND owner_user_id = $3 AND status = 'open'`,
+            [now.toISOString(), conversationId, auth.userId],
           );
         }
 

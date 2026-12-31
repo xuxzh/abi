@@ -2,9 +2,10 @@ import type {
   ClearConfirmedContextResponse,
   ConfirmedContextResponse,
   ConversationExplorationSummary,
+  ExplorationClarification,
   ExplorationQueryResultReadResponse,
 } from '@abi/shared';
-import { Controller, Delete, Get, Inject, Param, Req, UseGuards } from '@nestjs/common';
+import { Controller, Delete, Get, Inject, Param, Post, Req, UseGuards } from '@nestjs/common';
 import type { Request } from 'express';
 import { z } from 'zod';
 import { buildMutationMeta } from '../core/http/mutation-meta.js';
@@ -69,6 +70,21 @@ export class ExplorationController {
     return this.exploration.clearConfirmedContext(
       auth,
       conversationId,
+      buildMutationMeta(request),
+    );
+  }
+
+  @Post('conversations/:conversationId/exploration/clarifications/:clarificationId/dismiss')
+  async dismissClarification(
+    @Param('conversationId', new ZodValidationPipe(UuidParamSchema)) conversationId: string,
+    @Param('clarificationId', new ZodValidationPipe(UuidParamSchema)) clarificationId: string,
+    @CurrentAuth() auth: AuthContext,
+    @Req() request: Request,
+  ): Promise<ExplorationClarification> {
+    return this.exploration.dismissClarification(
+      auth,
+      conversationId,
+      clarificationId,
       buildMutationMeta(request),
     );
   }

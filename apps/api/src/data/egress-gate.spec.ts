@@ -258,6 +258,85 @@ describe('evaluateEgressGate', () => {
     expect(evalDefault.payload.rowCount).toBe(80); // preserves real total rowCount
   });
 
+  it('blocks scalar/nested/ARRAY subquery leaks in controlled_aggregate and omits/masks them in controlled_detail', () => {
+    const aggBlocked = evaluateEgressGate({
+      ...BASE_META,
+      dataSourcePolicy: 'controlled_aggregate',
+      sql: `SELECT (SELECT phone FROM customers LIMIT 1) AS p, COUNT(*) AS cnt FROM orders`,
+      activeEntries: ENTRIES,
+      columns: [
+        { name: 'p', logicalType: 'string' },
+        { name: 'cnt', logicalType: 'integer' },
+      ],
+      rows: [['13800138000', 5]],
+    });
+    expect(aggBlocked.egressDecision).toBe('blocked');
+    expect(aggBlocked.payload.rows).toBeUndefined();
+    expect(aggBlocked.blockedColumns).toContain('phone');
+    expect(JSON.stringify(aggBlocked.payload)).not.toContain('13800138000');
+
+    const detailRes = evaluateEgressGate({
+      ...BASE_META,
+      dataSourcePolicy: 'controlled_detail',
+      sql: `SELECT
+              id,
+              (SELECT phone FROM customers LIMIT 1) AS p,
+              COALESCE((SELECT email FROM customers LIMIT 1), 'x') AS e,
+              ARRAY(SELECT phone FROM customers) AS phones
+            FROM orders`,
+      activeEntries: ENTRIES,
+      columns: [
+        { name: 'id', logicalType: 'integer' },
+        { name: 'p', logicalType: 'string' },
+        { name: 'e', logicalType: 'string' },
+        { name: 'phones', logicalType: 'string' },
+      ],
+      rows: [[1, '13800138000', 'alice@example.com', '{13800138000}']],
+    });
+    expect(detailRes.egressDecision).toBe('detail_allowed');
+    expect(detailRes.payload.columns.map((c) => c.name)).toEqual(['id', 'e']);
+    expect(detailRes.blockedColumns).toEqual(['p', 'phones']);
+    expect(detailRes.maskedColumns).toEqual(['e']);
+    expect(detailRes.payload.rows![0]![1]).toMatch(/^anon_[0-9a-f]{8}$/);
+    const serialized = JSON.stringify(detailRes.payload);
+    expect(serialized).not.toContain('13800138000');
+    expect(serialized).not.toContain('alice@example.com');
+  });
+
+  it('trims verbose hint and blockedColumns metadata when envelope alone exceeds maxModelBytes', () => {
+    const blockedCount = 120;
+    const entries: ApprovedScopeEntry[] = Array.from({ length: blockedCount }, (_, i) =>
+      entry('customers', `very_long_blocked_column_name_${i}`, 'block_egress'),
+    );
+    const columns: ControlledQueryColumn[] = Array.from({ length: blockedCount }, (_, i) => ({
+      name: `very_long_blocked_column_name_${i}`,
+      logicalType: 'string',
+    }));
+    const rows: ControlledQueryCellValue[][] = [
+      Array.from({ length: blockedCount }, () => 'secret'),
+    ];
+    const colList = columns.map((c) => c.name).join(', ');
+
+    const res = evaluateEgressGate({
+      ...BASE_META,
+      dataSourcePolicy: 'controlled_detail',
+      sql: `SELECT ${colList} FROM customers`,
+      activeEntries: entries,
+      columns,
+      rows,
+      limits: {
+        maxModelRows: 50,
+        maxModelBytes: 1024,
+        maxModelCellChars: 256,
+      },
+    });
+    expect(res.rowsSentToModel).toBe(0);
+    expect(res.modelViewTruncated).toBe(true);
+    expect(res.bytesSentToModel).toBeLessThanOrEqual(1024);
+    expect(res.bytesSentToModel).toBe(Buffer.byteLength(JSON.stringify(res.payload), 'utf8'));
+    expect(res.payload.hint).toBeUndefined();
+  });
+
   it('builds zero-value audit detail payload', () => {
     const evalRes = evaluateEgressGate({
       ...BASE_META,

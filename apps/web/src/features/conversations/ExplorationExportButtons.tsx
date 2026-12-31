@@ -1,3 +1,7 @@
+import type {
+  AnalysisPresentation,
+  ExplorationQueryResultReadResponse,
+} from '@abi/shared';
 import type { TFunction } from 'i18next';
 import { useQuery } from '@tanstack/react-query';
 import { AlertTriangle, Download, FileText } from 'lucide-react';
@@ -115,19 +119,39 @@ function TableCsvExportButton({
 }
 
 function PresentationMarkdownExportButton({
-  presentationId,
+  presentation,
+  resultsById,
 }: {
-  readonly presentationId: string;
+  readonly presentation: AnalysisPresentation;
+  readonly resultsById: ReadonlyMap<string, ExplorationQueryResultReadResponse>;
 }) {
   const { t } = useTranslation('conversations');
   const canExport = useAuthStore((state) =>
     Boolean(state.user?.permissions.includes('export.use')),
   );
+  const { data: sources } = useQuery({
+    queryKey: EXPLORATION_SOURCES_QUERY_KEY,
+    queryFn: ({ signal }) => fetchAuthorizedExplorationSources(signal),
+    enabled: false,
+  });
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [didExportTruncated, setDidExportTruncated] = useState(false);
 
-  if (!canExport) {
+  const referencedSourceIds = new Set<string>(presentation.disclosures.dataSourceIds);
+  for (const res of resultsById.values()) {
+    if (res.result.dataSourceId) {
+      referencedSourceIds.add(res.result.dataSourceId);
+    }
+  }
+  const hasDisallowedSource =
+    sources !== undefined &&
+    Array.from(referencedSourceIds).some((dsId) => {
+      const found = sources.find((ds) => ds.id === dsId);
+      return found ? !found.allowExport : false;
+    });
+
+  if (!canExport || hasDisallowedSource) {
     return null;
   }
 
@@ -136,7 +160,7 @@ function PresentationMarkdownExportButton({
     setErrorText(null);
     setDidExportTruncated(false);
     try {
-      const download = await exportExplorationMarkdown({ presentationId });
+      const download = await exportExplorationMarkdown({ presentationId: presentation.id });
       triggerBrowserDownload(download.blob, download.filename);
       if (download.exportMeta.truncated) {
         setDidExportTruncated(true);
@@ -189,8 +213,11 @@ export function useExplorationExportSlots(): {
   readonly renderTableActions: RenderTableActions;
 } {
   const renderPresentationActions = useCallback<RenderPresentationActions>(
-    ({ presentation }) => (
-      <PresentationMarkdownExportButton presentationId={presentation.id} />
+    ({ presentation, resultsById }) => (
+      <PresentationMarkdownExportButton
+        presentation={presentation}
+        resultsById={resultsById}
+      />
     ),
     [],
   );

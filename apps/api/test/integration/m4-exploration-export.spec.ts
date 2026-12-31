@@ -591,7 +591,8 @@ describe('M4-9 Synchronous CSV/Markdown export, live authz, formula guard, persi
       'EXPORT_LIMIT_EXCEEDED',
     );
 
-    // Reset row limit and test persistent rate limit across restart (1 call already consumed above!)
+    // Reset row limit and test persistent rate limit across restart.
+    // The oversized maxRows rejection above must NOT consume a 5/min quota slot.
     await pool.query(
       `UPDATE abi_system_setting SET value = '5000'::jsonb WHERE key = 'exploration.exportMaxRows'`,
     );
@@ -601,7 +602,11 @@ describe('M4-9 Synchronous CSV/Markdown export, live authz, formula guard, persi
       dataSourceId,
     });
 
-    // Calls #2 and #3 on instance 1 succeed
+    // Calls #1, #2, and #3 on instance 1 succeed
+    expect(
+      (await postExport(admin.accessToken, { format: 'csv', resultId: smallSeeded.resultId }))
+        .status,
+    ).toBe(200);
     expect(
       (await postExport(admin.accessToken, { format: 'csv', resultId: smallSeeded.resultId }))
         .status,

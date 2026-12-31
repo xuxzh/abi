@@ -4,6 +4,7 @@ import type {
   ControlledQueryColumn,
   DataSourceDialect,
   DataSourceEgressPolicy,
+  EgressModesAppliedMap,
   ExplorationEgressDecision,
   ExplorationTruncationReason,
 } from '@abi/shared';
@@ -70,6 +71,9 @@ export class ExplorationQueryResultEntity {
 
   @Column({ name: 'egress_decision', type: 'varchar', length: 32 })
   egressDecision!: ExplorationEgressDecision;
+
+  @Column({ name: 'egress_modes_applied', type: 'jsonb', nullable: true })
+  egressModesApplied!: EgressModesAppliedMap | null;
 
   @Column({ name: 'rows_purged_at', type: 'timestamptz', nullable: true })
   rowsPurgedAt!: Date | null;

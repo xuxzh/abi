@@ -206,10 +206,10 @@ describe('ExplorationPersistenceService', () => {
     expect(saved.truncated).toBe(true);
     expect(saved.truncationReason).toBe('row_limit');
     expect(saved.expiresAt).toBe('2027-01-07T12:00:00.000Z');
-    expect(JSON.parse(capturedParams[11] as string)).toHaveLength(2_000);
-    expect(capturedParams[12]).toBe(2_000);
-    expect(capturedParams[14]).toBe(true);
-    expect(capturedParams[15]).toBe('row_limit');
+    expect(JSON.parse(capturedParams[12] as string)).toHaveLength(2_000);
+    expect(capturedParams[13]).toBe(2_000);
+    expect(capturedParams[15]).toBe(true);
+    expect(capturedParams[16]).toBe('row_limit');
   });
 
   it('returns available rows when owner, permissions, source active, scope, and expiry all pass', async () => {
@@ -377,10 +377,96 @@ describe('ExplorationPersistenceService', () => {
       }),
     ).rejects.toBeInstanceOf(BadRequestException);
 
-    const saved = await service.savePresentation({
+    // Mismatched disclosure dataSourceIds (actual result belongs to DS_ID, disclosure claims OTHER_DS)
+    const OTHER_DS = '99999999-9999-4999-8999-999999999999';
+    const mismatchHarness = createHarness({
+      queryImpl: async (sql) => {
+        if (sql.includes('FROM abi_exploration_query_result')) {
+          return [
+            {
+              id: RES_ID,
+              data_source_id: DS_ID,
+              columns: [
+                { name: 'month', logicalType: 'string' },
+                { name: 'net_sales', logicalType: 'decimal' },
+              ],
+            },
+          ];
+        }
+        return [];
+      },
+    });
+    await expect(
+      mismatchHarness.service.savePresentation({
+        conversationId: CONV_ID,
+        taskId: TASK_ID,
+        ownerUserId: USER_A.userId,
+        input: {
+          title: 'Misattributed Source',
+          caveats: [],
+          disclosures: { dataSourceIds: [OTHER_DS] },
+          blocks: [
+            {
+              type: 'table',
+              id: 't1',
+              resultId: RES_ID,
+              columns: [{ column: 'month' }],
+            },
+          ],
+        },
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    // Single-source scope mismatch
+    await expect(
+      mismatchHarness.service.savePresentation({
+        conversationId: CONV_ID,
+        taskId: TASK_ID,
+        ownerUserId: USER_A.userId,
+        scope: { mode: 'single', dataSourceId: OTHER_DS },
+        input: {
+          title: 'Out of Scope Source',
+          caveats: [],
+          disclosures: { dataSourceIds: [DS_ID, OTHER_DS] },
+          blocks: [
+            {
+              type: 'table',
+              id: 't1',
+              resultId: RES_ID,
+              columns: [{ column: 'month' }],
+            },
+          ],
+        },
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    const savedHarness = createHarness({
+      queryImpl: async (sql) => {
+        if (sql.includes('FROM abi_exploration_query_result')) {
+          return [
+            {
+              id: RES_ID,
+              data_source_id: DS_ID,
+              columns: [
+                { name: 'month', logicalType: 'string' },
+                { name: 'net_sales', logicalType: 'decimal' },
+              ],
+            },
+          ];
+        }
+        return [
+          {
+            id: '22222222-2222-4222-8222-222222222222',
+            created_at: NOW,
+          },
+        ];
+      },
+    });
+    const saved = await savedHarness.service.savePresentation({
       conversationId: CONV_ID,
       taskId: TASK_ID,
       ownerUserId: USER_A.userId,
+      scope: { mode: 'single', dataSourceId: DS_ID },
       input: {
         title: 'Monthly Sales',
         periodLabel: '2026-12',
@@ -400,5 +486,56 @@ describe('ExplorationPersistenceService', () => {
     });
     expect(saved.validatedResultIds).toEqual([RES_ID]);
     expect(saved.title).toBe('Monthly Sales');
+  });
+
+  it('dismisses open clarifications and denies cross-user dismissal with 404 + audit', async () => {
+    const CLAR_ID = '33333333-3333-4333-8333-333333333333';
+    const baseClarRow = {
+      id: CLAR_ID,
+      conversation_id: CONV_ID,
+      task_id: TASK_ID,
+      owner_user_id: USER_A.userId,
+      question: 'Which status?',
+      ambiguity_tags: ['status'],
+      options: [],
+      allow_free_text: true,
+      context_summary: null,
+      status: 'open',
+      answered_by_task_id: null,
+      response_payload: null,
+      answered_at: null,
+      created_at: NOW,
+      updated_at: NOW,
+    };
+
+    const cross = createHarness({
+      queryImpl: async (sql) => {
+        if (sql.includes('FROM abi_exploration_clarification')) return [baseClarRow];
+        return [];
+      },
+    });
+    await expect(
+      cross.service.dismissClarification(USER_B, CONV_ID, CLAR_ID, META),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(cross.audit.recordOperationBestEffort).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'exploration.clarification_dismiss',
+        outcome: 'denied',
+      }),
+    );
+
+    const ok = createHarness({
+      queryImpl: async (sql) => {
+        if (sql.includes('SELECT') && sql.includes('FROM abi_exploration_clarification')) {
+          return [baseClarRow];
+        }
+        if (sql.includes('UPDATE abi_exploration_clarification')) {
+          return [{ ...baseClarRow, status: 'dismissed' }];
+        }
+        return [];
+      },
+    });
+    const dismissed = await ok.service.dismissClarification(USER_A, CONV_ID, CLAR_ID, META);
+    expect(dismissed.status).toBe('dismissed');
   });
 });

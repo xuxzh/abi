@@ -311,6 +311,7 @@ describe('Exploration workbench (M4-8 #47)', () => {
   let authorizedSources: DataSourceSummary[];
   let postedTaskBodies: Array<Record<string, unknown>>;
   let deletedContextCalls: number;
+  let dismissedClarificationIds: string[];
   let cancelCalls: string[];
 
   beforeEach(async () => {
@@ -331,6 +332,7 @@ describe('Exploration workbench (M4-8 #47)', () => {
     resultResponse = AVAILABLE_RESULT;
     postedTaskBodies = [];
     deletedContextCalls = 0;
+    dismissedClarificationIds = [];
     cancelCalls = [];
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -447,6 +449,14 @@ describe('Exploration workbench (M4-8 #47)', () => {
           confirmedContext: {},
           cleared: true,
         });
+      }
+      const dismissMatch = url.match(
+        new RegExp(`^/api/v1/conversations/${CONV_ID}/exploration/clarifications/([^/]+)/dismiss$`),
+      );
+      if (dismissMatch && method === 'POST') {
+        const clarId = decodeURIComponent(dismissMatch[1]!);
+        dismissedClarificationIds.push(clarId);
+        return okEnvelope({ ...OPEN_CLARIFICATION, id: clarId, status: 'dismissed' });
       }
       if (url === `/api/v1/conversations/${CONV_ID}/tasks` && method === 'POST') {
         const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
@@ -592,10 +602,13 @@ describe('Exploration workbench (M4-8 #47)', () => {
       dataSourceId: DS_1_ID,
     });
 
-    // Skip button hides the open card and focuses the composer input
+    // Skip button hides the open card, persists dismiss via API, and focuses the composer input
     fireEvent.click(within(card).getByRole('button', { name: 'Ignore & ask something else' }));
     expect(screen.queryByTestId('exploration-clarification-card')).not.toBeInTheDocument();
     expect(screen.getByLabelText('Message draft')).toHaveFocus();
+    await waitFor(() => {
+      expect(dismissedClarificationIds).toEqual([OPEN_CLARIFICATION.id]);
+    });
   });
 
   it('expands complex presentation into resizable right workspace with exact decimals, disclosures, and #48 action slots', async () => {

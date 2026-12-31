@@ -451,6 +451,27 @@ export function boundExplorationRows(
   };
 }
 
+/**
+ * Collects unique Exploration Result IDs referenced by S11 presentation blocks
+ * (optionally merged with already-persisted `validatedResultIds`).
+ */
+export function collectPresentationResultIds(
+  blocks: readonly AnalysisBlock[],
+  extraResultIds?: readonly string[],
+): string[] {
+  const ids = new Set<string>(extraResultIds ?? []);
+  for (const block of blocks) {
+    if (block.type === 'kpi_cards') {
+      for (const item of block.items) {
+        ids.add(item.resultId);
+      }
+    } else {
+      ids.add(block.resultId);
+    }
+  }
+  return Array.from(ids);
+}
+
 export type ValidateAnalysisBlocksResult =
   | { readonly ok: true; readonly validatedResultIds: string[] }
   | {

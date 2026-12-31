@@ -4,6 +4,7 @@ import {
   ExplorationClarificationSchema,
   ExplorationConfirmedContextSchema,
   boundExplorationRows,
+  collectPresentationResultIds,
   validateAnalysisBlocks,
   type AnalysisPresentation,
   type ApprovedScopeColumnRef,
@@ -15,7 +16,9 @@ import {
   type CreateAnalysisPresentationInput,
   type DataSourceDialect,
   type DataSourceEgressPolicy,
+  type DataSourceScope,
   type DataSourceScopeMode,
+  type EgressModesAppliedMap,
   type ExplorationClarification,
   type ExplorationClarificationOption,
   type ExplorationClarificationResponsePayload,
@@ -30,12 +33,14 @@ import {
 } from '@abi/shared';
 import {
   BadRequestException,
+  ConflictException,
   Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
 import { CLOCK, type Clock } from '../core/clock/clock.js';
+import { toIsoString, unpackMutationRows } from '../core/database/pg-helpers.js';
 import { PlatformDatabaseService } from '../core/database/platform-database.service.js';
 import type { MutationAuditMeta } from '../core/http/mutation-meta.js';
 import { computeSqlFingerprint } from '../data/controlled-query.service.js';
@@ -47,6 +52,7 @@ import { DataRetentionService } from './data-retention.service.js';
 const DAY_MS = 86_400_000;
 
 export interface SaveExplorationQueryResultInput {
+  readonly id?: string;
   readonly conversationId: string;
   readonly taskId: string;
   readonly ownerUserId: string;
@@ -63,6 +69,7 @@ export interface SaveExplorationQueryResultInput {
   readonly durationMs: number;
   readonly egressPolicyApplied: DataSourceEgressPolicy;
   readonly egressDecision: ExplorationEgressDecision;
+  readonly egressModesApplied?: EgressModesAppliedMap | null;
 }
 
 export interface SavedExplorationQueryResult {
@@ -79,6 +86,7 @@ export interface SaveExplorationPresentationInput {
   readonly conversationId: string;
   readonly taskId: string;
   readonly ownerUserId: string;
+  readonly scope?: DataSourceScope;
   readonly input: CreateAnalysisPresentationInput;
 }
 
@@ -140,6 +148,7 @@ interface ClarificationRow {
   id: string;
   conversation_id: string;
   task_id: string;
+  owner_user_id?: string;
   question: string;
   ambiguity_tags: string[];
   options: ExplorationClarificationOption[];
@@ -151,10 +160,6 @@ interface ClarificationRow {
   answered_at: Date | string | null;
   created_at: Date | string;
   updated_at: Date | string;
-}
-
-function toIsoString(value: Date | string): string {
-  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
 }
 
 function toNullableIso(value: Date | string | null | undefined): string | null {
@@ -244,20 +249,6 @@ function toClarification(row: ClarificationRow): ExplorationClarification {
   });
 }
 
-function collectReferencedResultIds(blocks: AnalysisPresentation['blocks']): string[] {
-  const ids = new Set<string>();
-  for (const block of blocks) {
-    if (block.type === 'kpi_cards') {
-      for (const item of block.items) {
-        ids.add(item.resultId);
-      }
-    } else {
-      ids.add(block.resultId);
-    }
-  }
-  return Array.from(ids);
-}
-
 const UNAVAILABLE_MESSAGE_KEYS: Record<ExplorationUnavailableReason, string> = {
   expired: 'exploration.resultUnavailable.expired',
   permission_denied: 'exploration.resultUnavailable.permissionDenied',
@@ -294,6 +285,7 @@ export class ExplorationPersistenceService {
 
     const inserted = await this.db.query<{ id: string; created_at: Date | string }>(
       `INSERT INTO abi_exploration_query_result (
+         id,
          conversation_id,
          task_id,
          owner_user_id,
@@ -313,16 +305,19 @@ export class ExplorationPersistenceService {
          duration_ms,
          egress_policy_applied,
          egress_decision,
+         egress_modes_applied,
          expires_at,
          created_at
        )
        VALUES (
-         $1, $2, $3, $4, $5, $6, $7, $8,
-         $9::jsonb, $10::jsonb, $11::jsonb, $12::jsonb,
-         $13, $14, $15, $16, $17, $18, $19, $20, $21
+         COALESCE($1::uuid, gen_random_uuid()),
+         $2, $3, $4, $5, $6, $7, $8, $9,
+         $10::jsonb, $11::jsonb, $12::jsonb, $13::jsonb,
+         $14, $15, $16, $17, $18, $19, $20, $21::jsonb, $22, $23
        )
        RETURNING id, created_at`,
       [
+        input.id ?? null,
         input.conversationId,
         input.taskId,
         input.ownerUserId,
@@ -342,6 +337,7 @@ export class ExplorationPersistenceService {
         Math.max(0, Math.trunc(input.durationMs)),
         input.egressPolicyApplied,
         input.egressDecision,
+        input.egressModesApplied ? JSON.stringify(input.egressModesApplied) : null,
         expiresAt.toISOString(),
         now.toISOString(),
       ],
@@ -368,10 +364,14 @@ export class ExplorationPersistenceService {
     manager?: EntityManager,
   ): Promise<AnalysisPresentation> {
     const parsed = CreateAnalysisPresentationInputSchema.parse(input.input);
-    const referencedIds = collectReferencedResultIds(parsed.blocks);
+    const referencedIds = collectPresentationResultIds(parsed.blocks);
 
-    const resultRows = await this.db.query<{ id: string; columns: ControlledQueryColumn[] }>(
-      `SELECT id, columns
+    const resultRows = await this.db.query<{
+      id: string;
+      data_source_id: string | null;
+      columns: ControlledQueryColumn[];
+    }>(
+      `SELECT id, data_source_id, columns
        FROM abi_exploration_query_result
        WHERE id = ANY($1::uuid[])
          AND conversation_id = $2
@@ -396,6 +396,28 @@ export class ExplorationPersistenceService {
             : 'exploration.presentationUnknownColumn',
         details: { reason: validation.message },
       });
+    }
+
+    const disclosedIds = new Set(parsed.disclosures.dataSourceIds);
+    for (const row of resultRows) {
+      if (!row.data_source_id || !disclosedIds.has(row.data_source_id)) {
+        throw new BadRequestException({
+          errorCode: 'VALIDATION_ERROR',
+          messageKey: 'exploration.presentationDisclosureMismatch',
+          details: {
+            reason: `Result ${row.id} belongs to data source ${row.data_source_id ?? 'deleted'}, which is missing from disclosures.dataSourceIds`,
+          },
+        });
+      }
+      if (input.scope?.mode === 'single' && row.data_source_id !== input.scope.dataSourceId) {
+        throw new BadRequestException({
+          errorCode: 'VALIDATION_ERROR',
+          messageKey: 'exploration.presentationScopeMismatch',
+          details: {
+            reason: `Result ${row.id} belongs to a data source outside the active single-source scope`,
+          },
+        });
+      }
     }
 
     const now = this.clock.now();
@@ -495,32 +517,130 @@ export class ExplorationPersistenceService {
     manager?: EntityManager,
   ): Promise<ExplorationClarification | null> {
     const now = this.clock.now();
-    const rows = await this.db.query<ClarificationRow>(
-      `UPDATE abi_exploration_clarification
-       SET status = 'answered',
-           answered_by_task_id = $1,
-           response_payload = $2::jsonb,
-           answered_at = $3,
-           updated_at = $3
-       WHERE id = $4
-         AND conversation_id = $5
-         AND owner_user_id = $6
-         AND status = 'open'
-       RETURNING
-         id, conversation_id, task_id, question, ambiguity_tags, options,
-         allow_free_text, context_summary, status, answered_by_task_id,
-         response_payload, answered_at, created_at, updated_at`,
-      [
-        input.answeredByTaskId,
-        JSON.stringify(input.responsePayload),
-        now.toISOString(),
-        input.clarificationId,
-        input.conversationId,
-        input.ownerUserId,
-      ],
-      manager,
+    const rows = unpackMutationRows<ClarificationRow>(
+      await this.db.query(
+        `UPDATE abi_exploration_clarification
+         SET status = 'answered',
+             answered_by_task_id = $1,
+             response_payload = $2::jsonb,
+             answered_at = $3,
+             updated_at = $3
+         WHERE id = $4
+           AND conversation_id = $5
+           AND owner_user_id = $6
+           AND status = 'open'
+         RETURNING
+           id, conversation_id, task_id, question, ambiguity_tags, options,
+           allow_free_text, context_summary, status, answered_by_task_id,
+           response_payload, answered_at, created_at, updated_at`,
+        [
+          input.answeredByTaskId,
+          JSON.stringify(input.responsePayload),
+          now.toISOString(),
+          input.clarificationId,
+          input.conversationId,
+          input.ownerUserId,
+        ],
+        manager,
+      ),
     );
     return rows[0] ? toClarification(rows[0]) : null;
+  }
+
+  /**
+   * Dismisses an open clarification owned by the caller (`open` -> `dismissed`).
+   * Cross-user and missing IDs both return 404 (with denied audit on cross-user access).
+   */
+  async dismissClarification(
+    auth: AuthContext,
+    conversationId: string,
+    clarificationId: string,
+    meta: MutationAuditMeta,
+  ): Promise<ExplorationClarification> {
+    const rows = await this.db.query<ClarificationRow>(
+      `SELECT
+         id, conversation_id, task_id, owner_user_id, question, ambiguity_tags, options,
+         allow_free_text, context_summary, status, answered_by_task_id,
+         response_payload, answered_at, created_at, updated_at
+       FROM abi_exploration_clarification
+       WHERE id = $1 AND conversation_id = $2
+       LIMIT 1`,
+      [clarificationId, conversationId],
+    );
+
+    const found = rows[0];
+    if (!found) {
+      throw new NotFoundException({
+        errorCode: 'NOT_FOUND',
+        messageKey: 'exploration.clarificationNotFound',
+      });
+    }
+    if (found.owner_user_id !== auth.userId) {
+      await this.audit.recordOperationBestEffort({
+        actorUserId: auth.userId,
+        actorUsername: auth.username,
+        action: 'exploration.clarification_dismiss',
+        resourceKind: 'conversation',
+        resourceId: conversationId,
+        outcome: 'denied',
+        httpMethod: meta.httpMethod,
+        httpPath: meta.httpPath,
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+        detail: { clarificationId, reason: 'cross_user_denied' },
+      });
+      throw new NotFoundException({
+        errorCode: 'NOT_FOUND',
+        messageKey: 'exploration.clarificationNotFound',
+      });
+    }
+    if (found.status !== 'open') {
+      throw new ConflictException({
+        errorCode: 'CONFLICT',
+        messageKey: 'exploration.clarificationNotOpen',
+      });
+    }
+
+    const now = this.clock.now();
+    const updated = unpackMutationRows<ClarificationRow>(
+      await this.db.query(
+        `UPDATE abi_exploration_clarification
+         SET status = 'dismissed',
+             updated_at = $1
+         WHERE id = $2
+           AND conversation_id = $3
+           AND owner_user_id = $4
+           AND status = 'open'
+         RETURNING
+           id, conversation_id, task_id, question, ambiguity_tags, options,
+           allow_free_text, context_summary, status, answered_by_task_id,
+           response_payload, answered_at, created_at, updated_at`,
+        [now.toISOString(), clarificationId, conversationId, auth.userId],
+      ),
+    );
+
+    if (!updated[0]) {
+      throw new ConflictException({
+        errorCode: 'CONFLICT',
+        messageKey: 'exploration.clarificationNotOpen',
+      });
+    }
+
+    await this.audit.recordOperationBestEffort({
+      actorUserId: auth.userId,
+      actorUsername: auth.username,
+      action: 'exploration.clarification_dismiss',
+      resourceKind: 'conversation',
+      resourceId: conversationId,
+      outcome: 'allowed',
+      httpMethod: meta.httpMethod,
+      httpPath: meta.httpPath,
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      detail: { clarificationId, status: 'dismissed' },
+    });
+
+    return toClarification(updated[0]);
   }
 
   /**
