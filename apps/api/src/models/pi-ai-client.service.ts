@@ -17,6 +17,7 @@ import {
   ModelOutboundGuardService,
   sanitizeOutboundExtraHeaders,
 } from './model-outbound-guard.service.js';
+import { isPreConnectNetworkError } from './model-retry-policy.js';
 
 export interface PiAiInvocationTarget {
   readonly providerId: string;
@@ -46,7 +47,10 @@ export interface PiAiStreamHandle {
   readonly isUpstreamClosed: () => boolean;
   readonly getConnectedAddress: () => string | null;
   readonly getLastHttpStatus: () => number | null;
+  readonly getRetryAfterHeader: () => string | null;
   readonly getRequestCount: () => number;
+  readonly isPreConnectFailure: () => boolean;
+  readonly hasReceivedResponse: () => boolean;
   readonly waitForUpstreamClose: (timeoutMs: number) => Promise<boolean>;
 }
 
@@ -144,6 +148,9 @@ export class PiAiClientService {
     let upstreamClosed = false;
     let connectedAddress: string | null = null;
     let lastHttpStatus: number | null = null;
+    let retryAfterHeader: string | null = null;
+    let receivedResponse = false;
+    let preConnectFailure = false;
     let requestCount = 0;
     const closeWaiters: Array<() => void> = [];
 
@@ -167,15 +174,28 @@ export class PiAiClientService {
 
     const safeFetch: typeof globalThis.fetch = async (input, init) => {
       requestCount += 1;
-      if (target.authMode === 'none') {
-        const headers = new Headers(
-          init?.headers ?? (input instanceof Request ? input.headers : undefined),
-        );
-        headers.delete('authorization');
-        headers.delete('x-api-key');
-        return baseSafeFetch(input, { ...init, headers });
+      try {
+        let response: Response;
+        if (target.authMode === 'none') {
+          const headers = new Headers(
+            init?.headers ?? (input instanceof Request ? input.headers : undefined),
+          );
+          headers.delete('authorization');
+          headers.delete('x-api-key');
+          response = await baseSafeFetch(input, { ...init, headers });
+        } else {
+          response = await baseSafeFetch(input, init);
+        }
+        receivedResponse = true;
+        lastHttpStatus = response.status;
+        retryAfterHeader = response.headers.get('retry-after');
+        return response;
+      } catch (error) {
+        if (!receivedResponse && isPreConnectNetworkError(error)) {
+          preConnectFailure = true;
+        }
+        throw error;
       }
-      return baseSafeFetch(input, init);
     };
 
     const normalizedContext = normalizeContext(context);
@@ -188,7 +208,13 @@ export class PiAiClientService {
       ...(extraHeaders && Object.keys(extraHeaders).length > 0 ? { headers: extraHeaders } : {}),
       fetch: safeFetch,
       onResponse: (response: { status: number; headers: Record<string, string> }) => {
+        receivedResponse = true;
         lastHttpStatus = response.status;
+        const headerRetryAfter =
+          response.headers['retry-after'] ?? response.headers['Retry-After'];
+        if (typeof headerRetryAfter === 'string' && headerRetryAfter.length > 0) {
+          retryAfterHeader = headerRetryAfter;
+        }
         options.onResponseStatus?.(response.status);
       },
     };
@@ -242,7 +268,10 @@ export class PiAiClientService {
       isUpstreamClosed: () => upstreamClosed,
       getConnectedAddress: () => connectedAddress,
       getLastHttpStatus: () => lastHttpStatus,
+      getRetryAfterHeader: () => retryAfterHeader,
       getRequestCount: () => requestCount,
+      isPreConnectFailure: () => preConnectFailure,
+      hasReceivedResponse: () => receivedResponse,
       waitForUpstreamClose: (timeoutMs: number) => {
         if (upstreamClosed) return Promise.resolve(true);
         return new Promise<boolean>((resolve) => {

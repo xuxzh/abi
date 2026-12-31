@@ -90,11 +90,16 @@ export const TASK_RATE_LIMIT_PER_USER_PER_MINUTE = 20;
 export const TASK_MAX_INPUT_BYTES = 32 * 1024;
 export const TASK_MAX_OUTPUT_TOKENS = 4096;
 export const TASK_MAX_MODEL_CALLS = 6;
+export const TASK_MAX_MODEL_RETRIES = 2;
+export const TASK_RETRY_BASE_DELAYS_MS = [500, 1500] as const;
+export const TASK_RETRY_JITTER_RATIO = 0.2;
+export const TASK_RETRY_MAX_RETRY_AFTER_MS = 30_000;
 export const TASK_MAX_TOOL_CALLS = 10;
 export const TASK_TIMEOUT_MS = 180_000;
 export const TASK_MODEL_REQUEST_TIMEOUT_MS = 90_000;
 export const TASK_UPSTREAM_IDLE_TIMEOUT_MS = 30_000;
 export const TASK_CANCEL_GRACE_MS = 5_000;
+export const TASK_SIGTERM_GRACE_MS = 10_000;
 export const TASK_RATE_LIMIT_SCOPE = 'task_admission';
 
 const utf8Encoder = new TextEncoder();
@@ -150,6 +155,22 @@ export const SubmitTaskResponseSchema = z
   })
   .strict();
 export type SubmitTaskResponse = z.infer<typeof SubmitTaskResponseSchema>;
+
+export const ModelCostCompletenessSchema = z.enum(['complete', 'partial', 'unknown']);
+export type ModelCostCompleteness = z.infer<typeof ModelCostCompletenessSchema>;
+
+export const CurrencyCostSummarySchema = z
+  .object({
+    currency: z.enum(['CNY', 'USD']),
+    totalCalls: z.number().int().nonnegative(),
+    knownCostCalls: z.number().int().nonnegative(),
+    unknownCostCalls: z.number().int().nonnegative(),
+    completeness: ModelCostCompletenessSchema,
+    knownCost: z.string().nullable(),
+    totalCost: z.string().nullable(),
+  })
+  .strict();
+export type CurrencyCostSummary = z.infer<typeof CurrencyCostSummarySchema>;
 
 export const TaskUsageSummarySchema = z
   .object({

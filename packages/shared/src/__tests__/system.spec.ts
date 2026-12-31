@@ -33,12 +33,25 @@ describe('@abi/shared system settings and audit contracts', () => {
       'taskEvent.retentionDays',
       'modelUsage.retentionDays',
       'model.defaultModelId',
+      'agent.maxActiveTasksPerUser',
+      'agent.maxActiveTasksGlobal',
+      'agent.taskRateLimitPerUserPerMinute',
+      'agent.maxModelCallsPerTask',
+      'agent.maxModelRetriesPerStep',
+      'agent.maxToolCallsPerTask',
+      'agent.maxInputBytes',
+      'agent.maxOutputTokens',
+      'agent.taskTimeoutMs',
+      'agent.modelRequestTimeoutMs',
+      'agent.upstreamIdleTimeoutMs',
+      'agent.cancelGraceMs',
     ]);
     expect(SystemSettingKeySchema.safeParse('instance.name').success).toBe(true);
     expect(SystemSettingKeySchema.safeParse('conversation.retentionDays').success).toBe(true);
     expect(SystemSettingKeySchema.safeParse('taskEvent.retentionDays').success).toBe(true);
     expect(SystemSettingKeySchema.safeParse('modelUsage.retentionDays').success).toBe(true);
     expect(SystemSettingKeySchema.safeParse('model.defaultModelId').success).toBe(true);
+    expect(SystemSettingKeySchema.safeParse('agent.maxModelCallsPerTask').success).toBe(true);
     expect(SystemSettingKeySchema.safeParse('legacy.notification.enabled').success).toBe(false);
 
     expect(DEFAULT_SYSTEM_SETTINGS['instance.name']).toBe('ABI');
@@ -54,6 +67,18 @@ describe('@abi/shared system settings and audit contracts', () => {
     expect(DEFAULT_SYSTEM_SETTINGS['taskEvent.retentionDays']).toBe(30);
     expect(DEFAULT_SYSTEM_SETTINGS['modelUsage.retentionDays']).toBe(365);
     expect(DEFAULT_SYSTEM_SETTINGS['model.defaultModelId']).toBeNull();
+    expect(DEFAULT_SYSTEM_SETTINGS['agent.maxActiveTasksPerUser']).toBe(2);
+    expect(DEFAULT_SYSTEM_SETTINGS['agent.maxActiveTasksGlobal']).toBe(8);
+    expect(DEFAULT_SYSTEM_SETTINGS['agent.taskRateLimitPerUserPerMinute']).toBe(20);
+    expect(DEFAULT_SYSTEM_SETTINGS['agent.maxModelCallsPerTask']).toBe(6);
+    expect(DEFAULT_SYSTEM_SETTINGS['agent.maxModelRetriesPerStep']).toBe(2);
+    expect(DEFAULT_SYSTEM_SETTINGS['agent.maxToolCallsPerTask']).toBe(10);
+    expect(DEFAULT_SYSTEM_SETTINGS['agent.maxInputBytes']).toBe(32_768);
+    expect(DEFAULT_SYSTEM_SETTINGS['agent.maxOutputTokens']).toBe(4096);
+    expect(DEFAULT_SYSTEM_SETTINGS['agent.taskTimeoutMs']).toBe(180_000);
+    expect(DEFAULT_SYSTEM_SETTINGS['agent.modelRequestTimeoutMs']).toBe(90_000);
+    expect(DEFAULT_SYSTEM_SETTINGS['agent.upstreamIdleTimeoutMs']).toBe(30_000);
+    expect(DEFAULT_SYSTEM_SETTINGS['agent.cancelGraceMs']).toBe(5_000);
   });
 
   it('enforces password policy bounds and audit outcome enums', () => {

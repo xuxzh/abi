@@ -1,13 +1,8 @@
 import {
+  DEFAULT_SYSTEM_SETTINGS,
+  SystemSettingValueSchemas,
   TASK_CANCEL_GRACE_MS,
-  TASK_MAX_ACTIVE_GLOBAL,
-  TASK_MAX_ACTIVE_PER_USER,
-  TASK_MAX_MODEL_CALLS,
-  TASK_MAX_OUTPUT_TOKENS,
-  TASK_MAX_TOOL_CALLS,
-  TASK_RATE_LIMIT_PER_USER_PER_MINUTE,
   TASK_RATE_LIMIT_SCOPE,
-  TASK_TIMEOUT_MS,
   canTransitionTaskStatus,
   type CancelTaskResponse,
   type ModelCurrency,
@@ -121,6 +116,82 @@ class CrossUserDeniedError extends Error {
   ) {
     super('Cross-user conversation access denied');
   }
+}
+
+class AdmissionLimitDeniedError extends Error {
+  constructor(
+    readonly conversationId: string,
+    readonly reasonCode: string,
+    readonly httpException: HttpException,
+  ) {
+    super(`Task admission denied: ${reasonCode}`);
+  }
+}
+
+interface ResolvedExecutionBudgets {
+  readonly maxActiveTasksPerUser: number;
+  readonly maxActiveTasksGlobal: number;
+  readonly taskRateLimitPerUserPerMinute: number;
+  readonly maxModelCallsPerTask: number;
+  readonly maxModelRetriesPerStep: number;
+  readonly maxToolCallsPerTask: number;
+  readonly maxInputBytes: number;
+  readonly maxOutputTokens: number;
+  readonly taskTimeoutMs: number;
+  readonly modelRequestTimeoutMs: number;
+  readonly upstreamIdleTimeoutMs: number;
+  readonly cancelGraceMs: number;
+}
+
+const BUDGET_SETTING_KEYS = [
+  'agent.maxActiveTasksPerUser',
+  'agent.maxActiveTasksGlobal',
+  'agent.taskRateLimitPerUserPerMinute',
+  'agent.maxModelCallsPerTask',
+  'agent.maxModelRetriesPerStep',
+  'agent.maxToolCallsPerTask',
+  'agent.maxInputBytes',
+  'agent.maxOutputTokens',
+  'agent.taskTimeoutMs',
+  'agent.modelRequestTimeoutMs',
+  'agent.upstreamIdleTimeoutMs',
+  'agent.cancelGraceMs',
+] as const;
+
+async function loadExecutionBudgets(manager: EntityManager): Promise<ResolvedExecutionBudgets> {
+  const rows = (await manager.query(
+    `SELECT key, value
+     FROM abi_system_setting
+     WHERE key = ANY($1::text[])`,
+    [BUDGET_SETTING_KEYS],
+  )) as Array<{ key: string; value: unknown }>;
+
+  const map = new Map<string, unknown>();
+  if (Array.isArray(rows)) {
+    for (const row of rows) {
+      map.set(row.key, row.value);
+    }
+  }
+
+  const pick = <K extends (typeof BUDGET_SETTING_KEYS)[number]>(key: K): number => {
+    const parsed = SystemSettingValueSchemas[key].safeParse(map.get(key));
+    return parsed.success ? parsed.data : DEFAULT_SYSTEM_SETTINGS[key];
+  };
+
+  return {
+    maxActiveTasksPerUser: pick('agent.maxActiveTasksPerUser'),
+    maxActiveTasksGlobal: pick('agent.maxActiveTasksGlobal'),
+    taskRateLimitPerUserPerMinute: pick('agent.taskRateLimitPerUserPerMinute'),
+    maxModelCallsPerTask: pick('agent.maxModelCallsPerTask'),
+    maxModelRetriesPerStep: pick('agent.maxModelRetriesPerStep'),
+    maxToolCallsPerTask: pick('agent.maxToolCallsPerTask'),
+    maxInputBytes: pick('agent.maxInputBytes'),
+    maxOutputTokens: pick('agent.maxOutputTokens'),
+    taskTimeoutMs: pick('agent.taskTimeoutMs'),
+    modelRequestTimeoutMs: pick('agent.modelRequestTimeoutMs'),
+    upstreamIdleTimeoutMs: pick('agent.upstreamIdleTimeoutMs'),
+    cancelGraceMs: pick('agent.cancelGraceMs'),
+  };
 }
 
 function toIsoString(value: Date | string): string {
@@ -301,6 +372,19 @@ export class TaskAdmissionService implements OnModuleDestroy {
           input.modelId,
         );
 
+        const budgets = await loadExecutionBudgets(manager);
+        const inputBytes = Buffer.byteLength(input.content, 'utf8');
+        if (inputBytes > budgets.maxInputBytes) {
+          throw new AdmissionLimitDeniedError(
+            conversationId,
+            'INPUT_BYTES_EXCEEDED',
+            new BadRequestException({
+              errorCode: 'VALIDATION_ERROR',
+              messageKey: 'task.inputTooLarge',
+            }),
+          );
+        }
+
         // 4. Serialize cross-conversation active-task quota checks with a transaction-scoped advisory lock.
         await manager.query('SELECT pg_advisory_xact_lock($1)', [
           TASK_ADMISSION_CONCURRENCY_LOCK_KEY,
@@ -330,14 +414,18 @@ export class TaskAdmissionService implements OnModuleDestroy {
           [auth.userId],
         )) as Array<{ cnt: number }>;
 
-        if (Number(userActiveRows[0]?.cnt ?? 0) >= TASK_MAX_ACTIVE_PER_USER) {
-          throw new HttpException(
-            {
-              errorCode: 'RATE_LIMITED',
-              messageKey: 'task.userConcurrencyLimited',
-              retryAfterSeconds: 5,
-            },
-            HttpStatus.TOO_MANY_REQUESTS,
+        if (Number(userActiveRows[0]?.cnt ?? 0) >= budgets.maxActiveTasksPerUser) {
+          throw new AdmissionLimitDeniedError(
+            conversationId,
+            'USER_CONCURRENCY_LIMITED',
+            new HttpException(
+              {
+                errorCode: 'RATE_LIMITED',
+                messageKey: 'task.userConcurrencyLimited',
+                retryAfterSeconds: 5,
+              },
+              HttpStatus.TOO_MANY_REQUESTS,
+            ),
           );
         }
 
@@ -347,14 +435,18 @@ export class TaskAdmissionService implements OnModuleDestroy {
            WHERE status IN ('accepted', 'running', 'cancelling')`,
         )) as Array<{ cnt: number }>;
 
-        if (Number(globalActiveRows[0]?.cnt ?? 0) >= TASK_MAX_ACTIVE_GLOBAL) {
-          throw new HttpException(
-            {
-              errorCode: 'RATE_LIMITED',
-              messageKey: 'task.globalConcurrencyLimited',
-              retryAfterSeconds: 5,
-            },
-            HttpStatus.TOO_MANY_REQUESTS,
+        if (Number(globalActiveRows[0]?.cnt ?? 0) >= budgets.maxActiveTasksGlobal) {
+          throw new AdmissionLimitDeniedError(
+            conversationId,
+            'GLOBAL_CONCURRENCY_LIMITED',
+            new HttpException(
+              {
+                errorCode: 'RATE_LIMITED',
+                messageKey: 'task.globalConcurrencyLimited',
+                retryAfterSeconds: 5,
+              },
+              HttpStatus.TOO_MANY_REQUESTS,
+            ),
           );
         }
 
@@ -372,18 +464,22 @@ export class TaskAdmissionService implements OnModuleDestroy {
             auth.userId,
             windowStart.toISOString(),
             expiresAt.toISOString(),
-            TASK_RATE_LIMIT_PER_USER_PER_MINUTE,
+            budgets.taskRateLimitPerUserPerMinute,
           ],
         )) as Array<{ count: number }>;
 
         if (bucketRows.length === 0) {
-          throw new HttpException(
-            {
-              errorCode: 'RATE_LIMITED',
-              messageKey: 'task.rateLimited',
-              retryAfterSeconds,
-            },
-            HttpStatus.TOO_MANY_REQUESTS,
+          throw new AdmissionLimitDeniedError(
+            conversationId,
+            'USER_RATE_LIMITED',
+            new HttpException(
+              {
+                errorCode: 'RATE_LIMITED',
+                messageKey: 'task.rateLimited',
+                retryAfterSeconds,
+              },
+              HttpStatus.TOO_MANY_REQUESTS,
+            ),
           );
         }
 
@@ -391,7 +487,15 @@ export class TaskAdmissionService implements OnModuleDestroy {
         const effectiveAction: TaskAction = input.action ?? 'send';
         const effectiveMaxOutputTokens = Math.min(
           resolvedModel.max_output_tokens,
-          TASK_MAX_OUTPUT_TOKENS,
+          budgets.maxOutputTokens,
+        );
+        const effectiveRequestTimeoutMs = Math.min(
+          budgets.modelRequestTimeoutMs,
+          budgets.taskTimeoutMs,
+        );
+        const effectiveIdleTimeoutMs = Math.min(
+          budgets.upstreamIdleTimeoutMs,
+          effectiveRequestTimeoutMs,
         );
 
         const inputSnapshot = {
@@ -423,10 +527,15 @@ export class TaskAdmissionService implements OnModuleDestroy {
           cacheReadPricePerMillion: resolvedModel.cache_read_price_per_million,
           cacheWritePricePerMillion: resolvedModel.cache_write_price_per_million,
           budgets: {
-            maxModelCalls: TASK_MAX_MODEL_CALLS,
-            maxToolCalls: TASK_MAX_TOOL_CALLS,
+            maxModelCalls: budgets.maxModelCallsPerTask,
+            maxModelRetries: budgets.maxModelRetriesPerStep,
+            maxToolCalls: budgets.maxToolCallsPerTask,
+            maxInputBytes: budgets.maxInputBytes,
             maxOutputTokens: effectiveMaxOutputTokens,
-            timeoutMs: TASK_TIMEOUT_MS,
+            timeoutMs: budgets.taskTimeoutMs,
+            modelRequestTimeoutMs: effectiveRequestTimeoutMs,
+            upstreamIdleTimeoutMs: effectiveIdleTimeoutMs,
+            cancelGraceMs: budgets.cancelGraceMs,
           },
           resolvedAt: now.toISOString(),
         };
@@ -557,6 +666,26 @@ export class TaskAdmissionService implements OnModuleDestroy {
           errorCode: 'NOT_FOUND',
           messageKey: 'conversation.notFound',
         });
+      }
+      if (error instanceof AdmissionLimitDeniedError) {
+        await this.audit.recordOperationBestEffort({
+          occurredAt: this.clock.now(),
+          actorUserId: auth.userId,
+          actorUsername: auth.username,
+          action: 'task.admission_denied',
+          resourceKind: 'conversation',
+          resourceId: error.conversationId,
+          outcome: 'denied',
+          httpMethod: meta.httpMethod,
+          httpPath: meta.httpPath,
+          ipAddress: meta.ipAddress,
+          userAgent: meta.userAgent,
+          detail: {
+            conversationId: error.conversationId,
+            reasonCode: error.reasonCode,
+          },
+        });
+        throw error.httpException;
       }
       throw error;
     }
@@ -759,6 +888,26 @@ export class TaskAdmissionService implements OnModuleDestroy {
           errorCode: 'NOT_FOUND',
           messageKey: 'conversation.notFound',
         });
+      }
+      if (error instanceof AdmissionLimitDeniedError) {
+        await this.audit.recordOperationBestEffort({
+          occurredAt: this.clock.now(),
+          actorUserId: auth.userId,
+          actorUsername: auth.username,
+          action: 'task.admission_denied',
+          resourceKind: 'conversation',
+          resourceId: error.conversationId,
+          outcome: 'denied',
+          httpMethod: meta.httpMethod,
+          httpPath: meta.httpPath,
+          ipAddress: meta.ipAddress,
+          userAgent: meta.userAgent,
+          detail: {
+            conversationId: error.conversationId,
+            reasonCode: error.reasonCode,
+          },
+        });
+        throw error.httpException;
       }
       throw error;
     }
@@ -1006,6 +1155,26 @@ export class TaskAdmissionService implements OnModuleDestroy {
           errorCode: 'NOT_FOUND',
           messageKey: 'conversation.notFound',
         });
+      }
+      if (error instanceof AdmissionLimitDeniedError) {
+        await this.audit.recordOperationBestEffort({
+          occurredAt: this.clock.now(),
+          actorUserId: auth.userId,
+          actorUsername: auth.username,
+          action: 'task.admission_denied',
+          resourceKind: 'conversation',
+          resourceId: error.conversationId,
+          outcome: 'denied',
+          httpMethod: meta.httpMethod,
+          httpPath: meta.httpPath,
+          ipAddress: meta.ipAddress,
+          userAgent: meta.userAgent,
+          detail: {
+            conversationId: error.conversationId,
+            reasonCode: error.reasonCode,
+          },
+        });
+        throw error.httpException;
       }
       throw error;
     }

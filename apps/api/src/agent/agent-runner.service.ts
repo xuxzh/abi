@@ -1,5 +1,6 @@
 import {
   TASK_MAX_MODEL_CALLS,
+  TASK_MAX_MODEL_RETRIES,
   TASK_MAX_OUTPUT_TOKENS,
   TASK_MODEL_REQUEST_TIMEOUT_MS,
   TASK_TIMEOUT_MS,
@@ -37,7 +38,15 @@ import {
 import { AuthorizationService } from '../identity/authorization.service.js';
 import { AuditWriteService } from '../system/audit/audit-write.service.js';
 import { ModelSecretService } from '../models/model-secret.service.js';
-import { ModelUsageService } from '../models/model-usage.service.js';
+import {
+  ModelUsageService,
+  addExactDecimalCosts,
+  calculateEstimatedModelCost,
+} from '../models/model-usage.service.js';
+import {
+  classifyModelRetry,
+  computeRetryDelayMs,
+} from '../models/model-retry-policy.js';
 import {
   PiAiClientService,
   hasReportedUsage,
@@ -84,8 +93,14 @@ interface TaskSnapshotRow {
     cacheWritePricePerMillion: string | null;
     budgets?: {
       maxModelCalls?: number;
+      maxModelRetries?: number;
+      maxToolCalls?: number;
+      maxInputBytes?: number;
       maxOutputTokens?: number;
       timeoutMs?: number;
+      modelRequestTimeoutMs?: number;
+      upstreamIdleTimeoutMs?: number;
+      cancelGraceMs?: number;
     };
   };
   model_calls_used: number;
@@ -151,30 +166,6 @@ function emptyUsage(): Usage {
   };
 }
 
-function buildErrorStream(
-  model: Model<any>,
-  stopReason: 'error' | 'aborted',
-  errorCode: string,
-): ReturnType<StreamFn> {
-  const out = createAssistantMessageEventStream();
-  const message: AssistantMessage = {
-    role: 'assistant',
-    content: [],
-    api: model.api,
-    provider: model.provider,
-    model: model.id,
-    usage: emptyUsage(),
-    stopReason,
-    errorMessage: errorCode,
-    timestamp: Date.now(),
-  };
-  queueMicrotask(() => {
-    out.push({ type: 'error', reason: stopReason, error: message });
-    out.end(message);
-  });
-  return out;
-}
-
 function mapErrorCodeToMessageKey(errorCode: string, category: TaskTerminationCategory): string {
   if (category === 'security') {
     if (errorCode === 'PROVIDER_CONFIG_CHANGED' || errorCode === 'MODEL_CONFIG_CHANGED') {
@@ -221,6 +212,7 @@ export class AgentRunnerService
   private readonly activeExecutions = new Map<string, Promise<void>>();
   private unsubscribeInvalidation?: () => void;
   private securityRevalidateIntervalMs = SECURITY_REVALIDATE_INTERVAL_MS;
+  private retryRng?: () => number;
   private shuttingDown = false;
 
   constructor(
@@ -249,6 +241,10 @@ export class AgentRunnerService
 
   setSecurityRevalidateIntervalMsForTesting(ms: number): void {
     this.securityRevalidateIntervalMs = Math.max(20, ms);
+  }
+
+  setRetryRngForTesting(rng: (() => number) | undefined): void {
+    this.retryRng = rng;
   }
 
   private handleSecurityInvalidation(event: SecurityInvalidationEvent): void {
@@ -391,6 +387,7 @@ export class AgentRunnerService
     let totalOutputTokens: number | null = null;
     let totalCacheReadTokens: number | null = null;
     let totalCacheWriteTokens: number | null = null;
+    const callEstimatedCosts: Array<string | null> = [];
     let currency: ModelCurrency | null = null;
     let guardedFailure: GuardedRunError | null = null;
     let taskTimeoutHit = false;
@@ -441,13 +438,33 @@ export class AgentRunnerService
       activeEntry.revalidateTimer.unref?.();
       this.activeEntries.set(taskId, activeEntry);
 
-      const maxModelCalls = Math.min(cfg.budgets?.maxModelCalls ?? TASK_MAX_MODEL_CALLS, TASK_MAX_MODEL_CALLS);
+      const maxModelCalls = Math.min(
+        Math.max(1, cfg.budgets?.maxModelCalls ?? TASK_MAX_MODEL_CALLS),
+        20,
+      );
+      const maxModelRetries = Math.min(
+        Math.max(0, cfg.budgets?.maxModelRetries ?? TASK_MAX_MODEL_RETRIES),
+        5,
+      );
       const maxOutputTokens = Math.min(
         cfg.maxOutputTokens,
         cfg.budgets?.maxOutputTokens ?? TASK_MAX_OUTPUT_TOKENS,
-        TASK_MAX_OUTPUT_TOKENS,
+        32_768,
       );
-      const taskTimeoutMs = Math.min(cfg.budgets?.timeoutMs ?? TASK_TIMEOUT_MS, TASK_TIMEOUT_MS);
+      const taskTimeoutMs = Math.min(
+        Math.max(1_000, cfg.budgets?.timeoutMs ?? TASK_TIMEOUT_MS),
+        600_000,
+      );
+      const modelRequestTimeoutMs = Math.min(
+        taskTimeoutMs,
+        Math.max(1_000, cfg.budgets?.modelRequestTimeoutMs ?? TASK_MODEL_REQUEST_TIMEOUT_MS),
+        300_000,
+      );
+      const upstreamIdleTimeoutMs = Math.min(
+        modelRequestTimeoutMs,
+        Math.max(1_000, cfg.budgets?.upstreamIdleTimeoutMs ?? TASK_UPSTREAM_IDLE_TIMEOUT_MS),
+        120_000,
+      );
 
       taskTimeoutTimer = setTimeout(() => {
         taskTimeoutHit = true;
@@ -574,268 +591,408 @@ export class AgentRunnerService
         context: TranscriptContext,
         callOptions,
       ) => {
-        // 1. Check security termination, cancellation, or task timeout before touching DB or outbound.
-        if (activeEntry?.securityFailure) {
-          guardedFailure = activeEntry.securityFailure;
-          return buildErrorStream(model, 'aborted', activeEntry.securityFailure.code);
-        }
-        if (taskAbort.signal.aborted || callOptions?.signal?.aborted) {
-          const code = taskTimeoutHit ? 'TASK_TIMEOUT' : 'ABORTED';
-          guardedFailure ??= {
-            code,
-            messageKey: mapErrorCodeToMessageKey(code, taskTimeoutHit ? 'error' : 'user_cancel'),
-            terminationCategory: taskTimeoutHit ? 'error' : 'user_cancel',
-            nextStatus: taskTimeoutHit ? 'failed' : 'cancelled',
-          };
-          return buildErrorStream(model, taskTimeoutHit ? 'error' : 'aborted', code);
-        }
+        const out = createAssistantMessageEventStream();
 
-        // 2. Re-verify identity, permissions, active status, model grant & frozen config version.
-        const liveCheck = await this.verifyLiveEligibilityAndConfig(task, executionId);
-        if (!liveCheck.ok) {
-          guardedFailure = liveCheck.failure;
-          return buildErrorStream(model, 'aborted', liveCheck.failure.code);
-        }
-
-        // 3. Atomically reserve one model call budget slot before issuing outbound request.
-        const reservedAttempt = await this.reserveModelCallBudget(
-          task.id,
-          executionId,
-          maxModelCalls,
-        );
-        if (reservedAttempt === null) {
-          guardedFailure = {
-            code: 'MODEL_CALL_BUDGET_EXCEEDED',
-            messageKey: 'task.budgetExceeded',
-            terminationCategory: 'error',
-            nextStatus: 'failed',
-          };
-          return buildErrorStream(model, 'error', 'MODEL_CALL_BUDGET_EXCEEDED');
-        }
-        modelCallsUsed = reservedAttempt;
-
-        // 4. Load decrypted credentials from the frozen provider (never logged or returned).
-        let apiKey: string | undefined;
-        let extraHeaders: Record<string, string> | undefined;
-        try {
-          if (liveCheck.authMode === 'api_key') {
-            apiKey =
-              (await this.secrets.loadDecryptedSecret(cfg.providerId, 'api_key')) ?? undefined;
+        const abortableSleep = (ms: number): Promise<boolean> => {
+          if (ms <= 0) return Promise.resolve(!taskAbort.signal.aborted && !callOptions?.signal?.aborted);
+          if (taskAbort.signal.aborted || callOptions?.signal?.aborted) {
+            return Promise.resolve(false);
           }
-          extraHeaders = await this.secrets.loadDecryptedExtraHeaders(cfg.providerId);
-        } catch {
-          guardedFailure = {
-            code: 'CREDENTIAL_UNAVAILABLE',
-            messageKey: 'task.executionFailed',
-            terminationCategory: 'security',
-            nextStatus: 'failed',
-          };
-          return buildErrorStream(model, 'error', 'CREDENTIAL_UNAVAILABLE');
-        }
-
-        // 5. Register `chat` usage row BEFORE outbound call.
-        const callStartedMs = this.clock.now().getTime();
-        const usageId = await this.usageService.recordCallStart({
-          purpose: 'chat',
-          modelId: cfg.modelId,
-          providerId: cfg.providerId,
-          actorUserId: task.owner_user_id,
-          providerConfigVersion: cfg.providerConfigVersion,
-          modelConfigVersion: cfg.modelConfigVersion,
-          modelDisplayName: cfg.displayName,
-          upstreamModelId: cfg.upstreamModelId,
-          protocol: cfg.protocol,
-          taskId: task.id,
-          attemptNumber: reservedAttempt,
-          currency: cfg.currency,
-          inputPricePerMillion: cfg.inputPricePerMillion,
-          outputPricePerMillion: cfg.outputPricePerMillion,
-          cacheReadPricePerMillion: cfg.cacheReadPricePerMillion,
-          cacheWritePricePerMillion: cfg.cacheWritePricePerMillion,
-        });
-
-        // 6. Enforce per-request timeout (capped by remaining task time) and upstream idle timeout.
-        const remainingTaskMs = Math.max(100, taskTimeoutMs - (this.clock.now().getTime() - startedMs));
-        const requestTimeoutMs = Math.min(remainingTaskMs, TASK_MODEL_REQUEST_TIMEOUT_MS);
-
-        const reqAbort = new AbortController();
-        let reqTimeoutHit = false;
-        let idleTimeoutHit = false;
-        let idleTimer: NodeJS.Timeout | undefined;
-
-        const resetIdleTimer = () => {
-          if (idleTimer) clearTimeout(idleTimer);
-          idleTimer = setTimeout(() => {
-            idleTimeoutHit = true;
-            reqAbort.abort(new Error('UPSTREAM_IDLE_TIMEOUT'));
-          }, TASK_UPSTREAM_IDLE_TIMEOUT_MS);
-          idleTimer.unref?.();
+          return new Promise<boolean>((resolve) => {
+            const onAbort = () => {
+              clearTimeout(timer);
+              resolve(false);
+            };
+            const timer = setTimeout(() => {
+              taskAbort.signal.removeEventListener('abort', onAbort);
+              callOptions?.signal?.removeEventListener('abort', onAbort);
+              resolve(true);
+            }, ms);
+            timer.unref?.();
+            taskAbort.signal.addEventListener('abort', onAbort, { once: true });
+            callOptions?.signal?.addEventListener('abort', onAbort, { once: true });
+          });
         };
 
-        const reqTimeoutTimer = setTimeout(() => {
-          reqTimeoutHit = true;
-          reqAbort.abort(new Error('REQUEST_TIMEOUT'));
-        }, requestTimeoutMs);
-        reqTimeoutTimer.unref?.();
-
-        const forwardTaskAbort = () => reqAbort.abort(taskAbort.signal.reason ?? new Error('ABORTED'));
-        const forwardCallAbort = () =>
-          reqAbort.abort(callOptions?.signal?.reason ?? new Error('ABORTED'));
-        taskAbort.signal.addEventListener('abort', forwardTaskAbort, { once: true });
-        callOptions?.signal?.addEventListener('abort', forwardCallAbort, { once: true });
-
-        resetIdleTimer();
-
-        const handle = this.piAi.stream(
-          {
-            providerId: cfg.providerId,
-            modelId: cfg.modelId,
-            protocol: cfg.protocol,
-            baseUrl: liveCheck.baseUrl,
-            authMode: liveCheck.authMode,
-            ...(apiKey ? { apiKey } : {}),
-            ...(extraHeaders && Object.keys(extraHeaders).length > 0 ? { extraHeaders } : {}),
-            allowPrivateHttp: liveCheck.allowPrivateHttp,
-            upstreamModelId: cfg.upstreamModelId,
-            displayName: cfg.displayName,
-            contextWindowTokens: cfg.contextWindowTokens,
-            maxOutputTokens,
-          },
-          context,
-          {
-            maxTokens: maxOutputTokens,
-            timeoutMs: requestTimeoutMs,
-            signal: reqAbort.signal,
-          },
-        );
-
-        // Proxy Pi AI event stream while resetting idle timer, stripping thinking events,
-        // and persisting usage on completion/error.
-        const out = createAssistantMessageEventStream();
         void (async () => {
           let finalMessage: AssistantMessage | null = null;
-          let errorCode: string | null = null;
-          let sawError = false;
+          let emittedAnyOutput = false;
 
-          try {
-            for await (const event of handle.stream) {
-              resetIdleTimer();
-              if (activeEntry?.securityFailure) {
-                guardedFailure = activeEntry.securityFailure;
-                accumulatedText = '';
-                sawError = true;
-                errorCode = activeEntry.securityFailure.code;
-                out.push({
-                  type: 'error',
-                  reason: 'aborted',
-                  error: {
-                    role: 'assistant',
-                    content: [],
-                    api: model.api,
-                    provider: model.provider,
-                    model: model.id,
-                    usage: emptyUsage(),
-                    stopReason: 'aborted',
-                    errorMessage: errorCode,
-                    timestamp: Date.now(),
-                  },
-                } as AssistantMessageEvent);
-                break;
+          for (let stepAttempt = 0; stepAttempt <= maxModelRetries; stepAttempt += 1) {
+            // 1. Check security termination, cancellation, or task timeout before touching DB or outbound.
+            if (activeEntry?.securityFailure) {
+              guardedFailure = activeEntry.securityFailure;
+              const errMsg: AssistantMessage = {
+                role: 'assistant',
+                content: [],
+                api: model.api,
+                provider: model.provider,
+                model: model.id,
+                usage: emptyUsage(),
+                stopReason: 'aborted',
+                errorMessage: activeEntry.securityFailure.code,
+                timestamp: Date.now(),
+              };
+              finalMessage = errMsg;
+              out.push({ type: 'error', reason: 'aborted', error: errMsg });
+              break;
+            }
+            if (taskAbort.signal.aborted || callOptions?.signal?.aborted) {
+              const code = taskTimeoutHit ? 'TASK_TIMEOUT' : 'ABORTED';
+              guardedFailure ??= {
+                code,
+                messageKey: mapErrorCodeToMessageKey(code, taskTimeoutHit ? 'error' : 'user_cancel'),
+                terminationCategory: taskTimeoutHit ? 'error' : 'user_cancel',
+                nextStatus: taskTimeoutHit ? 'failed' : 'cancelled',
+              };
+              const errMsg: AssistantMessage = {
+                role: 'assistant',
+                content: [],
+                api: model.api,
+                provider: model.provider,
+                model: model.id,
+                usage: emptyUsage(),
+                stopReason: taskTimeoutHit ? 'error' : 'aborted',
+                errorMessage: code,
+                timestamp: Date.now(),
+              };
+              finalMessage = errMsg;
+              out.push({
+                type: 'error',
+                reason: taskTimeoutHit ? 'error' : 'aborted',
+                error: errMsg,
+              });
+              break;
+            }
+
+            // 2. Re-verify identity, permissions, active status, model grant & frozen config version.
+            const liveCheck = await this.verifyLiveEligibilityAndConfig(task, executionId);
+            if (!liveCheck.ok) {
+              guardedFailure = liveCheck.failure;
+              const errMsg: AssistantMessage = {
+                role: 'assistant',
+                content: [],
+                api: model.api,
+                provider: model.provider,
+                model: model.id,
+                usage: emptyUsage(),
+                stopReason: 'aborted',
+                errorMessage: liveCheck.failure.code,
+                timestamp: Date.now(),
+              };
+              finalMessage = errMsg;
+              out.push({ type: 'error', reason: 'aborted', error: errMsg });
+              break;
+            }
+
+            // 3. Atomically reserve one model call budget slot before issuing outbound request.
+            const reservedAttempt = await this.reserveModelCallBudget(
+              task.id,
+              executionId,
+              maxModelCalls,
+            );
+            if (reservedAttempt === null) {
+              guardedFailure = {
+                code: 'MODEL_CALL_BUDGET_EXCEEDED',
+                messageKey: 'task.budgetExceeded',
+                terminationCategory: 'error',
+                nextStatus: 'failed',
+              };
+              await this.audit?.recordOperationBestEffort({
+                occurredAt: this.clock.now(),
+                actorUserId: task.owner_user_id,
+                actorUsername: null,
+                action: 'task.budget_denied',
+                resourceKind: 'task',
+                resourceId: task.id,
+                outcome: 'denied',
+                detail: {
+                  conversationId: task.conversation_id,
+                  taskId: task.id,
+                  reasonCode: 'MODEL_CALL_BUDGET_EXCEEDED',
+                  maxModelCalls,
+                },
+              });
+              const errMsg: AssistantMessage = {
+                role: 'assistant',
+                content: [],
+                api: model.api,
+                provider: model.provider,
+                model: model.id,
+                usage: emptyUsage(),
+                stopReason: 'error',
+                errorMessage: 'MODEL_CALL_BUDGET_EXCEEDED',
+                timestamp: Date.now(),
+              };
+              finalMessage = errMsg;
+              out.push({ type: 'error', reason: 'error', error: errMsg });
+              break;
+            }
+            modelCallsUsed = reservedAttempt;
+
+            // 4. Load decrypted credentials from the frozen provider (never logged or returned).
+            let apiKey: string | undefined;
+            let extraHeaders: Record<string, string> | undefined;
+            try {
+              if (liveCheck.authMode === 'api_key') {
+                apiKey =
+                  (await this.secrets.loadDecryptedSecret(cfg.providerId, 'api_key')) ?? undefined;
               }
-              // Strip internal reasoning events so thinking never reaches storage or callers.
-              if (
-                event.type === 'thinking_start' ||
-                event.type === 'thinking_delta' ||
-                event.type === 'thinking_end'
-              ) {
-                continue;
-              }
-              if (event.type === 'text_delta') {
-                accumulatedText += event.delta;
-              }
-              if (event.type === 'done') {
-                finalMessage = sanitizeAssistantMessage(event.message);
-                out.push({ ...event, message: finalMessage });
-              } else if (event.type === 'error') {
-                sawError = true;
-                finalMessage = sanitizeAssistantMessage(event.error);
-                errorCode = idleTimeoutHit
-                  ? 'UPSTREAM_IDLE_TIMEOUT'
-                  : reqTimeoutHit
-                    ? taskTimeoutHit
-                      ? 'TASK_TIMEOUT'
-                      : 'REQUEST_TIMEOUT'
-                    : taskAbort.signal.aborted
+              extraHeaders = await this.secrets.loadDecryptedExtraHeaders(cfg.providerId);
+            } catch {
+              guardedFailure = {
+                code: 'CREDENTIAL_UNAVAILABLE',
+                messageKey: 'task.executionFailed',
+                terminationCategory: 'security',
+                nextStatus: 'failed',
+              };
+              const errMsg: AssistantMessage = {
+                role: 'assistant',
+                content: [],
+                api: model.api,
+                provider: model.provider,
+                model: model.id,
+                usage: emptyUsage(),
+                stopReason: 'error',
+                errorMessage: 'CREDENTIAL_UNAVAILABLE',
+                timestamp: Date.now(),
+              };
+              finalMessage = errMsg;
+              out.push({ type: 'error', reason: 'error', error: errMsg });
+              break;
+            }
+
+            // 5. Register `chat` usage row BEFORE outbound call.
+            const callStartedMs = this.clock.now().getTime();
+            const usageId = await this.usageService.recordCallStart({
+              purpose: 'chat',
+              modelId: cfg.modelId,
+              providerId: cfg.providerId,
+              actorUserId: task.owner_user_id,
+              providerConfigVersion: cfg.providerConfigVersion,
+              modelConfigVersion: cfg.modelConfigVersion,
+              modelDisplayName: cfg.displayName,
+              upstreamModelId: cfg.upstreamModelId,
+              protocol: cfg.protocol,
+              taskId: task.id,
+              attemptNumber: reservedAttempt,
+              currency: cfg.currency,
+              inputPricePerMillion: cfg.inputPricePerMillion,
+              outputPricePerMillion: cfg.outputPricePerMillion,
+              cacheReadPricePerMillion: cfg.cacheReadPricePerMillion,
+              cacheWritePricePerMillion: cfg.cacheWritePricePerMillion,
+            });
+
+            // 6. Enforce per-request timeout (capped by remaining task time) and upstream idle timeout.
+            const remainingTaskMs = Math.max(
+              100,
+              taskTimeoutMs - (this.clock.now().getTime() - startedMs),
+            );
+            const requestTimeoutMs = Math.min(remainingTaskMs, modelRequestTimeoutMs);
+
+            const reqAbort = new AbortController();
+            let reqTimeoutHit = false;
+            let idleTimeoutHit = false;
+            let idleTimer: NodeJS.Timeout | undefined;
+
+            const resetIdleTimer = () => {
+              if (idleTimer) clearTimeout(idleTimer);
+              idleTimer = setTimeout(() => {
+                idleTimeoutHit = true;
+                reqAbort.abort(new Error('UPSTREAM_IDLE_TIMEOUT'));
+              }, upstreamIdleTimeoutMs);
+              idleTimer.unref?.();
+            };
+
+            const reqTimeoutTimer = setTimeout(() => {
+              reqTimeoutHit = true;
+              reqAbort.abort(new Error('REQUEST_TIMEOUT'));
+            }, requestTimeoutMs);
+            reqTimeoutTimer.unref?.();
+
+            const forwardTaskAbort = () =>
+              reqAbort.abort(taskAbort.signal.reason ?? new Error('ABORTED'));
+            const forwardCallAbort = () =>
+              reqAbort.abort(callOptions?.signal?.reason ?? new Error('ABORTED'));
+            taskAbort.signal.addEventListener('abort', forwardTaskAbort, { once: true });
+            callOptions?.signal?.addEventListener('abort', forwardCallAbort, { once: true });
+
+            resetIdleTimer();
+
+            const handle = this.piAi.stream(
+              {
+                providerId: cfg.providerId,
+                modelId: cfg.modelId,
+                protocol: cfg.protocol,
+                baseUrl: liveCheck.baseUrl,
+                authMode: liveCheck.authMode,
+                ...(apiKey ? { apiKey } : {}),
+                ...(extraHeaders && Object.keys(extraHeaders).length > 0 ? { extraHeaders } : {}),
+                allowPrivateHttp: liveCheck.allowPrivateHttp,
+                upstreamModelId: cfg.upstreamModelId,
+                displayName: cfg.displayName,
+                contextWindowTokens: cfg.contextWindowTokens,
+                maxOutputTokens,
+              },
+              context,
+              {
+                maxTokens: maxOutputTokens,
+                timeoutMs: requestTimeoutMs,
+                signal: reqAbort.signal,
+              },
+            );
+
+            let attemptFinalMessage: AssistantMessage | null = null;
+            let attemptErrorCode: string | null = null;
+            let attemptErrorReason: 'error' | 'aborted' = 'error';
+            let attemptSawError = false;
+            let bufferedErrorEvent: AssistantMessageEvent | null = null;
+            const bufferedNonErrorEvents: AssistantMessageEvent[] = [];
+
+            try {
+              for await (const event of handle.stream) {
+                resetIdleTimer();
+                if (activeEntry?.securityFailure) {
+                  guardedFailure = activeEntry.securityFailure;
+                  accumulatedText = '';
+                  attemptSawError = true;
+                  attemptErrorReason = 'aborted';
+                  attemptErrorCode = activeEntry.securityFailure.code;
+                  bufferedErrorEvent = {
+                    type: 'error',
+                    reason: 'aborted',
+                    error: {
+                      role: 'assistant',
+                      content: [],
+                      api: model.api,
+                      provider: model.provider,
+                      model: model.id,
+                      usage: emptyUsage(),
+                      stopReason: 'aborted',
+                      errorMessage: attemptErrorCode,
+                      timestamp: Date.now(),
+                    },
+                  } as AssistantMessageEvent;
+                  break;
+                }
+                // Strip internal reasoning events so thinking never reaches storage or callers.
+                if (
+                  event.type === 'thinking_start' ||
+                  event.type === 'thinking_delta' ||
+                  event.type === 'thinking_end'
+                ) {
+                  continue;
+                }
+                if (
+                  event.type === 'text_delta' ||
+                  event.type === 'toolcall_start' ||
+                  event.type === 'toolcall_delta' ||
+                  event.type === 'toolcall_end'
+                ) {
+                  emittedAnyOutput = true;
+                  if (event.type === 'text_delta') {
+                    accumulatedText += event.delta;
+                  }
+                  for (const pending of bufferedNonErrorEvents.splice(0, bufferedNonErrorEvents.length)) {
+                    out.push(pending);
+                  }
+                  out.push(event);
+                  continue;
+                }
+                if (event.type === 'done') {
+                  attemptFinalMessage = sanitizeAssistantMessage(event.message);
+                  for (const pending of bufferedNonErrorEvents.splice(0, bufferedNonErrorEvents.length)) {
+                    out.push(pending);
+                  }
+                  out.push({ ...event, message: attemptFinalMessage });
+                } else if (event.type === 'error') {
+                  attemptSawError = true;
+                  attemptErrorReason = event.reason;
+                  attemptFinalMessage = sanitizeAssistantMessage(event.error);
+                  attemptErrorCode = idleTimeoutHit
+                    ? 'UPSTREAM_IDLE_TIMEOUT'
+                    : reqTimeoutHit
                       ? taskTimeoutHit
                         ? 'TASK_TIMEOUT'
-                        : 'ABORTED'
-                      : sanitizePiAiErrorCode(event.error.errorMessage, handle.getLastHttpStatus());
-                out.push({
-                  type: 'error',
-                  reason: event.reason,
-                  error: { ...finalMessage, errorMessage: errorCode },
-                } as AssistantMessageEvent);
-              } else {
-                out.push(event);
+                        : 'REQUEST_TIMEOUT'
+                      : taskAbort.signal.aborted
+                        ? taskTimeoutHit
+                          ? 'TASK_TIMEOUT'
+                          : 'ABORTED'
+                        : (() => {
+                            const sanitized = sanitizePiAiErrorCode(
+                              event.error.errorMessage,
+                              handle.getLastHttpStatus(),
+                            );
+                            return sanitized === 'ABORTED' ? 'UPSTREAM_ERROR' : sanitized;
+                          })();
+                  bufferedErrorEvent = {
+                    type: 'error',
+                    reason: event.reason,
+                    error: { ...attemptFinalMessage, errorMessage: attemptErrorCode },
+                  } as AssistantMessageEvent;
+                } else {
+                  if (emittedAnyOutput) {
+                    out.push(event);
+                  } else {
+                    bufferedNonErrorEvents.push(event);
+                  }
+                }
               }
-            }
-          } catch (error) {
-            sawError = true;
-            errorCode = idleTimeoutHit
-              ? 'UPSTREAM_IDLE_TIMEOUT'
-              : reqTimeoutHit
-                ? taskTimeoutHit
-                  ? 'TASK_TIMEOUT'
-                  : 'REQUEST_TIMEOUT'
-                : taskAbort.signal.aborted
+            } catch (error) {
+              attemptSawError = true;
+              attemptErrorCode = idleTimeoutHit
+                ? 'UPSTREAM_IDLE_TIMEOUT'
+                : reqTimeoutHit
                   ? taskTimeoutHit
                     ? 'TASK_TIMEOUT'
-                    : 'ABORTED'
-                  : sanitizePiAiErrorCode(error, handle.getLastHttpStatus());
-            const errMsg: AssistantMessage = {
-              role: 'assistant',
-              content: [],
-              api: model.api,
-              provider: model.provider,
-              model: model.id,
-              usage: emptyUsage(),
-              stopReason: taskAbort.signal.aborted && !taskTimeoutHit ? 'aborted' : 'error',
-              errorMessage: errorCode,
-              timestamp: Date.now(),
-            };
-            finalMessage = errMsg;
-            out.push({ type: 'error', reason: errMsg.stopReason === 'aborted' ? 'aborted' : 'error', error: errMsg });
-          } finally {
-            if (idleTimer) clearTimeout(idleTimer);
-            clearTimeout(reqTimeoutTimer);
-            taskAbort.signal.removeEventListener('abort', forwardTaskAbort);
-            callOptions?.signal?.removeEventListener('abort', forwardCallAbort);
+                    : 'REQUEST_TIMEOUT'
+                  : taskAbort.signal.aborted
+                    ? taskTimeoutHit
+                      ? 'TASK_TIMEOUT'
+                      : 'ABORTED'
+                    : sanitizePiAiErrorCode(error, handle.getLastHttpStatus());
+              attemptErrorReason =
+                taskAbort.signal.aborted && !taskTimeoutHit ? 'aborted' : 'error';
+              const errMsg: AssistantMessage = {
+                role: 'assistant',
+                content: [],
+                api: model.api,
+                provider: model.provider,
+                model: model.id,
+                usage: emptyUsage(),
+                stopReason: attemptErrorReason,
+                errorMessage: attemptErrorCode,
+                timestamp: Date.now(),
+              };
+              attemptFinalMessage = errMsg;
+              bufferedErrorEvent = {
+                type: 'error',
+                reason: attemptErrorReason,
+                error: errMsg,
+              } as AssistantMessageEvent;
+            } finally {
+              if (idleTimer) clearTimeout(idleTimer);
+              clearTimeout(reqTimeoutTimer);
+              taskAbort.signal.removeEventListener('abort', forwardTaskAbort);
+              callOptions?.signal?.removeEventListener('abort', forwardCallAbort);
 
-            const callDurationMs = this.clock.now().getTime() - callStartedMs;
-            const reported = hasReportedUsage(finalMessage?.usage);
-            const usageInput = reported ? (finalMessage?.usage.input ?? null) : null;
-            const usageOutput = reported ? (finalMessage?.usage.output ?? null) : null;
-            const usageCacheRead = reported ? (finalMessage?.usage.cacheRead ?? null) : null;
-            const usageCacheWrite = reported ? (finalMessage?.usage.cacheWrite ?? null) : null;
+              const callDurationMs = this.clock.now().getTime() - callStartedMs;
+              const reported = hasReportedUsage(attemptFinalMessage?.usage);
+              const usageInput = reported ? (attemptFinalMessage?.usage.input ?? null) : null;
+              const usageOutput = reported ? (attemptFinalMessage?.usage.output ?? null) : null;
+              const usageCacheRead = reported ? (attemptFinalMessage?.usage.cacheRead ?? null) : null;
+              const usageCacheWrite = reported ? (attemptFinalMessage?.usage.cacheWrite ?? null) : null;
 
-            if (reported) {
-              lastUsageAvailable = true;
-              totalInputTokens = (totalInputTokens ?? 0) + (usageInput ?? 0);
-              totalOutputTokens = (totalOutputTokens ?? 0) + (usageOutput ?? 0);
-              totalCacheReadTokens = (totalCacheReadTokens ?? 0) + (usageCacheRead ?? 0);
-              totalCacheWriteTokens = (totalCacheWriteTokens ?? 0) + (usageCacheWrite ?? 0);
-            }
+              if (reported) {
+                lastUsageAvailable = true;
+                totalInputTokens = (totalInputTokens ?? 0) + (usageInput ?? 0);
+                totalOutputTokens = (totalOutputTokens ?? 0) + (usageOutput ?? 0);
+                totalCacheReadTokens = (totalCacheReadTokens ?? 0) + (usageCacheRead ?? 0);
+                totalCacheWriteTokens = (totalCacheWriteTokens ?? 0) + (usageCacheWrite ?? 0);
+              }
 
-            const usageStatus =
-              !sawError && finalMessage && finalMessage.stopReason !== 'error' && finalMessage.stopReason !== 'aborted'
-                ? 'succeeded'
-                : errorCode === 'ABORTED'
-                  ? 'cancelled'
-                  : 'failed';
-
-            await this.usageService
-              .recordCallFinish(usageId, {
-                status: usageStatus,
+              const callCost = calculateEstimatedModelCost({
                 usageAvailable: reported,
                 inputTokens: usageInput,
                 outputTokens: usageOutput,
@@ -845,30 +1002,174 @@ export class AgentRunnerService
                 outputPricePerMillion: cfg.outputPricePerMillion,
                 cacheReadPricePerMillion: cfg.cacheReadPricePerMillion,
                 cacheWritePricePerMillion: cfg.cacheWritePricePerMillion,
-                durationMs: callDurationMs,
-                errorCode,
-              })
-              .catch((err) => {
-                this.logger.warn(
-                  `Failed to finish usage record ${usageId}: ${err instanceof Error ? err.message : 'unknown'}`,
-                );
               });
+              callEstimatedCosts.push(callCost);
+
+              const usageStatus =
+                !attemptSawError &&
+                attemptFinalMessage &&
+                attemptFinalMessage.stopReason !== 'error' &&
+                attemptFinalMessage.stopReason !== 'aborted'
+                  ? 'succeeded'
+                  : attemptErrorCode === 'ABORTED'
+                    ? 'cancelled'
+                    : handle.hasReceivedResponse() &&
+                        !attemptErrorCode &&
+                        attemptSawError
+                      ? 'unknown'
+                      : 'failed';
+
+              await this.usageService
+                .recordCallFinish(usageId, {
+                  status: usageStatus,
+                  usageAvailable: reported,
+                  inputTokens: usageInput,
+                  outputTokens: usageOutput,
+                  cacheReadTokens: usageCacheRead,
+                  cacheWriteTokens: usageCacheWrite,
+                  inputPricePerMillion: cfg.inputPricePerMillion,
+                  outputPricePerMillion: cfg.outputPricePerMillion,
+                  cacheReadPricePerMillion: cfg.cacheReadPricePerMillion,
+                  cacheWritePricePerMillion: cfg.cacheWritePricePerMillion,
+                  durationMs: callDurationMs,
+                  errorCode: attemptErrorCode,
+                })
+                .catch((err) => {
+                  this.logger.warn(
+                    `Failed to finish usage record ${usageId}: ${err instanceof Error ? err.message : 'unknown'}`,
+                  );
+                });
+            }
+
+            finalMessage = attemptFinalMessage;
+
+            if (!attemptSawError) {
+              break;
+            }
 
             if (activeEntry?.securityFailure) {
               guardedFailure = activeEntry.securityFailure;
               accumulatedText = '';
-            } else if (sawError && errorCode && !guardedFailure) {
-              const isUserCancel = errorCode === 'ABORTED';
+              if (bufferedErrorEvent) out.push(bufferedErrorEvent);
+              break;
+            }
+
+            const httpStatus = handle.getLastHttpStatus();
+            const isPreConnect = handle.isPreConnectFailure();
+            const isOutcomeUnknown =
+              !isPreConnect &&
+              httpStatus === null &&
+              !idleTimeoutHit &&
+              !reqTimeoutHit &&
+              !taskAbort.signal.aborted;
+
+            const retryReason =
+              stepAttempt < maxModelRetries && reservedAttempt < maxModelCalls
+                ? classifyModelRetry({
+                    httpStatus,
+                    errorCode: attemptErrorCode ?? 'UPSTREAM_ERROR',
+                    hasEmittedOutput: emittedAnyOutput,
+                    isAborted: Boolean(taskAbort.signal.aborted || callOptions?.signal?.aborted),
+                    isSecurityTerminated: Boolean(activeEntry?.securityFailure),
+                    isBudgetExhausted: reservedAttempt >= maxModelCalls,
+                    isPreConnectFailure: isPreConnect,
+                    isOutcomeUnknown,
+                  })
+                : null;
+
+            const remainingAfterAttemptMs = Math.max(
+              0,
+              taskTimeoutMs - (this.clock.now().getTime() - startedMs),
+            );
+            const delayMs = retryReason
+              ? computeRetryDelayMs({
+                  retryIndex: stepAttempt,
+                  retryAfterHeader: handle.getRetryAfterHeader(),
+                  nowMs: this.clock.now().getTime(),
+                  remainingTaskMs: remainingAfterAttemptMs,
+                  ...(this.retryRng ? { rng: this.retryRng } : {}),
+                })
+              : null;
+
+            if (retryReason && delayMs !== null) {
+              await this.recordModelRetryingEvent({
+                conversationId: task.conversation_id,
+                taskId: task.id,
+                attemptNumber: reservedAttempt,
+                nextAttemptNumber: reservedAttempt + 1,
+                delayMs,
+                reasonCode: retryReason,
+                httpStatus,
+              });
+              const slept = await abortableSleep(delayMs);
+              if (slept) {
+                continue;
+              }
+              const abortCode = taskTimeoutHit ? 'TASK_TIMEOUT' : 'ABORTED';
+              guardedFailure ??= {
+                code: abortCode,
+                messageKey: mapErrorCodeToMessageKey(
+                  abortCode,
+                  taskTimeoutHit ? 'error' : 'user_cancel',
+                ),
+                terminationCategory: taskTimeoutHit ? 'error' : 'user_cancel',
+                nextStatus: taskTimeoutHit ? 'failed' : 'cancelled',
+              };
+              const errMsg: AssistantMessage = {
+                role: 'assistant',
+                content: [],
+                api: model.api,
+                provider: model.provider,
+                model: model.id,
+                usage: emptyUsage(),
+                stopReason: taskTimeoutHit ? 'error' : 'aborted',
+                errorMessage: abortCode,
+                timestamp: Date.now(),
+              };
+              finalMessage = errMsg;
+              out.push({
+                type: 'error',
+                reason: taskTimeoutHit ? 'error' : 'aborted',
+                error: errMsg,
+              });
+              break;
+            }
+
+            if (attemptErrorCode && !guardedFailure) {
+              const isUserCancel = attemptErrorCode === 'ABORTED';
               guardedFailure = {
-                code: errorCode,
-                messageKey: mapErrorCodeToMessageKey(errorCode, isUserCancel ? 'user_cancel' : 'error'),
+                code: attemptErrorCode,
+                messageKey: mapErrorCodeToMessageKey(
+                  attemptErrorCode,
+                  isUserCancel ? 'user_cancel' : 'error',
+                ),
                 terminationCategory: isUserCancel ? 'user_cancel' : 'error',
                 nextStatus: isUserCancel ? 'cancelled' : 'failed',
               };
             }
-
-            out.end(finalMessage ?? undefined);
+            if (bufferedErrorEvent) {
+              out.push(bufferedErrorEvent);
+            } else {
+              out.push({
+                type: 'error',
+                reason: attemptErrorReason,
+                error: attemptFinalMessage ?? {
+                  role: 'assistant',
+                  content: [],
+                  api: model.api,
+                  provider: model.provider,
+                  model: model.id,
+                  usage: emptyUsage(),
+                  stopReason: attemptErrorReason,
+                  errorMessage: attemptErrorCode ?? 'UPSTREAM_ERROR',
+                  timestamp: Date.now(),
+                },
+              } as AssistantMessageEvent);
+            }
+            break;
           }
+
+          out.end(finalMessage ?? undefined);
         })();
 
         return out;
@@ -939,6 +1240,7 @@ export class AgentRunnerService
       }
 
       const durationMs = this.clock.now().getTime() - startedMs;
+      const estimatedCost = lastUsageAvailable ? addExactDecimalCosts(callEstimatedCosts) : null;
       const usageSummary: TaskUsageSummary = {
         usageAvailable: lastUsageAvailable,
         inputTokens: lastUsageAvailable ? totalInputTokens : null,
@@ -946,7 +1248,7 @@ export class AgentRunnerService
         cacheReadTokens: lastUsageAvailable ? totalCacheReadTokens : null,
         cacheWriteTokens: lastUsageAvailable ? totalCacheWriteTokens : null,
         currency: lastUsageAvailable ? currency : null,
-        estimatedCost: null,
+        estimatedCost,
       };
 
       if (guardedFailure) {
@@ -1211,6 +1513,55 @@ export class AgentRunnerService
       authMode: live.auth_mode,
       allowPrivateHttp: Boolean(live.allow_private_http),
     };
+  }
+
+  private async recordModelRetryingEvent(input: {
+    readonly conversationId: string;
+    readonly taskId: string;
+    readonly attemptNumber: number;
+    readonly nextAttemptNumber: number;
+    readonly delayMs: number;
+    readonly reasonCode: string;
+    readonly httpStatus: number | null;
+  }): Promise<void> {
+    const nowIso = this.clock.now().toISOString();
+    try {
+      await this.db.runInTransaction(async (manager) => {
+        const seqRows = extractRows<{ next_event_seq: number }>(
+          await manager.query(
+            `UPDATE abi_agent_task
+             SET next_event_seq = next_event_seq + 1,
+                 updated_at = $2
+             WHERE id = $1
+             RETURNING next_event_seq`,
+            [input.taskId, nowIso],
+          ),
+        );
+        const seq = Number(seqRows[0]?.next_event_seq ?? 1) - 1;
+        await manager.query(
+          `INSERT INTO abi_agent_task_event (conversation_id, task_id, seq, event_type, payload, created_at)
+           VALUES ($1, $2, $3, 'model.retrying', $4::jsonb, $5)`,
+          [
+            input.conversationId,
+            input.taskId,
+            seq,
+            JSON.stringify({
+              taskId: input.taskId,
+              attemptNumber: input.attemptNumber,
+              nextAttemptNumber: input.nextAttemptNumber,
+              delayMs: input.delayMs,
+              reasonCode: input.reasonCode,
+              httpStatus: input.httpStatus,
+            }),
+            nowIso,
+          ],
+        );
+      });
+    } catch (error) {
+      this.logger.warn(
+        `Failed to persist model.retrying event for ${input.taskId}: ${error instanceof Error ? error.message : 'unknown'}`,
+      );
+    }
   }
 
   private async reserveModelCallBudget(
