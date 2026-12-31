@@ -1,5 +1,6 @@
 import {
   SubmitTaskRequestSchema,
+  type CancelTaskResponse,
   type SealRequestResponse,
   type SubmitTaskRequest,
   type SubmitTaskResponse,
@@ -90,6 +91,24 @@ export class TasksController {
       auth,
       conversationId,
       clientRequestId,
+      buildMutationMeta(request),
+    );
+  }
+
+  @Post('tasks/:taskId/cancel')
+  @HttpCode(HttpStatus.OK)
+  async cancelTask(
+    @Param('conversationId', new ZodValidationPipe(UuidParamSchema))
+    conversationId: string,
+    @Param('taskId', new ZodValidationPipe(UuidParamSchema))
+    taskId: string,
+    @CurrentAuth() auth: AuthContext,
+    @Req() request: Request,
+  ): Promise<CancelTaskResponse> {
+    return this.tasks.cancelTask(
+      auth,
+      conversationId,
+      taskId,
       buildMutationMeta(request),
     );
   }

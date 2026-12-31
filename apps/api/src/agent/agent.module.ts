@@ -6,6 +6,8 @@ import { AuditModule } from '../system/audit/audit.module.js';
 import { AgentRunnerService } from './agent-runner.service.js';
 import { ConversationsController } from './conversations.controller.js';
 import { ConversationsService } from './conversations.service.js';
+import { DataRetentionController } from './data-retention.controller.js';
+import { DataRetentionService } from './data-retention.service.js';
 import { EXECUTION_LOCK_EXIT_HANDLER, ExecutionLockService } from './execution-lock.service.js';
 import { TASK_DISPATCHER, TaskAdmissionService } from './task-admission.service.js';
 import { TaskRecoveryService } from './task-recovery.service.js';
@@ -13,13 +15,14 @@ import { TasksController } from './tasks.controller.js';
 
 @Module({
   imports: [DatabaseModule, IdentityModule, AuditModule, ModelsModule],
-  controllers: [ConversationsController, TasksController],
+  controllers: [ConversationsController, TasksController, DataRetentionController],
   providers: [
     TaskRecoveryService,
     ExecutionLockService,
     ConversationsService,
     TaskAdmissionService,
     AgentRunnerService,
+    DataRetentionService,
     {
       provide: TASK_DISPATCHER,
       useValue: undefined,
@@ -33,6 +36,7 @@ import { TasksController } from './tasks.controller.js';
     ConversationsService,
     TaskAdmissionService,
     AgentRunnerService,
+    DataRetentionService,
     ExecutionLockService,
     TaskRecoveryService,
   ],

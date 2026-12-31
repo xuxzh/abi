@@ -17,6 +17,7 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
 import { CLOCK, type Clock } from '../core/clock/clock.js';
@@ -28,6 +29,7 @@ import {
 } from '../core/database/pg-helpers.js';
 import { PlatformDatabaseService } from '../core/database/platform-database.service.js';
 import type { MutationAuditMeta } from '../core/http/mutation-meta.js';
+import { SecurityInvalidationService } from '../core/runtime/security-invalidation.service.js';
 import { AuditWriteService } from '../system/audit/audit-write.service.js';
 import type { AuthContext } from './auth-context.js';
 import { AuthorizationService } from './authorization.service.js';
@@ -69,6 +71,9 @@ export class UsersService {
     @Inject(SessionService) private readonly sessions: SessionService,
     @Inject(AuthorizationService) private readonly authz: AuthorizationService,
     @Inject(AuditWriteService) private readonly audit: AuditWriteService,
+    @Optional()
+    @Inject(SecurityInvalidationService)
+    private readonly invalidation?: SecurityInvalidationService,
   ) {}
 
   async listAssignableRoles(manager?: EntityManager): Promise<AssignableRolesResponse> {
@@ -248,7 +253,8 @@ export class UsersService {
     const now = this.clock.now();
     const uniqueRoleIds = input.roleIds ? [...new Set(input.roleIds)] : undefined;
 
-    return this.db.runInTransaction(async (manager) => {
+    const rolesChanged = { value: false };
+    const result = await this.db.runInTransaction(async (manager) => {
       const user = await this.lockUserOrThrow(userId, manager);
       const currentRoles = await this.loadRolesForUser(user.id, manager);
       const currentRoleIds = currentRoles.map((r) => r.id);
@@ -326,8 +332,18 @@ export class UsersService {
         manager,
       );
 
+      if (uniqueRoleIds !== undefined) {
+        const prevSet = new Set(currentRoleIds);
+        rolesChanged.value =
+          uniqueRoleIds.length !== prevSet.size || uniqueRoleIds.some((id) => !prevSet.has(id));
+      }
+
       return this.loadUserSummaryOrThrow(user.id, manager);
     });
+    if (rolesChanged.value) {
+      this.invalidation?.emit({ type: 'user_roles_changed', userId: result.id });
+    }
+    return result;
   }
 
   async updateUserStatus(
@@ -338,7 +354,7 @@ export class UsersService {
   ): Promise<UserSummary> {
     const now = this.clock.now();
 
-    return this.db.runInTransaction(async (manager) => {
+    const result = await this.db.runInTransaction(async (manager) => {
       const user = await this.lockUserOrThrow(userId, manager);
       const previousStatus = user.status;
 
@@ -403,6 +419,10 @@ export class UsersService {
 
       return this.loadUserSummaryOrThrow(user.id, manager);
     });
+    if (result.status === 'disabled') {
+      this.invalidation?.emit({ type: 'user_disabled', userId: result.id });
+    }
+    return result;
   }
 
   async resetPassword(

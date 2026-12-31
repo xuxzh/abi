@@ -30,7 +30,12 @@ import { Inject, Injectable, Logger, Optional, type OnModuleDestroy, type OnModu
 import { randomUUID } from 'node:crypto';
 import { CLOCK, type Clock } from '../core/clock/clock.js';
 import { PlatformDatabaseService } from '../core/database/platform-database.service.js';
+import {
+  SecurityInvalidationService,
+  type SecurityInvalidationEvent,
+} from '../core/runtime/security-invalidation.service.js';
 import { AuthorizationService } from '../identity/authorization.service.js';
+import { AuditWriteService } from '../system/audit/audit-write.service.js';
 import { ModelSecretService } from '../models/model-secret.service.js';
 import { ModelUsageService } from '../models/model-usage.service.js';
 import {
@@ -47,7 +52,11 @@ import {
   EXECUTION_SHUTDOWN_BUDGET_MS,
   ExecutionLockService,
 } from './execution-lock.service.js';
-import { TaskAdmissionService, type TaskDispatcher } from './task-admission.service.js';
+import {
+  TaskAdmissionService,
+  type TaskAborter,
+  type TaskDispatcher,
+} from './task-admission.service.js';
 
 interface TaskSnapshotRow {
   id: string;
@@ -115,6 +124,17 @@ const ZERO_COST = {
 } as const;
 
 const SHUTDOWN_DRAIN_MS = EXECUTION_SHUTDOWN_BUDGET_MS;
+const SECURITY_REVALIDATE_INTERVAL_MS = 1_000;
+
+interface ActiveTaskEntry {
+  readonly task: TaskSnapshotRow;
+  readonly executionId: string;
+  readonly controller: AbortController;
+  securityFailure: GuardedRunError | null;
+  revalidating: boolean;
+  settled: boolean;
+  revalidateTimer?: NodeJS.Timeout;
+}
 
 function extractRows<T>(result: unknown): T[] {
   if (!Array.isArray(result)) return [];
@@ -196,11 +216,16 @@ function mapErrorCodeToMessageKey(errorCode: string, category: TaskTerminationCa
 }
 
 @Injectable()
-export class AgentRunnerService implements TaskDispatcher, OnModuleInit, OnModuleDestroy {
+export class AgentRunnerService
+  implements TaskDispatcher, TaskAborter, OnModuleInit, OnModuleDestroy
+{
   private readonly logger = new Logger(AgentRunnerService.name);
   private readonly activeAbortControllers = new Map<string, AbortController>();
+  private readonly activeEntries = new Map<string, ActiveTaskEntry>();
   private readonly activeExecutions = new Map<string, Promise<void>>();
   private readonly subscriptionClosers = new Set<() => void>();
+  private unsubscribeInvalidation?: () => void;
+  private securityRevalidateIntervalMs = SECURITY_REVALIDATE_INTERVAL_MS;
   private shuttingDown = false;
   private unregisterLockLost: (() => void) | null = null;
 
@@ -212,11 +237,23 @@ export class AgentRunnerService implements TaskDispatcher, OnModuleInit, OnModul
     @Inject(ModelUsageService) private readonly usageService: ModelUsageService,
     @Inject(PiAiClientService) private readonly piAi: PiAiClientService,
     @Inject(CLOCK) private readonly clock: Clock,
-    @Optional() @Inject(ExecutionLockService) private readonly executionLock?: ExecutionLockService,
+    @Optional()
+    @Inject(SecurityInvalidationService)
+    private readonly invalidation?: SecurityInvalidationService,
+    @Optional()
+    @Inject(AuditWriteService)
+    private readonly audit?: AuditWriteService,
+    @Optional()
+    @Inject(ExecutionLockService)
+    private readonly executionLock?: ExecutionLockService,
   ) {}
 
   onModuleInit(): void {
     this.taskAdmission.setDispatcherIfUnset(this);
+    this.taskAdmission.setAborterIfUnset(this);
+    this.unsubscribeInvalidation = this.invalidation?.subscribe((event) => {
+      this.handleSecurityInvalidation(event);
+    });
     if (this.executionLock) {
       this.executionLock.registerShutdownHook((remainingMs) => this.drainForShutdown(remainingMs));
       this.unregisterLockLost = this.executionLock.onLockLost(() => {
@@ -245,6 +282,58 @@ export class AgentRunnerService implements TaskDispatcher, OnModuleInit, OnModul
       }
     }
     this.subscriptionClosers.clear();
+  }
+
+  setSecurityRevalidateIntervalMsForTesting(ms: number): void {
+    this.securityRevalidateIntervalMs = Math.max(20, ms);
+  }
+
+  private handleSecurityInvalidation(event: SecurityInvalidationEvent): void {
+    for (const entry of this.activeEntries.values()) {
+      if (this.eventAffectsTask(event, entry.task)) {
+        void this.revalidateActiveTask(entry);
+      }
+    }
+  }
+
+  private eventAffectsTask(event: SecurityInvalidationEvent, task: TaskSnapshotRow): boolean {
+    switch (event.type) {
+      case 'user_disabled':
+      case 'user_roles_changed':
+        return task.owner_user_id === event.userId;
+      case 'role_members_changed':
+        return event.userIds.includes(task.owner_user_id);
+      case 'role_permissions_changed':
+      case 'role_deleted':
+        return true;
+      case 'model_grant_revoked':
+      case 'model_changed':
+        return task.config_snapshot.modelId === event.modelId;
+      case 'provider_changed':
+        return task.config_snapshot.providerId === event.providerId;
+    }
+  }
+
+  private async revalidateActiveTask(entry: ActiveTaskEntry): Promise<void> {
+    if (entry.settled || entry.revalidating || entry.securityFailure) {
+      return;
+    }
+    entry.revalidating = true;
+    try {
+      const check = await this.verifyLiveEligibilityAndConfig(entry.task, entry.executionId);
+      if (entry.settled) {
+        return;
+      }
+      if (!check.ok && check.failure.terminationCategory === 'security') {
+        entry.securityFailure = check.failure;
+        entry.controller.abort(new Error(check.failure.code));
+      }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'unknown';
+      this.logger.warn(`Security revalidation check failed for ${entry.task.id}: ${msg}`);
+    } finally {
+      entry.revalidating = false;
+    }
   }
 
   /**
@@ -279,6 +368,15 @@ export class AgentRunnerService implements TaskDispatcher, OnModuleInit, OnModul
 
   async drainForShutdown(budgetMs: number = SHUTDOWN_DRAIN_MS): Promise<void> {
     this.shuttingDown = true;
+    this.unsubscribeInvalidation?.();
+    this.unsubscribeInvalidation = undefined;
+    for (const entry of this.activeEntries.values()) {
+      entry.settled = true;
+      if (entry.revalidateTimer) {
+        clearInterval(entry.revalidateTimer);
+        entry.revalidateTimer = undefined;
+      }
+    }
     for (const controller of this.activeAbortControllers.values()) {
       controller.abort(new Error('PROCESS_SHUTDOWN'));
     }
@@ -347,7 +445,7 @@ export class AgentRunnerService implements TaskDispatcher, OnModuleInit, OnModul
     let currency: ModelCurrency | null = null;
     let guardedFailure: GuardedRunError | null = null;
     let taskTimeoutHit = false;
-
+    let activeEntry: ActiveTaskEntry | null = null;
     let taskTimeoutTimer: NodeJS.Timeout | undefined;
 
     try {
@@ -377,6 +475,23 @@ export class AgentRunnerService implements TaskDispatcher, OnModuleInit, OnModul
 
       const cfg = task.config_snapshot;
       currency = cfg.currency;
+
+      activeEntry = {
+        task,
+        executionId,
+        controller: taskAbort,
+        securityFailure: null,
+        revalidating: false,
+        settled: false,
+      };
+      activeEntry.revalidateTimer = setInterval(() => {
+        if (activeEntry) {
+          void this.revalidateActiveTask(activeEntry);
+        }
+      }, this.securityRevalidateIntervalMs);
+      activeEntry.revalidateTimer.unref?.();
+      this.activeEntries.set(taskId, activeEntry);
+
       const maxModelCalls = Math.min(cfg.budgets?.maxModelCalls ?? TASK_MAX_MODEL_CALLS, TASK_MAX_MODEL_CALLS);
       const maxOutputTokens = Math.min(
         cfg.maxOutputTokens,
@@ -510,7 +625,7 @@ export class AgentRunnerService implements TaskDispatcher, OnModuleInit, OnModul
         context: TranscriptContext,
         callOptions,
       ) => {
-        // 1. Check cancellation / shutdown / lock loss / task timeout before touching DB or outbound.
+        // 1. Check lock loss, security termination, cancellation, shutdown, or task timeout before touching DB or outbound.
         if (this.executionLock && !this.executionLock.isLockHeld()) {
           guardedFailure ??= {
             code: 'LOCK_LOST',
@@ -519,6 +634,10 @@ export class AgentRunnerService implements TaskDispatcher, OnModuleInit, OnModul
             nextStatus: 'interrupted',
           };
           return buildErrorStream(model, 'aborted', 'LOCK_LOST');
+        }
+        if (activeEntry?.securityFailure) {
+          guardedFailure = activeEntry.securityFailure;
+          return buildErrorStream(model, 'aborted', activeEntry.securityFailure.code);
         }
         if (taskAbort.signal.aborted || callOptions?.signal?.aborted) {
           const isShutdown = this.shuttingDown;
@@ -672,6 +791,28 @@ export class AgentRunnerService implements TaskDispatcher, OnModuleInit, OnModul
           try {
             for await (const event of handle.stream) {
               resetIdleTimer();
+              if (activeEntry?.securityFailure) {
+                guardedFailure = activeEntry.securityFailure;
+                accumulatedText = '';
+                sawError = true;
+                errorCode = activeEntry.securityFailure.code;
+                out.push({
+                  type: 'error',
+                  reason: 'aborted',
+                  error: {
+                    role: 'assistant',
+                    content: [],
+                    api: model.api,
+                    provider: model.provider,
+                    model: model.id,
+                    usage: emptyUsage(),
+                    stopReason: 'aborted',
+                    errorMessage: errorCode,
+                    timestamp: Date.now(),
+                  },
+                } as AssistantMessageEvent);
+                break;
+              }
               // Strip internal reasoning events so thinking never reaches storage or callers.
               if (
                 event.type === 'thinking_start' ||
@@ -682,6 +823,7 @@ export class AgentRunnerService implements TaskDispatcher, OnModuleInit, OnModul
               }
               if (event.type === 'text_delta' && typeof event.delta === 'string') {
                 streamedText += event.delta;
+                accumulatedText += event.delta;
               }
               if (event.type === 'done') {
                 finalMessage = sanitizeAssistantMessage(event.message);
@@ -786,7 +928,11 @@ export class AgentRunnerService implements TaskDispatcher, OnModuleInit, OnModul
                 );
               });
 
-            if (sawError && errorCode && !guardedFailure) {
+            if (activeEntry?.securityFailure) {
+              guardedFailure = activeEntry.securityFailure;
+              accumulatedText = '';
+              streamedText = '';
+            } else if (sawError && errorCode && !guardedFailure) {
               const isShutdown = errorCode === 'PROCESS_SHUTDOWN';
               const isUserCancel = errorCode === 'ABORTED';
               guardedFailure = {
@@ -832,9 +978,16 @@ export class AgentRunnerService implements TaskDispatcher, OnModuleInit, OnModul
 
       let lastAssistantMessage: AssistantMessage | null = null;
       const onEvent = (event: AgentEvent) => {
+        if (activeEntry?.securityFailure) {
+          accumulatedText = '';
+          return;
+        }
         if (event.type === 'message_end' && event.message.role === 'assistant') {
           lastAssistantMessage = event.message as AssistantMessage;
-          accumulatedText = extractSafeAssistantText(event.message.content);
+          const fullText = extractSafeAssistantText(event.message.content);
+          if (fullText.length > 0 || accumulatedText.length === 0) {
+            accumulatedText = fullText;
+          }
         }
       };
 
@@ -851,11 +1004,19 @@ export class AgentRunnerService implements TaskDispatcher, OnModuleInit, OnModul
         streamFn,
       );
 
+      if (activeEntry?.securityFailure) {
+        guardedFailure = activeEntry.securityFailure;
+        accumulatedText = '';
+      }
+
       // Final eligibility check before exposing assistant content.
       if (!guardedFailure) {
         const postCheck = await this.verifyLiveEligibilityAndConfig(task, executionId);
         if (!postCheck.ok) {
           guardedFailure = postCheck.failure;
+          if (postCheck.failure.terminationCategory === 'security') {
+            accumulatedText = '';
+          }
         }
       }
 
@@ -950,12 +1111,20 @@ export class AgentRunnerService implements TaskDispatcher, OnModuleInit, OnModul
         usageSummary,
       });
     } catch (error) {
-      const code = taskTimeoutHit
-        ? 'TASK_TIMEOUT'
-        : taskAbort.signal.aborted
-          ? 'ABORTED'
-          : sanitizePiAiErrorCode(error);
-      const isUserCancel = code === 'ABORTED';
+      if (activeEntry?.securityFailure) {
+        guardedFailure = activeEntry.securityFailure;
+        accumulatedText = '';
+      }
+      const effectiveFailure = guardedFailure;
+      const isSecurityFailure = effectiveFailure?.terminationCategory === 'security';
+      const code = isSecurityFailure
+        ? effectiveFailure.code
+        : taskTimeoutHit
+          ? 'TASK_TIMEOUT'
+          : taskAbort.signal.aborted
+            ? 'ABORTED'
+            : sanitizePiAiErrorCode(error);
+      const isUserCancel = !isSecurityFailure && code === 'ABORTED';
       const durationMs = this.clock.now().getTime() - startedMs;
       if (assistantMessageId) {
         return await this.finalizeTask({
@@ -963,13 +1132,28 @@ export class AgentRunnerService implements TaskDispatcher, OnModuleInit, OnModul
           conversationId: claimed.conversationId,
           executionId,
           assistantMessageId,
-          nextStatus: isUserCancel ? 'cancelled' : 'failed',
-          terminationCategory: isUserCancel ? 'user_cancel' : 'error',
+          nextStatus: isSecurityFailure
+            ? effectiveFailure.nextStatus
+            : isUserCancel
+              ? 'cancelled'
+              : 'failed',
+          terminationCategory: isSecurityFailure
+            ? 'security'
+            : isUserCancel
+              ? 'user_cancel'
+              : 'error',
           reasonCode: code,
           errorCode: code,
-          errorMessageKey: mapErrorCodeToMessageKey(code, isUserCancel ? 'user_cancel' : 'error'),
-          assistantContent: accumulatedText,
-          assistantStatus: accumulatedText.length > 0 ? 'partial' : 'failed',
+          errorMessageKey: mapErrorCodeToMessageKey(
+            code,
+            isSecurityFailure ? 'security' : isUserCancel ? 'user_cancel' : 'error',
+          ),
+          assistantContent: isSecurityFailure ? '' : accumulatedText,
+          assistantStatus: isSecurityFailure
+            ? 'hidden'
+            : accumulatedText.length > 0
+              ? 'partial'
+              : 'failed',
           modelCallsUsed,
           durationMs,
           usageSummary: {
@@ -985,9 +1169,18 @@ export class AgentRunnerService implements TaskDispatcher, OnModuleInit, OnModul
       }
       return null;
     } finally {
+      if (activeEntry) {
+        activeEntry.settled = true;
+        if (activeEntry.revalidateTimer) {
+          clearInterval(activeEntry.revalidateTimer);
+          activeEntry.revalidateTimer = undefined;
+        }
+        this.activeEntries.delete(taskId);
+      }
       if (taskTimeoutTimer) clearTimeout(taskTimeoutTimer);
       options?.signal?.removeEventListener('abort', onExternalAbort);
       this.activeAbortControllers.delete(taskId);
+      this.taskAdmission.clearCancelGraceTimer?.(taskId);
     }
   }
 
@@ -1254,6 +1447,27 @@ export class AgentRunnerService implements TaskDispatcher, OnModuleInit, OnModul
         ],
       );
 
+      if (input.terminationCategory === 'security') {
+        await this.audit?.recordOperation(
+          {
+            occurredAt: new Date(nowIso),
+            actorUserId: null,
+            actorUsername: null,
+            action: 'task.security_terminated',
+            resourceKind: 'task',
+            resourceId: input.taskId,
+            outcome: 'denied',
+            detail: {
+              conversationId: input.conversationId,
+              executionId: input.executionId,
+              reasonCode: input.reasonCode,
+              status: input.nextStatus,
+            },
+          },
+          manager,
+        );
+      }
+
       await manager.query(
         `UPDATE abi_agent_conversation
          SET last_activity_at = $2, updated_at = $2
@@ -1261,6 +1475,7 @@ export class AgentRunnerService implements TaskDispatcher, OnModuleInit, OnModul
         [input.conversationId, nowIso],
       );
 
+      this.taskAdmission.clearCancelGraceTimer?.(input.taskId);
       return row.status;
     });
   }

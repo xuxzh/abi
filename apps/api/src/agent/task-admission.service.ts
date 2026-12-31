@@ -1,4 +1,5 @@
 import {
+  TASK_CANCEL_GRACE_MS,
   TASK_MAX_ACTIVE_GLOBAL,
   TASK_MAX_ACTIVE_PER_USER,
   TASK_MAX_MODEL_CALLS,
@@ -8,6 +9,7 @@ import {
   TASK_RATE_LIMIT_SCOPE,
   TASK_TIMEOUT_MS,
   canTransitionTaskStatus,
+  type CancelTaskResponse,
   type ModelCurrency,
   type ModelProviderProtocol,
   type SealRequestResponse,
@@ -29,6 +31,7 @@ import {
   NotFoundException,
   Optional,
   ServiceUnavailableException,
+  type OnModuleDestroy,
 } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
 import { CLOCK, type Clock } from '../core/clock/clock.js';
@@ -47,6 +50,10 @@ export const TASK_DISPATCHER = Symbol('TASK_DISPATCHER');
 
 export interface TaskDispatcher {
   dispatch(taskId: string): void | Promise<void>;
+}
+
+export interface TaskAborter {
+  abortTask(taskId: string): boolean;
 }
 
 interface ConversationLockRow {
@@ -112,7 +119,7 @@ export interface TransitionTaskInput {
 class CrossUserDeniedError extends Error {
   constructor(
     readonly conversationId: string,
-    readonly attemptedAction: 'task.submit' | 'receipt.read' | 'request.seal',
+    readonly attemptedAction: 'task.submit' | 'receipt.read' | 'request.seal' | 'task.cancel',
   ) {
     super('Cross-user conversation access denied');
   }
@@ -144,9 +151,24 @@ function extractRows<T>(result: unknown): T[] {
   return result as T[];
 }
 
+interface TaskCancelRow extends TaskRow {
+  cancelling_at: Date | string | null;
+  finished_at: Date | string | null;
+}
+
 @Injectable()
-export class TaskAdmissionService {
+export class TaskAdmissionService implements OnModuleDestroy {
   private readonly logger = new Logger(TaskAdmissionService.name);
+  private readonly cancelGraceTimers = new Map<string, NodeJS.Timeout>();
+  private aborter?: TaskAborter;
+  private cancelGraceMs = TASK_CANCEL_GRACE_MS;
+
+  onModuleDestroy(): void {
+    for (const timer of this.cancelGraceTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.cancelGraceTimers.clear();
+  }
 
   constructor(
     @Inject(PlatformDatabaseService) private readonly db: PlatformDatabaseService,
@@ -159,6 +181,24 @@ export class TaskAdmissionService {
   setDispatcherIfUnset(dispatcher: TaskDispatcher): void {
     if (!this.dispatcher) {
       this.dispatcher = dispatcher;
+    }
+  }
+
+  setAborterIfUnset(aborter: TaskAborter): void {
+    if (!this.aborter) {
+      this.aborter = aborter;
+    }
+  }
+
+  setCancelGraceMsForTesting(ms: number): void {
+    this.cancelGraceMs = Math.max(20, ms);
+  }
+
+  clearCancelGraceTimer(taskId: string): void {
+    const timer = this.cancelGraceTimers.get(taskId);
+    if (timer) {
+      clearTimeout(timer);
+      this.cancelGraceTimers.delete(taskId);
     }
   }
 
@@ -735,6 +775,354 @@ export class TaskAdmissionService {
   }
 
   /**
+   * Precisely cancels a single task scoped to `(conversationId, taskId)` (ADR 0004 Q23/Q25).
+   * - `accepted` -> atomically `cancelled`
+   * - `running` -> atomically `cancelling`, then propagates AbortSignal and starts 5s grace timer
+   * - `cancelling` / terminal states -> returns true current state with `acceptedCancel: false`
+   */
+  async cancelTask(
+    auth: AuthContext,
+    conversationId: string,
+    taskId: string,
+    meta: MutationAuditMeta,
+  ): Promise<CancelTaskResponse> {
+    const now = this.clock.now();
+    const nowIso = now.toISOString();
+
+    let result: CancelTaskResponse;
+    try {
+      result = await this.db.runInTransaction(async (manager) => {
+        const convRows = (await manager.query(
+          `SELECT id, owner_user_id, status
+           FROM abi_agent_conversation
+           WHERE id = $1
+           LIMIT 1`,
+          [conversationId],
+        )) as ConversationLockRow[];
+
+        const conv = convRows[0];
+        if (!conv) {
+          throw new NotFoundException({
+            errorCode: 'NOT_FOUND',
+            messageKey: 'conversation.notFound',
+          });
+        }
+        if (conv.owner_user_id !== auth.userId) {
+          throw new CrossUserDeniedError(conversationId, 'task.cancel');
+        }
+
+        const taskRows = (await manager.query(
+          `SELECT
+             id,
+             conversation_id,
+             owner_user_id,
+             client_request_id,
+             request_fingerprint_version,
+             request_fingerprint,
+             action,
+             status,
+             reason_code,
+             termination_category,
+             execution_id,
+             next_event_seq,
+             accepted_at,
+             cancelling_at,
+             finished_at
+           FROM abi_agent_task
+           WHERE id = $1 AND conversation_id = $2
+           FOR UPDATE`,
+          [taskId, conversationId],
+        )) as TaskCancelRow[];
+
+        const task = taskRows[0];
+        if (!task) {
+          throw new NotFoundException({
+            errorCode: 'NOT_FOUND',
+            messageKey: 'task.notFound',
+          });
+        }
+
+        const previousStatus = task.status;
+
+        if (task.status === 'accepted') {
+          const eventSeq = Number(task.next_event_seq);
+          const updated = extractRows<TaskCancelRow>(
+            await manager.query(
+              `UPDATE abi_agent_task
+               SET status = 'cancelled',
+                   reason_code = 'USER_CANCELLED',
+                   termination_category = 'user_cancel',
+                   finished_at = $3,
+                   next_event_seq = next_event_seq + 1,
+                   updated_at = $3
+               WHERE id = $1 AND conversation_id = $2 AND status = 'accepted'
+               RETURNING
+                 id, conversation_id, owner_user_id, client_request_id,
+                 request_fingerprint_version, request_fingerprint, action,
+                 status, reason_code, termination_category, execution_id,
+                 next_event_seq, accepted_at, cancelling_at, finished_at`,
+              [taskId, conversationId, nowIso],
+            ),
+          );
+          const row = updated[0]!;
+
+          await manager.query(
+            `INSERT INTO abi_agent_task_event (conversation_id, task_id, seq, event_type, payload, created_at)
+             VALUES ($1, $2, $3, 'task.cancelled', $4::jsonb, $5)`,
+            [
+              conversationId,
+              taskId,
+              eventSeq,
+              JSON.stringify({
+                taskId,
+                conversationId,
+                status: 'cancelled',
+                reasonCode: 'USER_CANCELLED',
+                terminationCategory: 'user_cancel',
+              }),
+              nowIso,
+            ],
+          );
+
+          await this.audit.recordOperation(
+            {
+              occurredAt: now,
+              actorUserId: auth.userId,
+              actorUsername: auth.username,
+              action: 'task.cancelled',
+              resourceKind: 'task',
+              resourceId: taskId,
+              outcome: 'allowed',
+              httpMethod: meta.httpMethod,
+              httpPath: meta.httpPath,
+              ipAddress: meta.ipAddress,
+              userAgent: meta.userAgent,
+              detail: {
+                conversationId,
+                previousStatus,
+                status: 'cancelled',
+                reasonCode: 'USER_CANCELLED',
+              },
+            },
+            manager,
+          );
+
+          return {
+            conversationId: row.conversation_id,
+            taskId: row.id,
+            status: row.status,
+            previousStatus,
+            acceptedCancel: true,
+            reasonCode: row.reason_code,
+            terminationCategory: row.termination_category,
+            cancellingAt: row.cancelling_at ? toIsoString(row.cancelling_at) : null,
+            finishedAt: row.finished_at ? toIsoString(row.finished_at) : null,
+          };
+        }
+
+        if (task.status === 'running') {
+          const eventSeq = Number(task.next_event_seq);
+          const updated = extractRows<TaskCancelRow>(
+            await manager.query(
+              `UPDATE abi_agent_task
+               SET status = 'cancelling',
+                   reason_code = 'USER_CANCELLED',
+                   termination_category = 'user_cancel',
+                   cancelling_at = $3,
+                   next_event_seq = next_event_seq + 1,
+                   updated_at = $3
+               WHERE id = $1 AND conversation_id = $2 AND status = 'running'
+               RETURNING
+                 id, conversation_id, owner_user_id, client_request_id,
+                 request_fingerprint_version, request_fingerprint, action,
+                 status, reason_code, termination_category, execution_id,
+                 next_event_seq, accepted_at, cancelling_at, finished_at`,
+              [taskId, conversationId, nowIso],
+            ),
+          );
+          const row = updated[0]!;
+
+          await manager.query(
+            `INSERT INTO abi_agent_task_event (conversation_id, task_id, seq, event_type, payload, created_at)
+             VALUES ($1, $2, $3, 'task.cancelling', $4::jsonb, $5)`,
+            [
+              conversationId,
+              taskId,
+              eventSeq,
+              JSON.stringify({
+                taskId,
+                conversationId,
+                status: 'cancelling',
+                reasonCode: 'USER_CANCELLED',
+                terminationCategory: 'user_cancel',
+              }),
+              nowIso,
+            ],
+          );
+
+          await this.audit.recordOperation(
+            {
+              occurredAt: now,
+              actorUserId: auth.userId,
+              actorUsername: auth.username,
+              action: 'task.cancel_requested',
+              resourceKind: 'task',
+              resourceId: taskId,
+              outcome: 'allowed',
+              httpMethod: meta.httpMethod,
+              httpPath: meta.httpPath,
+              ipAddress: meta.ipAddress,
+              userAgent: meta.userAgent,
+              detail: {
+                conversationId,
+                previousStatus,
+                status: 'cancelling',
+                reasonCode: 'USER_CANCELLED',
+              },
+            },
+            manager,
+          );
+
+          return {
+            conversationId: row.conversation_id,
+            taskId: row.id,
+            status: row.status,
+            previousStatus,
+            acceptedCancel: true,
+            reasonCode: row.reason_code,
+            terminationCategory: row.termination_category,
+            cancellingAt: row.cancelling_at ? toIsoString(row.cancelling_at) : null,
+            finishedAt: row.finished_at ? toIsoString(row.finished_at) : null,
+          };
+        }
+
+        // Duplicate cancel on `cancelling` or any terminal state returns real state without rewriting it.
+        return {
+          conversationId: task.conversation_id,
+          taskId: task.id,
+          status: task.status,
+          previousStatus,
+          acceptedCancel: false,
+          reasonCode: task.reason_code,
+          terminationCategory: task.termination_category,
+          cancellingAt: task.cancelling_at ? toIsoString(task.cancelling_at) : null,
+          finishedAt: task.finished_at ? toIsoString(task.finished_at) : null,
+        };
+      });
+    } catch (error) {
+      if (error instanceof CrossUserDeniedError) {
+        await this.auditCrossUserDenied(auth, error.conversationId, error.attemptedAction, meta);
+        throw new NotFoundException({
+          errorCode: 'NOT_FOUND',
+          messageKey: 'conversation.notFound',
+        });
+      }
+      throw error;
+    }
+
+    // After commit: propagate AbortSignal and enforce the 5s cancel grace window.
+    if (result.acceptedCancel && result.status === 'cancelling') {
+      this.aborter?.abortTask(taskId);
+      this.scheduleCancelGraceTimeout(conversationId, taskId);
+    }
+
+    return result;
+  }
+
+  private scheduleCancelGraceTimeout(conversationId: string, taskId: string): void {
+    this.clearCancelGraceTimer(taskId);
+    const timer = setTimeout(() => {
+      this.cancelGraceTimers.delete(taskId);
+      void this.forceFinalizeCancellingTask(conversationId, taskId).catch((error) => {
+        const msg = error instanceof Error ? error.message : 'unknown error';
+        this.logger.warn(`Failed to force-finalize cancelling task ${taskId}: ${msg}`);
+      });
+    }, this.cancelGraceMs);
+    timer.unref?.();
+    this.cancelGraceTimers.set(taskId, timer);
+  }
+
+  /**
+   * Forces `cancelling -> cancelled` after the grace window expires so late executor
+   * callbacks cannot leave a task stuck or overwrite a terminal state.
+   */
+  async forceFinalizeCancellingTask(conversationId: string, taskId: string): Promise<boolean> {
+    const nowIso = this.clock.now().toISOString();
+    return this.db.runInTransaction(async (manager) => {
+      const updated = extractRows<{
+        id: string;
+        assistant_message_id: string | null;
+        next_event_seq: number;
+        termination_category: TaskTerminationCategory | null;
+      }>(
+        await manager.query(
+          `UPDATE abi_agent_task
+           SET status = 'cancelled',
+               reason_code = COALESCE(reason_code, 'USER_CANCELLED'),
+               termination_category = COALESCE(termination_category, 'user_cancel'),
+               finished_at = $3,
+               next_event_seq = next_event_seq + 1,
+               updated_at = $3
+           WHERE id = $1
+             AND conversation_id = $2
+             AND status = 'cancelling'
+           RETURNING id, assistant_message_id, next_event_seq, termination_category`,
+          [taskId, conversationId, nowIso],
+        ),
+      );
+      const row = updated[0];
+      if (!row) {
+        return false;
+      }
+
+      const eventSeq = Number(row.next_event_seq) - 1;
+      if (row.assistant_message_id) {
+        if (row.termination_category === 'security') {
+          await manager.query(
+            `UPDATE abi_agent_message
+             SET status = 'hidden',
+                 content = '',
+                 covered_event_seq = $2,
+                 updated_at = $3
+             WHERE id = $1`,
+            [row.assistant_message_id, eventSeq, nowIso],
+          );
+        } else {
+          await manager.query(
+            `UPDATE abi_agent_message
+             SET status = CASE WHEN status = 'hidden' THEN 'hidden' WHEN length(content) > 0 THEN 'partial' ELSE 'failed' END,
+                 covered_event_seq = $2,
+                 updated_at = $3
+             WHERE id = $1 AND status = 'streaming'`,
+            [row.assistant_message_id, eventSeq, nowIso],
+          );
+        }
+      }
+
+      await manager.query(
+        `INSERT INTO abi_agent_task_event (conversation_id, task_id, seq, event_type, payload, created_at)
+         VALUES ($1, $2, $3, 'task.cancelled', $4::jsonb, $5)`,
+        [
+          conversationId,
+          taskId,
+          eventSeq,
+          JSON.stringify({
+            taskId,
+            conversationId,
+            status: 'cancelled',
+            reasonCode: 'USER_CANCELLED',
+            terminationCategory: row.termination_category ?? 'user_cancel',
+            graceExpired: true,
+          }),
+          nowIso,
+        ],
+      );
+
+      return true;
+    });
+  }
+
+  /**
    * Atomically claims an `accepted` task for a single executor instance.
    * Only the caller that successfully transitions `accepted -> running` gets a non-null result.
    */
@@ -970,7 +1358,7 @@ export class TaskAdmissionService {
   private async auditCrossUserDenied(
     auth: AuthContext,
     conversationId: string,
-    attemptedAction: 'task.submit' | 'receipt.read' | 'request.seal',
+    attemptedAction: 'task.submit' | 'receipt.read' | 'request.seal' | 'task.cancel',
     meta: MutationAuditMeta,
   ): Promise<void> {
     await this.audit.recordOperationBestEffort({

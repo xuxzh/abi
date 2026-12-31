@@ -2,6 +2,10 @@ export { AgentModule } from './agent.module.js';
 export { AgentRunnerService } from './agent-runner.service.js';
 export { ConversationsService } from './conversations.service.js';
 export {
+  DataRetentionService,
+  type DataRetentionPurgeOptions,
+} from './data-retention.service.js';
+export {
   ABI_EXECUTION_ADVISORY_LOCK_KEY,
   EXECUTION_LOCK_EXIT_HANDLER,
   EXECUTION_SHUTDOWN_BUDGET_MS,

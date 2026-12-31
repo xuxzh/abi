@@ -19,6 +19,7 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
 import { z } from 'zod';
@@ -27,6 +28,7 @@ import { ResourceGrantEntity } from '../core/database/entities/resource-grant.en
 import { isPgUniqueViolation, toIsoString } from '../core/database/pg-helpers.js';
 import { PlatformDatabaseService } from '../core/database/platform-database.service.js';
 import type { MutationAuditMeta } from '../core/http/mutation-meta.js';
+import { SecurityInvalidationService } from '../core/runtime/security-invalidation.service.js';
 import { AuditWriteService } from '../system/audit/audit-write.service.js';
 import type { AuthContext } from './auth-context.js';
 import { AuthorizationService } from './authorization.service.js';
@@ -116,6 +118,9 @@ export class ResourceGrantsService {
     @Inject(CLOCK) private readonly clock: Clock,
     @Inject(AuthorizationService) private readonly authz: AuthorizationService,
     @Inject(AuditWriteService) private readonly audit: AuditWriteService,
+    @Optional()
+    @Inject(SecurityInvalidationService)
+    private readonly invalidation?: SecurityInvalidationService,
   ) {}
 
   async listSubjects(manager?: EntityManager): Promise<ResourceGrantSubjectsResponse> {
@@ -340,7 +345,7 @@ export class ResourceGrantsService {
     const now = this.clock.now();
     const revokeReason = input.reason && input.reason.length > 0 ? input.reason : null;
 
-    return this.db.runInTransaction(async (manager) => {
+    const result = await this.db.runInTransaction(async (manager) => {
       const rows = await this.db.query<{
         id: string;
         subject_type: ResourceSubjectType;
@@ -410,6 +415,14 @@ export class ResourceGrantsService {
 
       return this.loadGrantOrThrow(grant.id, manager);
     });
+    if (result.resourceKind === 'model' && result.resourceId) {
+      this.invalidation?.emit({
+        type: 'model_grant_revoked',
+        modelId: result.resourceId,
+        roleId: result.subjectId,
+      });
+    }
+    return result;
   }
 
   private async assertModelGrantPermissions(

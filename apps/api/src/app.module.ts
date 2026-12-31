@@ -6,6 +6,7 @@ import { DatabaseModule } from './core/database/database.module.js';
 import { HealthModule } from './core/health/health.module.js';
 import { ApiExceptionFilter } from './core/http/api-exception.filter.js';
 import { ApiResponseInterceptor } from './core/http/api-response.interceptor.js';
+import { SecurityInvalidationModule } from './core/runtime/security-invalidation.module.js';
 import { AgentModule } from './agent/agent.module.js';
 import { DataModule } from './data/data.module.js';
 import { IdentityModule } from './identity/identity.module.js';
@@ -18,6 +19,7 @@ import { SystemModule } from './system/system.module.js';
     AppConfigModule,
     ClockModule,
     DatabaseModule,
+    SecurityInvalidationModule,
     HealthModule,
     AuditModule,
     IdentityModule,
