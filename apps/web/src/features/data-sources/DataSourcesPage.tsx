@@ -94,9 +94,18 @@ export function DataSourcesPage() {
     queryFn: ({ signal }) => fetchDataSources(listFilters, signal),
   });
 
+  const demoExistenceQuery = useQuery({
+    queryKey: dataSourcesListQueryKey({ isDemo: true, page: 1, pageSize: 1 }),
+    queryFn: ({ signal }) => fetchDataSources({ isDemo: true, page: 1, pageSize: 1 }, signal),
+    enabled: hasManagePermission,
+  });
+
   const items = listQuery.data?.items ?? [];
   const dialects = dialectsQuery.data ?? [];
-  const demoSource = items.find((item) => item.isDemo) ?? null;
+  const hasDemoSource =
+    (demoExistenceQuery.data?.total ?? 0) > 0 ||
+    (demoExistenceQuery.data?.items.some((item) => item.isDemo) ?? false) ||
+    items.some((item) => item.isDemo);
 
   const demoMutations = useDemoSourceMutations({
     onProvisionSuccess: (res) => {
@@ -224,7 +233,7 @@ export function DataSourcesPage() {
         <div className="flex flex-wrap items-center gap-2">
           {hasManagePermission && (
             <DemoSourceButtons
-              hasDemoSource={demoSource !== null}
+              hasDemoSource={hasDemoSource}
               isPending={demoMutations.isPending}
               onEnable={() => {
                 setActionError(null);

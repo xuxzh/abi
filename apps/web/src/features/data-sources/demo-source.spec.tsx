@@ -195,7 +195,19 @@ describe('Demo Source controls in /data-sources', () => {
         return jsonEnvelope({ dialects: DIALECTS });
       }
       if (url.includes('/api/v1/data-sources?') || url.endsWith('/api/v1/data-sources')) {
-        return jsonEnvelope({ items, total: items.length, page: 1, pageSize: 50 });
+        const parsed = new URL(url, 'http://localhost');
+        const isDemoParam = parsed.searchParams.get('isDemo');
+        const searchParam = parsed.searchParams.get('search')?.toLowerCase() ?? '';
+        let filtered = items;
+        if (isDemoParam === 'true') {
+          filtered = filtered.filter((item) => item.isDemo);
+        } else if (isDemoParam === 'false') {
+          filtered = filtered.filter((item) => !item.isDemo);
+        }
+        if (searchParam) {
+          filtered = filtered.filter((item) => item.name.toLowerCase().includes(searchParam));
+        }
+        return jsonEnvelope({ items: filtered, total: filtered.length, page: 1, pageSize: 50 });
       }
       if (method === 'POST' && url.endsWith('/api/v1/data-sources/demo/provision')) {
         provisionCalls += 1;
@@ -300,5 +312,57 @@ describe('Demo Source controls in /data-sources', () => {
     expect(screen.queryByRole('button', { name: '启用演示数据源' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '重建演示数据' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '移除演示数据源' })).not.toBeInTheDocument();
+  });
+
+  it('keeps rebuild/remove controls visible when search filter hides the Demo Source', async () => {
+    const user = userEvent.setup();
+    const admin = makeUser(BUILTIN_ROLE_PERMISSIONS.admin);
+    primeSession(admin);
+
+    const items: DataSourceSummary[] = [makeRealDs(), makeDemoDs(1)];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/api/v1/system/public-info')) {
+        return jsonEnvelope({ instanceName: 'ABI', defaultLocale: 'zh-CN', setupCompleted: true });
+      }
+      if (url.endsWith('/api/v1/auth/me/capabilities')) {
+        return jsonEnvelope(projectNavigationCapabilities(admin.permissions));
+      }
+      if (url.endsWith('/api/v1/data-sources/dialects')) {
+        return jsonEnvelope({ dialects: DIALECTS });
+      }
+      if (url.includes('/api/v1/data-sources?') || url.endsWith('/api/v1/data-sources')) {
+        const parsed = new URL(url, 'http://localhost');
+        const isDemoParam = parsed.searchParams.get('isDemo');
+        const searchParam = parsed.searchParams.get('search')?.toLowerCase() ?? '';
+        let filtered = items;
+        if (isDemoParam === 'true') {
+          filtered = filtered.filter((item) => item.isDemo);
+        }
+        if (searchParam) {
+          filtered = filtered.filter((item) => item.name.toLowerCase().includes(searchParam));
+        }
+        return jsonEnvelope({ items: filtered, total: filtered.length, page: 1, pageSize: 50 });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    render(
+      <ThemeProvider>
+        <App initialPath="/data-sources" />
+      </ThemeProvider>,
+    );
+
+    expect(await screen.findByRole('button', { name: '重建演示数据' })).toBeInTheDocument();
+    const searchInput = screen.getByPlaceholderText(/搜索/);
+    await user.type(searchInput, 'Real Sales');
+
+    await waitFor(() => {
+      expect(screen.queryByText('ABI Demo Source')).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: '重建演示数据' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '移除演示数据源' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '启用演示数据源' })).not.toBeInTheDocument();
   });
 });

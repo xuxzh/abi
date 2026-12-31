@@ -62,6 +62,7 @@ export async function fetchDataSources(
   const params = new URLSearchParams();
   if (filters.dialect) params.set('dialect', filters.dialect);
   if (filters.status) params.set('status', filters.status);
+  if (filters.isDemo !== undefined) params.set('isDemo', String(filters.isDemo));
   if (filters.search) params.set('search', filters.search);
   if (filters.page) params.set('page', String(filters.page));
   if (filters.pageSize) params.set('pageSize', String(filters.pageSize));

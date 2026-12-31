@@ -338,6 +338,10 @@ export class DataSourcesService {
       params.push(query.status);
       conditions.push(`ds.status = $${params.length}`);
     }
+    if (query.isDemo !== undefined) {
+      params.push(query.isDemo);
+      conditions.push(`ds.is_demo = $${params.length}`);
+    }
     if (query.search && query.search.trim().length > 0) {
       params.push(`%${escapeLikePattern(query.search.trim())}%`);
       const idx = params.length;
