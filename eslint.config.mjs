@@ -38,7 +38,17 @@ export default tseslint.config(
       'no-restricted-imports': [
         'error',
         {
+          paths: [
+            {
+              name: 'dmdb',
+              message: 'Never statically import dmdb; load it dynamically via DmdbModuleLoader (ADR 0003 §5).',
+            },
+          ],
           patterns: [
+            {
+              regex: '^dmdb/',
+              message: 'Never statically import dmdb; load it dynamically via DmdbModuleLoader (ADR 0003 §5).',
+            },
             {
               group: [
                 '../../identity/**',
@@ -95,15 +105,48 @@ export default tseslint.config(
     },
   },
   {
-    files: ['apps/api/src/system/**/*.ts'],
+    files: ['apps/api/src/system/**/*.ts', 'apps/api/src/data/**/*.ts'],
     rules: {
       'no-restricted-imports': [
         'error',
         {
+          paths: [
+            {
+              name: 'dmdb',
+              message: 'Never statically import dmdb; load it dynamically via DmdbModuleLoader (ADR 0003 §5).',
+            },
+          ],
           patterns: [
             {
               group: ['**/identity/*', '!**/identity/index.js'],
               message: 'Import identity symbols through its barrel (identity/index.js), or move neutral helpers to core/.',
+            },
+            {
+              regex: '^dmdb/',
+              message: 'Never statically import dmdb; load it dynamically via DmdbModuleLoader (ADR 0003 §5).',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ['apps/**/*.{ts,tsx,mts,cts}', 'packages/**/*.{ts,tsx,mts,cts}'],
+    ignores: ['apps/api/src/system/**/*.ts', 'apps/api/src/data/**/*.ts', 'apps/api/src/core/**/*.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            {
+              name: 'dmdb',
+              message: 'Never statically import dmdb; load it dynamically via DmdbModuleLoader (ADR 0003 §5).',
+            },
+          ],
+          patterns: [
+            {
+              regex: '^dmdb/',
+              message: 'Never statically import dmdb; load it dynamically via DmdbModuleLoader (ADR 0003 §5).',
             },
           ],
         },
@@ -116,10 +159,20 @@ export default tseslint.config(
       'no-restricted-imports': [
         'error',
         {
+          paths: [
+            {
+              name: 'dmdb',
+              message: 'Never statically import dmdb; load it dynamically via DmdbModuleLoader (ADR 0003 §5).',
+            },
+          ],
           patterns: [
             {
               group: ['**/apps/**', '@abi/api', '@abi/api/*', '@abi/web', '@abi/web/*', '@abi/e2e', '@abi/e2e/*'],
               message: 'packages/shared must not depend on apps/*.',
+            },
+            {
+              regex: '^dmdb/',
+              message: 'Never statically import dmdb; load it dynamically via DmdbModuleLoader (ADR 0003 §5).',
             },
           ],
         },
@@ -135,6 +188,17 @@ export default tseslint.config(
     ignores: ['**/*.spec.{ts,tsx}', '**/*.test.{ts,tsx}'],
     rules: {
       'no-console': 'error',
+    },
+  },
+  {
+    files: [
+      'apps/api/src/**/*.ts',
+      'apps/web/src/**/*.{ts,tsx}',
+      'packages/shared/src/**/*.ts',
+    ],
+    ignores: ['**/*.spec.{ts,tsx}', '**/*.test.{ts,tsx}', '**/i18n/resources.ts'],
+    rules: {
+      'max-lines': ['warn', { max: 500, skipBlankLines: true, skipComments: true }],
     },
   },
   {

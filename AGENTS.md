@@ -29,8 +29,9 @@ Formal specs live in `docs/` (`product.md`, `architecture.md`, `roadmap.md`, `mi
 - `pnpm dev`: start isolated dev PG 18 (`127.0.0.1:55400`), apply migrations, watch `shared`, run `api` (`3400`) & `web` (`5400`).
 - `pnpm check`: run `lint`, `typecheck`, `test`, and `build` in sequence.
 - `pnpm lint` / `pnpm typecheck` / `pnpm test` / `pnpm build`: default checks (unit tests do not require live DB/LLM).
-- `pnpm test:integration`: PostgreSQL 18 integration tests (isolated DB).
-- `pnpm test:e2e`: Playwright smoke/E2E against isolated stack.
+- `pnpm test:integration` / `pnpm test:integration:docker`: PostgreSQL 18 integration tests (explicit `ABI_TEST_DB_URL` + `DEMO_DB_*`; `:docker` spawns isolated PG 18 with `abi_demo`).
+- `pnpm --filter @abi/api test:dialects`: real Docker dialect container tests (PostgreSQL 18, MySQL 8.4, SQL Server 2022).
+- `pnpm test:e2e:m1:docker` / `pnpm test:e2e:m2:docker`: full-stack Playwright E2E against isolated built stack (`PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` optional).
 - `pnpm db:migrate` / `pnpm db:migrate:status`: run or inspect PG 18 migrations.
 - `docker compose up -d`: full local stack (`8480` web/api, `8481` sandbox placeholder; PG internal only).
 

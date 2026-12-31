@@ -46,9 +46,30 @@ jobs:
           ABI_APP_DB: abi_test
           ABI_APP_PASSWORD: abi_app_test_password
         run: bash deploy/postgres/01-harden-app-role.sh
+      - name: Create isolated Demo Source database and roles
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGPASSWORD: abi_test_password
+          POSTGRES_USER: postgres
+          POSTGRES_DB: abi_test
+          ABI_APP_DB: abi_test
+          ABI_DEMO_DB: abi_demo
+          ABI_DEMO_OWNER_USER: abi_demo_owner
+          ABI_DEMO_OWNER_PASSWORD: abi_demo_owner_test_password
+          ABI_DEMO_RO_USER: abi_demo_ro
+          ABI_DEMO_RO_PASSWORD: abi_demo_ro_test_password
+        run: bash deploy/postgres/02-init-demo-db.sh
       - name: Integration tests (PostgreSQL 18)
         env:
           ABI_TEST_DB_URL: postgresql://abi_app:abi_app_test_password@127.0.0.1:5432/abi_test
+          DEMO_DB_HOST: 127.0.0.1
+          DEMO_DB_PORT: '5432'
+          DEMO_DB_NAME: abi_demo
+          DEMO_OWNER_USER: abi_demo_owner
+          DEMO_OWNER_PASSWORD: abi_demo_owner_test_password
+          DEMO_RO_USER: abi_demo_ro
+          DEMO_RO_PASSWORD: abi_demo_ro_test_password
         run: pnpm test:integration
 
   e2e:
@@ -89,7 +110,32 @@ jobs:
           ABI_APP_DB: abi_e2e
           ABI_APP_PASSWORD: abi_app_e2e_password
         run: bash deploy/postgres/01-harden-app-role.sh
+      - name: Create isolated Demo Source database and roles for E2E
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGPASSWORD: abi_e2e_password
+          POSTGRES_USER: postgres
+          POSTGRES_DB: abi_e2e
+          ABI_APP_DB: abi_e2e
+          ABI_DEMO_DB: abi_demo
+          ABI_DEMO_OWNER_USER: abi_demo_owner
+          ABI_DEMO_OWNER_PASSWORD: abi_demo_owner_e2e_password
+          ABI_DEMO_RO_USER: abi_demo_ro
+          ABI_DEMO_RO_PASSWORD: abi_demo_ro_e2e_password
+        run: bash deploy/postgres/02-init-demo-db.sh
       - name: Full-stack Playwright E2E (M1 acceptance)
         env:
           ABI_E2E_DB_URL: postgresql://abi_app:abi_app_e2e_password@127.0.0.1:5432/abi_e2e
         run: pnpm --filter @abi/e2e exec playwright test tests/m1-acceptance.spec.ts
+      - name: Full-stack Playwright E2E (M2 acceptance)
+        env:
+          ABI_E2E_DB_URL: postgresql://abi_app:abi_app_e2e_password@127.0.0.1:5432/abi_e2e
+          DEMO_DB_HOST: 127.0.0.1
+          DEMO_DB_PORT: '5432'
+          DEMO_DB_NAME: abi_demo
+          DEMO_OWNER_USER: abi_demo_owner
+          DEMO_OWNER_PASSWORD: abi_demo_owner_e2e_password
+          DEMO_RO_USER: abi_demo_ro
+          DEMO_RO_PASSWORD: abi_demo_ro_e2e_password
+        run: pnpm --filter @abi/e2e exec playwright test tests/m2-acceptance.spec.ts
