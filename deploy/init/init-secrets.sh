@@ -54,6 +54,8 @@ ensure_secret() {
 
 ensure_secret "$DB_DIR/postgres_superuser_password" 0600 "999:999" hex32
 ensure_secret "$DB_DIR/postgres_password" 0640 "999:1000" hex32
+ensure_secret "$DB_DIR/demo_owner_password" 0640 "999:1000" hex32
+ensure_secret "$DB_DIR/demo_ro_password" 0640 "999:1000" hex32
 ensure_secret "$APP_DIR/jwt_secret" 0600 "1000:1000" hex32
 ensure_secret "$APP_DIR/data_source_secret_key" 0600 "1000:1000" b64_32
 ensure_secret "$APP_DIR/bootstrap_admin_token" 0600 "1000:1000" hex32

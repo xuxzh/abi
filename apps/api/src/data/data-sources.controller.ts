@@ -13,6 +13,8 @@ import {
   type DataSourceListQuery,
   type DataSourceListResponse,
   type DataSourceSummary,
+  type DemoSourceProvisionResponse,
+  type DemoSourceRemoveResponse,
   type DialectListResponse,
   type RawSchemaWithScopeResponse,
   type SchemaSnapshot,
@@ -46,6 +48,7 @@ import { AuthGuard, CurrentAuth, type AuthContext } from '../identity/index.js';
 import { AnyPermissionGuard, RequireAnyPermission } from './any-permission.guard.js';
 import { ControlledQueryService } from './controlled-query.service.js';
 import { DataSourceSchemaService } from './data-source-schema.service.js';
+import { DemoSourceService } from './demo-source.service.js';
 import {
   DataSourceRateLimitException,
   DataSourcesService,
@@ -63,6 +66,7 @@ export class DataSourcesController {
     @Inject(DataSourcesService) private readonly dataSources: DataSourcesService,
     @Inject(DataSourceSchemaService) private readonly dataSourceSchema: DataSourceSchemaService,
     @Inject(ControlledQueryService) private readonly controlledQuery: ControlledQueryService,
+    @Inject(DemoSourceService) private readonly demoSources: DemoSourceService,
   ) {}
 
   @Get('dialects')
@@ -106,6 +110,44 @@ export class DataSourcesController {
       request.off('aborted', onClose);
       response.off('close', onClose);
     }
+  }
+
+  @Post('demo/provision')
+  @HttpCode(HttpStatus.OK)
+  @RequireAnyPermission('data_source.manage')
+  async provisionDemo(
+    @CurrentAuth() auth: AuthContext,
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<DemoSourceProvisionResponse> {
+    const abortController = new AbortController();
+    const onClose = () => {
+      if (!response.writableEnded) {
+        abortController.abort();
+      }
+    };
+    request.on('aborted', onClose);
+    response.on('close', onClose);
+    try {
+      return await this.demoSources.provision(
+        auth,
+        buildMutationMeta(request),
+        abortController.signal,
+      );
+    } finally {
+      request.off('aborted', onClose);
+      response.off('close', onClose);
+    }
+  }
+
+  @Delete('demo')
+  @HttpCode(HttpStatus.OK)
+  @RequireAnyPermission('data_source.manage')
+  async removeDemo(
+    @CurrentAuth() auth: AuthContext,
+    @Req() request: Request,
+  ): Promise<DemoSourceRemoveResponse> {
+    return this.demoSources.remove(auth, buildMutationMeta(request));
   }
 
   @Get()

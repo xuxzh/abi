@@ -576,3 +576,25 @@ export type DataSourceListQuery = z.infer<typeof DataSourceListQuerySchema>;
 
 export const DataSourceListResponseSchema = paginatedResponseSchema(DataSourceSummarySchema);
 export type DataSourceListResponse = z.infer<typeof DataSourceListResponseSchema>;
+
+export const DemoSourceProvisionResponseSchema = z
+  .object({
+    dataSource: DataSourceSummarySchema,
+    created: z.boolean(),
+    rebuilt: z.boolean(),
+    tableCount: z.number().int().min(0),
+    approvedColumnCount: z.number().int().min(0),
+    excludedSensitiveColumnCount: z.number().int().min(0),
+  })
+  .strict();
+export type DemoSourceProvisionResponse = z.infer<typeof DemoSourceProvisionResponseSchema>;
+
+export const DemoSourceRemoveResponseSchema = z
+  .object({
+    removed: z.boolean(),
+    dataSourceId: z.string().uuid().nullable(),
+    revokedGrantCount: z.number().int().min(0),
+    tablesDropped: z.number().int().min(0),
+  })
+  .strict();
+export type DemoSourceRemoveResponse = z.infer<typeof DemoSourceRemoveResponseSchema>;

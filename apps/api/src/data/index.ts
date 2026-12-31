@@ -75,6 +75,20 @@ export {
   type DeleteDataSourceResponse,
 } from './data-sources.service.js';
 export {
+  DEMO_SOURCE_EXCLUDED_SENSITIVE_COLUMNS,
+  DEMO_SOURCE_NAME,
+  DEMO_SOURCE_TABLES,
+  buildDemoDataset,
+  selectDefaultDemoApprovedColumns,
+  type DemoCustomerRow,
+  type DemoDataset,
+  type DemoOrderItemRow,
+  type DemoOrderRow,
+  type DemoProductRow,
+  type DemoScopeSelection,
+} from './demo-source.dataset.js';
+export { DemoSourceService } from './demo-source.service.js';
+export {
   DIALECT_ADAPTERS,
   type DialectAdapter,
   type DialectConnectionConfig,

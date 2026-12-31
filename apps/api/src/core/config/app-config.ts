@@ -119,6 +119,16 @@ const RawConfigSchema = z
     }
   });
 
+export interface DemoDbConfig {
+  readonly host: string;
+  readonly port: number;
+  readonly database: string;
+  readonly ownerUser: string;
+  readonly ownerPassword: string;
+  readonly roUser: string;
+  readonly roPassword: string;
+}
+
 export interface AppConfig {
   readonly nodeEnv: 'development' | 'test' | 'production';
   readonly port: number;
@@ -136,6 +146,7 @@ export interface AppConfig {
   readonly sandboxStatus: 'placeholder' | 'ok';
   readonly modelConfigured: boolean;
   readonly dmdbModulePath?: string | null;
+  readonly demoDb?: DemoDbConfig | null;
 }
 
 export const APP_CONFIG = Symbol('APP_CONFIG');
@@ -176,6 +187,57 @@ function resolvePlatformDbUrl(env: NodeJS.ProcessEnv): string | undefined {
   }
 
   return readEnvOrFile(env, 'PLATFORM_DB_URL');
+}
+
+function resolveDemoDbConfig(env: NodeJS.ProcessEnv): DemoDbConfig | null {
+  const host = env.DEMO_DB_HOST?.trim();
+  const portRaw = env.DEMO_DB_PORT?.trim();
+  const database = env.DEMO_DB_NAME?.trim();
+  const ownerUser = env.DEMO_OWNER_USER?.trim();
+  const roUser = env.DEMO_RO_USER?.trim();
+  const hasOwnerPasswordInput =
+    Boolean(env.DEMO_OWNER_PASSWORD_FILE?.trim()) || Boolean(env.DEMO_OWNER_PASSWORD?.trim());
+  const hasRoPasswordInput =
+    Boolean(env.DEMO_RO_PASSWORD_FILE?.trim()) || Boolean(env.DEMO_RO_PASSWORD?.trim());
+  const hasAny = Boolean(
+    host || portRaw || database || ownerUser || roUser || hasOwnerPasswordInput || hasRoPasswordInput,
+  );
+
+  if (!hasAny) {
+    return null;
+  }
+
+  const ownerPassword = readEnvOrFile(env, 'DEMO_OWNER_PASSWORD');
+  const roPassword = readEnvOrFile(env, 'DEMO_RO_PASSWORD');
+
+  if (!host || !database || !ownerUser || !ownerPassword || !roUser || !roPassword) {
+    throw new Error(
+      'Invalid ABI API configuration: DEMO_DB_HOST, DEMO_DB_NAME, DEMO_OWNER_USER, DEMO_OWNER_PASSWORD(_FILE), DEMO_RO_USER, and DEMO_RO_PASSWORD(_FILE) must all be provided',
+    );
+  }
+
+  let port = 5432;
+  if (portRaw) {
+    const parsedPort = /^\d+$/.test(portRaw)
+      ? PortSchema.safeParse(portRaw)
+      : { success: false as const };
+    if (!parsedPort.success) {
+      throw new Error(
+        'Invalid ABI API configuration: DEMO_DB_PORT must be an integer between 1 and 65535',
+      );
+    }
+    port = parsedPort.data;
+  }
+
+  return {
+    host,
+    port,
+    database,
+    ownerUser,
+    ownerPassword,
+    roUser,
+    roPassword,
+  };
 }
 
 export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
@@ -224,6 +286,7 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     sandboxStatus: result.data.SANDBOX_STATUS,
     modelConfigured: result.data.MODEL_CONFIGURED,
     dmdbModulePath: result.data.DMDB_MODULE_PATH ?? null,
+    demoDb: resolveDemoDbConfig(env),
   };
 }
 
