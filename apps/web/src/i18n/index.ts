@@ -26,10 +26,26 @@ function writeStoredLocale(locale: Locale): void {
   }
 }
 
+function clearStoredLocale(): void {
+  try {
+    window.localStorage.removeItem(LOCALE_STORAGE_KEY);
+  } catch {
+    // Ignore storage access failures in restricted browser environments.
+  }
+}
+
 function syncDocumentLang(locale: Locale): void {
   if (typeof document !== 'undefined') {
     document.documentElement.lang = locale;
   }
+}
+
+export function resolveFallbackLocale(instanceDefaultLocale: Locale = DEFAULT_LOCALE): Locale {
+  const browserLang = typeof navigator !== 'undefined' ? navigator.language : undefined;
+  return resolveLocale({
+    acceptLanguage: browserLang,
+    instanceDefaultLocale,
+  });
 }
 
 export function detectInitialLocale(): Locale {
@@ -69,4 +85,14 @@ export async function setAppLocale(locale: Locale): Promise<void> {
   writeStoredLocale(locale);
   syncDocumentLang(locale);
   await i18n.changeLanguage(locale);
+}
+
+export async function resetAppLocaleToFallback(
+  instanceDefaultLocale: Locale = DEFAULT_LOCALE,
+): Promise<Locale> {
+  clearStoredLocale();
+  const fallback = resolveFallbackLocale(instanceDefaultLocale);
+  syncDocumentLang(fallback);
+  await i18n.changeLanguage(fallback);
+  return fallback;
 }

@@ -115,6 +115,8 @@ export const SHARED_MESSAGES: Record<Locale, Record<string, string>> = {
     'auth.sessionRevoked': '登录会话已被撤销，请重新登录',
     'auth.rateLimited': '尝试次数过多，请稍后重试',
     'auth.passwordPolicyViolation': '密码不符合当前安全策略要求',
+    'auth.invalidCurrentPassword': '当前密码不正确',
+    'auth.sessionNotFound': '登录会话不存在或已失效',
     'passwordPolicy.tooShort': '密码长度不能少于 {{minLength}} 位',
     'passwordPolicy.charClasses':
       '密码至少需包含 {{requireCharClasses}} 类字符（大写、小写、数字、符号）',
@@ -159,6 +161,8 @@ export const SHARED_MESSAGES: Record<Locale, Record<string, string>> = {
     'auth.sessionRevoked': 'Session has been revoked; please sign in again',
     'auth.rateLimited': 'Too many failed attempts; please try again later',
     'auth.passwordPolicyViolation': 'Password does not meet the current security policy',
+    'auth.invalidCurrentPassword': 'Current password is incorrect',
+    'auth.sessionNotFound': 'Session not found or already revoked',
     'passwordPolicy.tooShort': 'Password must be at least {{minLength}} characters',
     'passwordPolicy.charClasses':
       'Password must include at least {{requireCharClasses}} character classes (uppercase, lowercase, digit, symbol)',

@@ -59,7 +59,12 @@ export async function submitLogout(): Promise<LogoutResponse> {
 }
 
 export async function fetchCurrentAuth(signal?: AbortSignal): Promise<AuthMeResponse> {
-  return fetchApiData('/api/v1/auth/me', AuthMeResponseSchema, { method: 'GET', signal });
+  const result = await fetchApiData('/api/v1/auth/me', AuthMeResponseSchema, {
+    method: 'GET',
+    signal,
+  });
+  useAuthStore.getState().updateUser(result.user);
+  return result;
 }
 
 export async function initializeAuthSession(queryClient?: QueryClient): Promise<void> {

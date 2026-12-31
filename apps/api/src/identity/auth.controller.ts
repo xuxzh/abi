@@ -1,23 +1,33 @@
 import {
+  ChangePasswordRequestSchema,
   LoginRequestSchema,
+  UpdateProfileRequestSchema,
   type AuthMeResponse,
+  type AuthSessionsResponse,
   type AuthTokenResponse,
+  type ChangePasswordRequest,
   type LoginRequest,
   type LogoutResponse,
+  type RevokeSessionResponse,
+  type UpdateProfileRequest,
 } from '@abi/shared';
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
   Inject,
+  Param,
+  Patch,
   Post,
   Req,
   Res,
   UseGuards,
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
+import { z } from 'zod';
 import { ZodValidationPipe } from '../core/http/zod-validation.pipe.js';
 import { CurrentAuth, authContextToUser, type AuthContext } from './auth-context.js';
 import { AuthGuard, extractBearerToken } from './auth.guard.js';
@@ -133,5 +143,68 @@ export class AuthController {
       user: authContextToUser(auth),
       sessionId: auth.sessionId,
     };
+  }
+
+  @Patch('me')
+  @UseGuards(AuthGuard)
+  async updateMe(
+    @CurrentAuth() auth: AuthContext,
+    @Body(new ZodValidationPipe(UpdateProfileRequestSchema)) body: UpdateProfileRequest,
+    @Req() request: Request,
+  ): Promise<AuthMeResponse> {
+    return this.authService.updateProfile(auth, body, {
+      ipAddress: extractClientIp(request),
+      userAgent: extractUserAgent(request),
+    });
+  }
+
+  @Post('password')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(AuthGuard)
+  async changePassword(
+    @CurrentAuth() auth: AuthContext,
+    @Body(new ZodValidationPipe(ChangePasswordRequestSchema)) body: ChangePasswordRequest,
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<AuthTokenResponse> {
+    const result = await this.authService.changePassword(auth, body, {
+      ipAddress: extractClientIp(request),
+      userAgent: extractUserAgent(request),
+    });
+
+    this.sessions.setRefreshCookie(response, request, result.refreshToken, result.refreshExpiresAt);
+
+    return {
+      accessToken: result.accessToken,
+      expiresIn: result.expiresIn,
+      sessionId: result.sessionId,
+      user: result.user,
+    };
+  }
+
+  @Get('sessions')
+  @UseGuards(AuthGuard)
+  async listSessions(@CurrentAuth() auth: AuthContext): Promise<AuthSessionsResponse> {
+    return this.authService.listSessions(auth);
+  }
+
+  @Delete('sessions/:id')
+  @UseGuards(AuthGuard)
+  async revokeSession(
+    @CurrentAuth() auth: AuthContext,
+    @Param('id', new ZodValidationPipe(z.string().uuid())) sessionId: string,
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<RevokeSessionResponse> {
+    const result = await this.authService.revokeOwnedSession(auth, sessionId, {
+      ipAddress: extractClientIp(request),
+      userAgent: extractUserAgent(request),
+    });
+
+    if (result.isCurrent) {
+      this.sessions.clearRefreshCookie(response, request);
+    }
+
+    return result;
   }
 }

@@ -1,15 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import {
   AuthMeResponseSchema,
+  AuthSessionsResponseSchema,
   AuthTokenResponseSchema,
   BootstrapRequestSchema,
+  ChangePasswordRequestSchema,
   LoginRequestSchema,
   LogoutResponseSchema,
+  RevokeSessionResponseSchema,
   SetupStatusResponseSchema,
+  UpdateProfileRequestSchema,
+  UserSessionSummarySchema,
   countPasswordCharClasses,
   formatPasswordViolationMessage,
   validatePasswordAgainstPolicy,
 } from '../auth.js';
+import { translateSharedMessage } from '../i18n.js';
 
 describe('@abi/shared auth contracts and password policy', () => {
   it('validates setup status, bootstrap, login, auth token, me, and logout schemas', () => {
@@ -121,5 +127,76 @@ describe('@abi/shared auth contracts and password policy', () => {
     expect(
       validatePasswordAgainstPolicy('alice1234', relaxedPolicy, { username: 'alice' }),
     ).toEqual([]);
+  });
+
+  it('validates profile update, change password, session list, and revoke session schemas', () => {
+    expect(
+      UpdateProfileRequestSchema.parse({
+        displayName: '  Alice Chen  ',
+        locale: 'en',
+      }),
+    ).toEqual({ displayName: 'Alice Chen', locale: 'en' });
+
+    expect(UpdateProfileRequestSchema.parse({ locale: null })).toEqual({ locale: null });
+    expect(UpdateProfileRequestSchema.parse({ displayName: 'Alice' })).toEqual({
+      displayName: 'Alice',
+    });
+
+    // Empty object or invalid locale or unknown field must fail
+    expect(() => UpdateProfileRequestSchema.parse({})).toThrow();
+    expect(() => UpdateProfileRequestSchema.parse({ locale: 'fr-FR' })).toThrow();
+    expect(() =>
+      UpdateProfileRequestSchema.parse({ displayName: 'Alice', username: 'hack' }),
+    ).toThrow();
+
+    expect(
+      ChangePasswordRequestSchema.parse({
+        currentPassword: 'OldPassword!1',
+        newPassword: 'NewPassword!2',
+      }),
+    ).toEqual({
+      currentPassword: 'OldPassword!1',
+      newPassword: 'NewPassword!2',
+    });
+    expect(() =>
+      ChangePasswordRequestSchema.parse({ currentPassword: '', newPassword: 'NewPassword!2' }),
+    ).toThrow();
+
+    const sessionSummary = UserSessionSummarySchema.parse({
+      id: '44444444-4444-4444-8444-444444444444',
+      isCurrent: true,
+      ipAddress: '127.0.0.1',
+      userAgent: 'Mozilla/5.0',
+      createdAt: '2026-12-31T08:00:00.000Z',
+      lastUsedAt: '2026-12-31T08:05:00.000Z',
+      expiresAt: '2027-01-07T08:00:00.000Z',
+    });
+    expect(sessionSummary.isCurrent).toBe(true);
+
+    const sessionsRes = AuthSessionsResponseSchema.parse({ sessions: [sessionSummary] });
+    expect(sessionsRes.sessions).toHaveLength(1);
+
+    expect(
+      RevokeSessionResponseSchema.parse({
+        revoked: true,
+        sessionId: '44444444-4444-4444-8444-444444444444',
+        isCurrent: false,
+      }),
+    ).toEqual({
+      revoked: true,
+      sessionId: '44444444-4444-4444-8444-444444444444',
+      isCurrent: false,
+    });
+
+    expect(translateSharedMessage('zh-CN', 'auth.invalidCurrentPassword')).not.toBe(
+      'auth.invalidCurrentPassword',
+    );
+    expect(translateSharedMessage('en', 'auth.invalidCurrentPassword')).not.toBe(
+      'auth.invalidCurrentPassword',
+    );
+    expect(translateSharedMessage('zh-CN', 'auth.sessionNotFound')).not.toBe(
+      'auth.sessionNotFound',
+    );
+    expect(translateSharedMessage('en', 'auth.sessionNotFound')).not.toBe('auth.sessionNotFound');
   });
 });

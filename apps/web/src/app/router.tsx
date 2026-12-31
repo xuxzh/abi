@@ -28,6 +28,7 @@ import {
 import { LoginPage } from '@/features/auth/LoginPage';
 import { SetupPage } from '@/features/auth/SetupPage';
 import { initializeAuthSession, performLogout } from '@/features/auth/auth-api';
+import { ProfileSettingsPage } from '@/features/profile';
 import { configureHttpAuthHandlers, fetchHealth } from '@/lib/http';
 import { clearSessionAndCaches, useAuthStore } from '@/stores/auth-store';
 import { useUiStore } from '@/stores/ui-store';
@@ -98,9 +99,12 @@ function ShellLayout() {
           <div className="flex items-center gap-2">
             {authStatus === 'authenticated' && authUser && (
               <>
-                <span className="hidden text-sm font-medium sm:inline">
+                <Link
+                  to="/settings/profile"
+                  className="hidden text-sm font-medium hover:underline sm:inline"
+                >
                   {authUser.displayName}
-                </span>
+                </Link>
                 <Button
                   variant="secondary"
                   size="sm"
@@ -298,7 +302,18 @@ const loginRoute = createRoute({
   component: LoginPage,
 });
 
-const routeTree = rootRoute.addChildren([indexRoute, setupRoute, loginRoute]);
+const profileSettingsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/settings/profile',
+  component: ProfileSettingsPage,
+});
+
+const routeTree = rootRoute.addChildren([
+  indexRoute,
+  setupRoute,
+  loginRoute,
+  profileSettingsRoute,
+]);
 
 export function createAppRouter(initialPath?: string) {
   const history = initialPath

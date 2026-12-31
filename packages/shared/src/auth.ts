@@ -97,6 +97,54 @@ export const LogoutResponseSchema = z
   .strict();
 export type LogoutResponse = z.infer<typeof LogoutResponseSchema>;
 
+export const UpdateProfileRequestSchema = z
+  .object({
+    displayName: DisplayNameSchema.optional(),
+    locale: LocaleSchema.nullable().optional(),
+  })
+  .strict()
+  .refine((value) => value.displayName !== undefined || value.locale !== undefined, {
+    message: 'At least one profile field must be provided',
+  });
+export type UpdateProfileRequest = z.infer<typeof UpdateProfileRequestSchema>;
+
+export const ChangePasswordRequestSchema = z
+  .object({
+    currentPassword: z.string().min(1).max(256),
+    newPassword: z.string().min(1).max(256),
+  })
+  .strict();
+export type ChangePasswordRequest = z.infer<typeof ChangePasswordRequestSchema>;
+
+export const UserSessionSummarySchema = z
+  .object({
+    id: z.string().uuid(),
+    isCurrent: z.boolean(),
+    ipAddress: z.string().max(64).nullable(),
+    userAgent: z.string().nullable(),
+    createdAt: z.string().datetime(),
+    lastUsedAt: z.string().datetime(),
+    expiresAt: z.string().datetime(),
+  })
+  .strict();
+export type UserSessionSummary = z.infer<typeof UserSessionSummarySchema>;
+
+export const AuthSessionsResponseSchema = z
+  .object({
+    sessions: z.array(UserSessionSummarySchema),
+  })
+  .strict();
+export type AuthSessionsResponse = z.infer<typeof AuthSessionsResponseSchema>;
+
+export const RevokeSessionResponseSchema = z
+  .object({
+    revoked: z.literal(true),
+    sessionId: z.string().uuid(),
+    isCurrent: z.boolean(),
+  })
+  .strict();
+export type RevokeSessionResponse = z.infer<typeof RevokeSessionResponseSchema>;
+
 export type PasswordViolationCode = 'TOO_SHORT' | 'CHAR_CLASSES' | 'CONTAINS_USERNAME';
 
 export interface PasswordValidationViolation {

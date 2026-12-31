@@ -6,6 +6,7 @@ import {
   type AuthUserRole,
   type FunctionPermission,
   type Locale,
+  type UserSessionSummary,
   type UserStatus,
 } from '@abi/shared';
 import { Inject, Injectable, UnauthorizedException } from '@nestjs/common';
@@ -456,6 +457,76 @@ export class SessionService {
     }
 
     return outcome.session;
+  }
+
+  async rotateSessionInTransaction(
+    sessionId: string,
+    user: UserEntity,
+    meta: RequestClientMeta,
+    manager: EntityManager,
+  ): Promise<CreatedSessionResult> {
+    const now = this.clock.now();
+    const rows = await this.db.query<SessionLockRow>(
+      `SELECT id, user_id, token_family_id, refresh_token_hash, previous_refresh_token_hash,
+              expires_at, revoked_at, revoke_reason
+       FROM abi_user_session
+       WHERE id = $1 AND user_id = $2
+       FOR UPDATE`,
+      [sessionId, user.id],
+      manager,
+    );
+
+    const row = rows[0];
+    if (!row || row.revoked_at !== null || new Date(row.expires_at).getTime() <= now.getTime()) {
+      throw new UnauthorizedException({
+        errorCode: 'UNAUTHORIZED',
+        messageKey: 'auth.sessionRevoked',
+      });
+    }
+
+    await this.db.query(
+      `UPDATE abi_user_session
+       SET revoked_at = $1, revoke_reason = 'rotated', last_used_at = $1
+       WHERE id = $2`,
+      [now, row.id],
+      manager,
+    );
+
+    return this.createSession(user, meta, manager, {
+      tokenFamilyId: row.token_family_id,
+      previousRefreshTokenHash: row.refresh_token_hash,
+    });
+  }
+
+  async listActiveSessions(
+    userId: string,
+    currentSessionId: string,
+  ): Promise<UserSessionSummary[]> {
+    const now = this.clock.now();
+    const rows = await this.db.query<{
+      id: string;
+      ip_address: string | null;
+      user_agent: string | null;
+      created_at: Date | string;
+      last_used_at: Date | string;
+      expires_at: Date | string;
+    }>(
+      `SELECT id, ip_address, user_agent, created_at, last_used_at, expires_at
+       FROM abi_user_session
+       WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > $2
+       ORDER BY CASE WHEN id = $3 THEN 0 ELSE 1 END, last_used_at DESC, created_at DESC`,
+      [userId, now, currentSessionId],
+    );
+
+    return rows.map((row) => ({
+      id: row.id,
+      isCurrent: row.id === currentSessionId,
+      ipAddress: row.ip_address,
+      userAgent: row.user_agent,
+      createdAt: new Date(row.created_at).toISOString(),
+      lastUsedAt: new Date(row.last_used_at).toISOString(),
+      expiresAt: new Date(row.expires_at).toISOString(),
+    }));
   }
 
   async revokeSession(
