@@ -8,3 +8,11 @@ export {
   DataSourceSchemaScopeTab,
   type DataSourceSchemaScopeTabProps,
 } from './DataSourceSchemaScopeTab';
+export {
+  DemoSourceButtons,
+  DemoSourceConfirmBanner,
+  useDemoSourceMutations,
+  type DemoPendingConfirm,
+  type DemoSourceButtonsProps,
+  type DemoSourceConfirmBannerProps,
+} from './DemoSourceControls';

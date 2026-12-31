@@ -5,6 +5,8 @@ import {
   CreateDataSourceRequestSchema,
   DataSourceDialectSchema,
   DataSourceSummarySchema,
+  DemoSourceProvisionResponseSchema,
+  DemoSourceRemoveResponseSchema,
   DialectListResponseSchema,
   RawSchemaWithScopeResponseSchema,
   SchemaSnapshotSchema,
@@ -340,5 +342,73 @@ describe('@abi/shared M2 data source contracts', () => {
       executionStatus: 'completed',
     });
     expect(queryRes.success).toBe(true);
+  });
+
+  it('validates Demo Source provision and remove response contracts', () => {
+    const provisionOk = DemoSourceProvisionResponseSchema.safeParse({
+      dataSource: {
+        id: '11111111-1111-4111-8111-111111111111',
+        name: 'ABI Demo Source',
+        dialect: 'postgresql',
+        status: 'active',
+        isDemo: true,
+        connectionConfig: {
+          host: 'postgres',
+          port: 5432,
+          database: 'abi_demo',
+          defaultSchema: 'public',
+          username: 'abi_demo_ro',
+          tlsEnabled: false,
+          tlsAllowSelfSigned: false,
+          connectTimeoutMs: 10000,
+          poolMax: 5,
+        },
+        hasPassword: true,
+        readOnlyVerified: true,
+        connectionVerificationStatus: 'verified',
+        lastTestedAt: '2026-12-31T00:00:00.000Z',
+        lastTestServerVersion: 'PostgreSQL 18.0',
+        lastTestErrorCode: null,
+        lastSyncedAt: '2026-12-31T00:05:00.000Z',
+        configVersion: 1,
+        canManage: true,
+        canUse: false,
+        dialectAvailable: true,
+        dialectUnavailableReasonCode: null,
+        createdAt: '2026-12-31T00:00:00.000Z',
+        updatedAt: '2026-12-31T00:05:00.000Z',
+      },
+      created: true,
+      rebuilt: false,
+      tableCount: 4,
+      approvedColumnCount: 26,
+      excludedSensitiveColumnCount: 3,
+    });
+    expect(provisionOk.success).toBe(true);
+
+    const removeOk = DemoSourceRemoveResponseSchema.safeParse({
+      removed: true,
+      dataSourceId: '11111111-1111-4111-8111-111111111111',
+      revokedGrantCount: 2,
+      tablesDropped: 4,
+    });
+    expect(removeOk.success).toBe(true);
+
+    const removeNoop = DemoSourceRemoveResponseSchema.safeParse({
+      removed: false,
+      dataSourceId: null,
+      revokedGrantCount: 0,
+      tablesDropped: 0,
+    });
+    expect(removeNoop.success).toBe(true);
+
+    expect(
+      DemoSourceRemoveResponseSchema.safeParse({
+        removed: true,
+        dataSourceId: null,
+        revokedGrantCount: -1,
+        tablesDropped: 0,
+      }).success,
+    ).toBe(false);
   });
 });

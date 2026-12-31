@@ -25,10 +25,16 @@ services:
       ABI_APP_USER: abi_app
       ABI_APP_DB: abi
       ABI_APP_PASSWORD_FILE: /run/abi/secrets/db/postgres_password
+      ABI_DEMO_DB: abi_demo
+      ABI_DEMO_OWNER_USER: abi_demo_owner
+      ABI_DEMO_RO_USER: abi_demo_ro
+      ABI_DEMO_OWNER_PASSWORD_FILE: /run/abi/secrets/db/demo_owner_password
+      ABI_DEMO_RO_PASSWORD_FILE: /run/abi/secrets/db/demo_ro_password
     volumes:
       - abi_postgres:/var/lib/postgresql
       - abi_secrets_db:/run/abi/secrets/db:ro
       - ./deploy/postgres/01-harden-app-role.sh:/docker-entrypoint-initdb.d/01-harden-app-role.sh:ro
+      - ./deploy/postgres/02-init-demo-db.sh:/docker-entrypoint-initdb.d/02-init-demo-db.sh:ro
     networks:
       - abi_internal
     healthcheck:
@@ -80,6 +86,13 @@ services:
       POSTGRES_DB: abi
       POSTGRES_USER: abi_app
       POSTGRES_PASSWORD_FILE: /run/abi/secrets/db/postgres_password
+      DEMO_DB_HOST: postgres
+      DEMO_DB_PORT: "5432"
+      DEMO_DB_NAME: abi_demo
+      DEMO_OWNER_USER: abi_demo_owner
+      DEMO_OWNER_PASSWORD_FILE: /run/abi/secrets/db/demo_owner_password
+      DEMO_RO_USER: abi_demo_ro
+      DEMO_RO_PASSWORD_FILE: /run/abi/secrets/db/demo_ro_password
       JWT_SECRET_FILE: /run/abi/secrets/app/jwt_secret
       DATA_SOURCE_SECRET_KEY_FILE: /run/abi/secrets/app/data_source_secret_key
       BOOTSTRAP_ADMIN_TOKEN_FILE: /run/abi/secrets/app/bootstrap_admin_token

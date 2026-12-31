@@ -9,6 +9,7 @@ import { DataSourceSchemaService } from './data-source-schema.service.js';
 import { DataSourceSecretService } from './data-source-secret.service.js';
 import { DataSourcesController } from './data-sources.controller.js';
 import { DataSourcesService } from './data-sources.service.js';
+import { DemoSourceService } from './demo-source.service.js';
 import { DIALECT_ADAPTERS } from './dialects/dialect-adapter.js';
 import {
   DRIVER_RESOLVER,
@@ -52,6 +53,7 @@ import { ExternalPoolManagerService } from './pool-manager/external-pool-manager
     ExternalPoolManagerService,
     DataSourcesService,
     DataSourceSchemaService,
+    DemoSourceService,
   ],
   exports: [
     DataSourceSecretService,
@@ -60,6 +62,7 @@ import { ExternalPoolManagerService } from './pool-manager/external-pool-manager
     ExternalPoolManagerService,
     DataSourcesService,
     DataSourceSchemaService,
+    DemoSourceService,
     PostgresqlAdapter,
     MysqlAdapter,
     MssqlAdapter,
