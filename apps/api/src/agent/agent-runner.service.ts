@@ -44,9 +44,11 @@ import {
   sanitizePiAiErrorCode,
 } from '../models/pi-ai-client.service.js';
 import {
+  MAX_CONTEXT_QA_PAIRS,
   PLAIN_CHAT_SYSTEM_PROMPT,
-  checkPlainChatContextWindow,
+  buildModelContextMessages,
   extractSafeAssistantText,
+  type CompletedQaPair,
 } from './agent-prompt.js';
 import {
   TaskAdmissionService,
@@ -65,6 +67,10 @@ interface TaskSnapshotRow {
     content: string;
     action?: string;
     explicitSkillId?: string | null;
+    historyMode?: string | null;
+    relatedTaskId?: string | null;
+    contextStartTaskId?: string | null;
+    contextStartAt?: string | null;
   };
   config_snapshot: {
     modelId: string;
@@ -514,14 +520,22 @@ export class AgentRunnerService
         return msgId;
       });
 
-      // Pre-flight context window enforcement (no truncation of system prompt or current input).
-      const windowCheck = checkPlainChatContextWindow({
+      // Load compliant completed Q&A history strictly scoped to this conversation and context epoch.
+      const historyPairs =
+        task.input_snapshot.historyMode === 'current_turn_only'
+          ? []
+          : await this.loadCompliantHistoryPairs(task);
+
+      // Pre-flight context window enforcement (reserves output + safety margin, trims oldest whole pairs).
+      const contextResult = buildModelContextMessages({
         systemPrompt: PLAIN_CHAT_SYSTEM_PROMPT,
-        userContent: task.input_snapshot.content,
+        historyPairs,
+        currentUserContent: task.input_snapshot.content,
         contextWindowTokens: cfg.contextWindowTokens,
         maxOutputTokens,
+        maxHistoryPairs: MAX_CONTEXT_QA_PAIRS,
       });
-      if (!windowCheck.fits) {
+      if (!contextResult.fits) {
         guardedFailure = {
           code: 'CONTEXT_WINDOW_EXCEEDED',
           messageKey: 'task.contextWindowExceeded',
@@ -874,14 +888,30 @@ export class AgentRunnerService
         return out;
       };
 
+      const nowTs = Date.now();
+      const contextMessages: AgentMessage[] = contextResult.messages
+        .slice(0, -1)
+        .map((msg) => {
+          if (msg.role === 'system') {
+            return { role: 'system', content: msg.content, timestamp: nowTs };
+          }
+          if (msg.role === 'assistant') {
+            return {
+              role: 'assistant',
+              content: [{ type: 'text', text: msg.content }],
+              api: piApi,
+              provider: cfg.providerId,
+              model: cfg.upstreamModelId,
+              usage: emptyUsage(),
+              stopReason: 'stop',
+              timestamp: nowTs,
+            };
+          }
+          return { role: 'user', content: msg.content, timestamp: nowTs };
+        });
+
       const context: AgentContext = {
-        messages: [
-          {
-            role: 'system',
-            content: PLAIN_CHAT_SYSTEM_PROMPT,
-            timestamp: Date.now(),
-          },
-        ],
+        messages: contextMessages,
         // Plain chat never loads business tools, data catalogs, or SQL tools.
         tools: [],
       };
@@ -890,7 +920,7 @@ export class AgentRunnerService
         {
           role: 'user',
           content: task.input_snapshot.content,
-          timestamp: Date.now(),
+          timestamp: nowTs,
         },
       ];
 
@@ -1085,6 +1115,57 @@ export class AgentRunnerService
       this.activeAbortControllers.delete(taskId);
       this.taskAdmission.clearCancelGraceTimer?.(taskId);
     }
+  }
+
+  private async loadCompliantHistoryPairs(task: TaskSnapshotRow): Promise<CompletedQaPair[]> {
+    const excludeTaskId =
+      task.input_snapshot.action === 'regenerate' ? task.input_snapshot.relatedTaskId ?? null : null;
+    const contextStartTaskId = task.input_snapshot.contextStartTaskId ?? null;
+    const contextStartAt = task.input_snapshot.contextStartAt ?? null;
+
+    const rows = (await this.db.query(
+      `SELECT
+         t.id AS task_id,
+         u.content AS user_content,
+         a.content AS assistant_content
+       FROM abi_agent_task t
+       INNER JOIN abi_agent_message u
+         ON u.task_id = t.id AND u.role = 'user' AND u.status = 'completed'
+       INNER JOIN abi_agent_message a
+         ON a.task_id = t.id AND a.role = 'assistant' AND a.status = 'completed'
+       WHERE t.conversation_id = $1
+         AND t.owner_user_id = $2
+         AND t.id <> $3
+         AND t.status = 'succeeded'
+         AND t.termination_category = 'normal'
+         AND ($4::uuid IS NULL OR t.id <> $4::uuid)
+         AND (
+           $5::timestamptz IS NULL
+           OR $6::uuid IS NULL
+           OR (t.accepted_at, t.id) >= ($5::timestamptz, $6::uuid)
+         )
+       ORDER BY t.accepted_at DESC, t.id DESC
+       LIMIT $7`,
+      [
+        task.conversation_id,
+        task.owner_user_id,
+        task.id,
+        excludeTaskId,
+        contextStartAt,
+        contextStartTaskId,
+        MAX_CONTEXT_QA_PAIRS,
+      ],
+    )) as Array<{ task_id: string; user_content: string; assistant_content: string }>;
+
+    if (!Array.isArray(rows) || rows.length === 0) {
+      return [];
+    }
+
+    return [...rows].reverse().map((row) => ({
+      taskId: row.task_id,
+      userContent: row.user_content,
+      assistantContent: row.assistant_content,
+    }));
   }
 
   private async verifyLiveEligibilityAndConfig(

@@ -61,6 +61,7 @@ interface ModelRow {
   provider_id: string;
   provider_name: string;
   provider_protocol: ModelProviderProtocol;
+  provider_config_version: number;
   provider_status: ModelProviderStatus;
   upstream_model_id: string;
   display_name: string;
@@ -176,6 +177,7 @@ const MODEL_SELECT_SQL = `
     m.provider_id,
     p.name AS provider_name,
     p.protocol AS provider_protocol,
+    p.config_version AS provider_config_version,
     p.status AS provider_status,
     m.upstream_model_id,
     m.display_name,
@@ -1233,6 +1235,7 @@ export class ModelProvidersService {
       providerId: row.provider_id,
       providerName: row.provider_name,
       providerProtocol: row.provider_protocol,
+      providerConfigVersion: Number(row.provider_config_version),
       upstreamModelId: row.upstream_model_id,
       displayName: row.display_name,
       contextWindowTokens: row.context_window_tokens,

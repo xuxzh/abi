@@ -34,6 +34,16 @@ export function computeTaskRequestFingerprint(input: SubmitTaskRequest): TaskReq
       Object.prototype.hasOwnProperty.call(input, 'historyMode'),
       input.historyMode,
     ),
+    confirmedRecipient: encodeOptional(
+      Object.prototype.hasOwnProperty.call(input, 'confirmedRecipient'),
+      input.confirmedRecipient
+        ? {
+            providerId: input.confirmedRecipient.providerId,
+            protocol: input.confirmedRecipient.protocol,
+            providerConfigVersion: input.confirmedRecipient.providerConfigVersion,
+          }
+        : input.confirmedRecipient,
+    ),
     relatedTaskId: encodeOptional(
       Object.prototype.hasOwnProperty.call(input, 'relatedTaskId'),
       input.relatedTaskId,

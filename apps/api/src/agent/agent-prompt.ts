@@ -3,6 +3,9 @@ import type { AssistantMessage } from '@earendil-works/pi-ai';
 /** Safety buffer reserved inside the model context window for framing and tokenizer variance. */
 export const CONTEXT_WINDOW_SAFETY_MARGIN_TOKENS = 256;
 
+/** Maximum number of recent completed Q&A pairs included in Model Context (ADR 0004 Q37). */
+export const MAX_CONTEXT_QA_PAIRS = 20;
+
 /**
  * Single plain-chat system prompt for M3.
  * Explicitly communicates capability boundaries (no data sources, no business catalog, no SQL tools)
@@ -60,6 +63,116 @@ export function checkPlainChatContextWindow(input: {
     estimatedInputTokens,
     availableInputTokens,
     reasonCode: null,
+  };
+}
+
+export interface CompletedQaPair {
+  readonly taskId: string;
+  readonly userContent: string;
+  readonly assistantContent: string;
+}
+
+export interface ContextMessage {
+  readonly role: 'system' | 'user' | 'assistant';
+  readonly content: string;
+}
+
+export interface BuildModelContextInput {
+  readonly systemPrompt: string;
+  readonly skillContent?: string | null;
+  readonly historyPairs: readonly CompletedQaPair[];
+  readonly currentUserContent: string;
+  readonly contextWindowTokens: number;
+  readonly maxOutputTokens: number;
+  readonly maxHistoryPairs?: number;
+}
+
+export interface BuildModelContextResult {
+  readonly fits: boolean;
+  readonly reasonCode: 'CONTEXT_WINDOW_EXCEEDED' | null;
+  readonly messages: readonly ContextMessage[];
+  readonly includedPairCount: number;
+  readonly trimmedPairCount: number;
+  readonly estimatedInputTokens: number;
+  readonly availableInputTokens: number;
+}
+
+/**
+ * Builds the Model Context per ADR 0004 Q37:
+ * 1. System safety rules (never truncated)
+ * 2. Optional active skill content (never truncated)
+ * 3. Up to the most recent 20 complete Q&A pairs from this conversation
+ * 4. Current user input (never truncated)
+ *
+ * Reserves `maxOutputTokens + CONTEXT_WINDOW_SAFETY_MARGIN_TOKENS` from `contextWindowTokens`.
+ * Trims oldest whole Q&A pairs first. Rejects with `CONTEXT_WINDOW_EXCEEDED` if required input
+ * alone exceeds the available window.
+ */
+export function buildModelContextMessages(
+  input: BuildModelContextInput,
+): BuildModelContextResult {
+  const maxHistoryPairs = input.maxHistoryPairs ?? MAX_CONTEXT_QA_PAIRS;
+  const availableInputTokens = Math.max(
+    0,
+    input.contextWindowTokens - input.maxOutputTokens - CONTEXT_WINDOW_SAFETY_MARGIN_TOKENS,
+  );
+  const skillText = input.skillContent?.trim() ? input.skillContent : null;
+
+  const requiredTokens =
+    estimateTextTokens(input.systemPrompt) +
+    (skillText ? estimateTextTokens(skillText) + 8 : 0) +
+    estimateTextTokens(input.currentUserContent) +
+    16;
+
+  if (requiredTokens > availableInputTokens) {
+    return {
+      fits: false,
+      reasonCode: 'CONTEXT_WINDOW_EXCEEDED',
+      messages: [],
+      includedPairCount: 0,
+      trimmedPairCount: input.historyPairs.length,
+      estimatedInputTokens: requiredTokens,
+      availableInputTokens,
+    };
+  }
+
+  const cappedPairs =
+    input.historyPairs.length > maxHistoryPairs
+      ? input.historyPairs.slice(input.historyPairs.length - maxHistoryPairs)
+      : input.historyPairs;
+  let trimmedPairCount = input.historyPairs.length - cappedPairs.length;
+
+  const pairTokens = cappedPairs.map(
+    (pair) => estimateTextTokens(pair.userContent) + estimateTextTokens(pair.assistantContent) + 12,
+  );
+
+  let startIndex = 0;
+  let historyTokens = pairTokens.reduce((sum, n) => sum + n, 0);
+  while (startIndex < cappedPairs.length && requiredTokens + historyTokens > availableInputTokens) {
+    historyTokens -= pairTokens[startIndex]!;
+    startIndex += 1;
+    trimmedPairCount += 1;
+  }
+
+  const includedPairs = cappedPairs.slice(startIndex);
+  const messages: ContextMessage[] = [{ role: 'system', content: input.systemPrompt }];
+  if (skillText) {
+    messages.push({ role: 'system', content: skillText });
+  }
+  for (const pair of includedPairs) {
+    messages.push({ role: 'user', content: pair.userContent });
+    messages.push({ role: 'assistant', content: pair.assistantContent });
+  }
+  messages.push({ role: 'user', content: input.currentUserContent });
+
+  return {
+    fits: true,
+    reasonCode: null,
+    messages,
+    includedPairCount: includedPairs.length,
+    trimmedPairCount,
+    estimatedInputTokens: requiredTokens + historyTokens,
+    availableInputTokens,
   };
 }
 

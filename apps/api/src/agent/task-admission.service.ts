@@ -9,6 +9,7 @@ import {
   TASK_RATE_LIMIT_SCOPE,
   TASK_TIMEOUT_MS,
   canTransitionTaskStatus,
+  isSameModelRecipient,
   type CancelTaskResponse,
   type ModelCurrency,
   type ModelProviderProtocol,
@@ -58,6 +59,20 @@ interface ConversationLockRow {
   id: string;
   owner_user_id: string;
   status: 'active' | 'archived';
+  context_start_task_id: string | null;
+  context_start_at: Date | string | null;
+}
+
+interface LastTaskRow {
+  id: string;
+  model_id: string | null;
+  provider_id: string | null;
+  config_snapshot: {
+    providerId?: string;
+    providerName?: string;
+    protocol?: ModelProviderProtocol;
+    providerConfigVersion?: number;
+  } | null;
 }
 
 interface TaskRow {
@@ -213,7 +228,7 @@ export class TaskAdmissionService implements OnModuleDestroy {
       result = await this.db.runInTransaction(async (manager) => {
         // 1. Lock the conversation row first (fixed lock order prevents deadlocks).
         const convRows = (await manager.query(
-          `SELECT id, owner_user_id, status
+          `SELECT id, owner_user_id, status, context_start_task_id, context_start_at
            FROM abi_agent_conversation
            WHERE id = $1
            FOR UPDATE`,
@@ -295,11 +310,62 @@ export class TaskAdmissionService implements OnModuleDestroy {
           });
         }
 
+        const lastTaskRows = (await manager.query(
+          `SELECT id, model_id, provider_id, config_snapshot
+           FROM abi_agent_task
+           WHERE conversation_id = $1
+           ORDER BY accepted_at DESC, id DESC
+           LIMIT 1`,
+          [conversationId],
+        )) as LastTaskRow[];
+        const lastTask = lastTaskRows[0] ?? null;
+
         const resolvedModel = await this.resolveAuthorizedModel(
           manager,
           auth.userId,
           input.modelId,
+          lastTask?.model_id ?? null,
         );
+
+        const resolvedRecipient = {
+          providerId: resolvedModel.provider_id,
+          protocol: resolvedModel.provider_protocol,
+          providerConfigVersion: Number(resolvedModel.provider_config_version),
+        };
+
+        if (
+          input.confirmedRecipient &&
+          !isSameModelRecipient(input.confirmedRecipient, resolvedRecipient)
+        ) {
+          throw new ConflictException({
+            errorCode: 'CONFLICT',
+            messageKey: 'task.recipientChanged',
+          });
+        }
+
+        const lastCfg = lastTask?.config_snapshot;
+        if (
+          lastCfg?.providerId &&
+          lastCfg.protocol &&
+          typeof lastCfg.providerConfigVersion === 'number'
+        ) {
+          const lastRecipient = {
+            providerId: lastCfg.providerId,
+            protocol: lastCfg.protocol,
+            providerConfigVersion: Number(lastCfg.providerConfigVersion),
+          };
+          if (!isSameModelRecipient(lastRecipient, resolvedRecipient)) {
+            const hasHistoryChoice =
+              input.historyMode === 'include_history' ||
+              input.historyMode === 'current_turn_only';
+            if (!input.confirmedRecipient || !hasHistoryChoice) {
+              throw new ConflictException({
+                errorCode: 'CONFLICT',
+                messageKey: 'task.crossProviderConfirmationRequired',
+              });
+            }
+          }
+        }
 
         // 4. Serialize cross-conversation active-task quota checks with a transaction-scoped advisory lock.
         await manager.query('SELECT pg_advisory_xact_lock($1)', [
@@ -403,7 +469,10 @@ export class TaskAdmissionService implements OnModuleDestroy {
           skillIdSpecified: Object.prototype.hasOwnProperty.call(input, 'skillId'),
           explicitSkillId: input.skillId ?? null,
           historyMode: input.historyMode ?? null,
+          confirmedRecipient: input.confirmedRecipient ?? null,
           relatedTaskId: input.relatedTaskId ?? null,
+          contextStartTaskId: conv.context_start_task_id,
+          contextStartAt: conv.context_start_at ? toIsoString(conv.context_start_at) : null,
         };
 
         const configSnapshot = {
@@ -540,9 +609,18 @@ export class TaskAdmissionService implements OnModuleDestroy {
 
         await manager.query(
           `UPDATE abi_agent_conversation
-           SET last_activity_at = $1, updated_at = $1
+           SET last_activity_at = $1,
+               updated_at = $1,
+               context_start_task_id = CASE WHEN $3::boolean THEN $4::uuid ELSE context_start_task_id END,
+               context_start_at = CASE WHEN $3::boolean THEN $5::timestamptz ELSE context_start_at END
            WHERE id = $2`,
-          [now.toISOString(), conversationId],
+          [
+            now.toISOString(),
+            conversationId,
+            input.historyMode === 'current_turn_only',
+            task.id,
+            toIsoString(task.accepted_at),
+          ],
         );
 
         return {
@@ -1259,6 +1337,7 @@ export class TaskAdmissionService implements OnModuleDestroy {
     manager: EntityManager,
     userId: string,
     explicitModelId: string | null | undefined,
+    conversationLastModelId: string | null,
   ): Promise<AuthorizedModelRow> {
     const baseSql = `
       SELECT
@@ -1309,7 +1388,23 @@ export class TaskAdmissionService implements OnModuleDestroy {
       return rows[0];
     }
 
-    // No explicit model selected: check instance default, then single-candidate fallback.
+    // No explicit model selected: prefer conversation's last model. If it is no longer
+    // available, require explicit reconfirmation instead of silently switching providers (ADR 0004 Q15).
+    if (conversationLastModelId) {
+      const lastRows = (await manager.query(`${baseSql} AND m.id = $2 LIMIT 1`, [
+        userId,
+        conversationLastModelId,
+      ])) as AuthorizedModelRow[];
+      if (!lastRows[0]) {
+        throw new ConflictException({
+          errorCode: 'CONFLICT',
+          messageKey: 'task.modelReconfirmationRequired',
+        });
+      }
+      return lastRows[0];
+    }
+
+    // No explicit or conversation-level model: check instance default, then single-candidate fallback.
     const available = (await manager.query(
       `${baseSql} ORDER BY m.display_name ASC, m.created_at DESC`,
       [userId],
