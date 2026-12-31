@@ -156,15 +156,23 @@ describe('@abi/shared resource-grants contracts', () => {
       subjectType: 'user',
       subjectId: USER_ID,
       resourceKind: 'data_source',
+      resourceId: 'ds_orders_pg',
       status: 'all',
       page: '2',
       pageSize: '25',
     });
     expect(filtered.success).toBe(true);
     if (filtered.success) {
+      expect(filtered.data.resourceId).toBe('ds_orders_pg');
       expect(filtered.data.page).toBe(2);
       expect(filtered.data.pageSize).toBe(25);
     }
+
+    expect(
+      ResourceGrantListQuerySchema.safeParse({
+        resourceId: '   ',
+      }).success,
+    ).toBe(false);
 
     // Legacy resourceKind rejected in query too
     expect(
