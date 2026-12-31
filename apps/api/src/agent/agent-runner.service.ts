@@ -51,6 +51,10 @@ import {
   type CompletedQaPair,
 } from './agent-prompt.js';
 import {
+  EXECUTION_SHUTDOWN_BUDGET_MS,
+  ExecutionLockService,
+} from './execution-lock.service.js';
+import {
   TaskAdmissionService,
   type TaskAborter,
   type TaskDispatcher,
@@ -115,7 +119,7 @@ interface GuardedRunError {
   readonly code: string;
   readonly messageKey: string;
   readonly terminationCategory: TaskTerminationCategory;
-  readonly nextStatus: 'failed' | 'cancelled';
+  readonly nextStatus: 'failed' | 'cancelled' | 'interrupted';
 }
 
 const ZERO_COST = {
@@ -125,7 +129,7 @@ const ZERO_COST = {
   cacheWrite: 0,
 } as const;
 
-const SHUTDOWN_DRAIN_MS = 5_000;
+const SHUTDOWN_DRAIN_MS = EXECUTION_SHUTDOWN_BUDGET_MS;
 const SECURITY_REVALIDATE_INTERVAL_MS = 1_000;
 
 interface ActiveTaskEntry {
@@ -225,9 +229,11 @@ export class AgentRunnerService
   private readonly activeAbortControllers = new Map<string, AbortController>();
   private readonly activeEntries = new Map<string, ActiveTaskEntry>();
   private readonly activeExecutions = new Map<string, Promise<void>>();
+  private readonly subscriptionClosers = new Set<() => void>();
   private unsubscribeInvalidation?: () => void;
   private securityRevalidateIntervalMs = SECURITY_REVALIDATE_INTERVAL_MS;
   private shuttingDown = false;
+  private unregisterLockLost: (() => void) | null = null;
 
   constructor(
     @Inject(PlatformDatabaseService) private readonly db: PlatformDatabaseService,
@@ -243,6 +249,9 @@ export class AgentRunnerService
     @Optional()
     @Inject(AuditWriteService)
     private readonly audit?: AuditWriteService,
+    @Optional()
+    @Inject(ExecutionLockService)
+    private readonly executionLock?: ExecutionLockService,
   ) {}
 
   onModuleInit(): void {
@@ -251,6 +260,34 @@ export class AgentRunnerService
     this.unsubscribeInvalidation = this.invalidation?.subscribe((event) => {
       this.handleSecurityInvalidation(event);
     });
+    if (this.executionLock) {
+      this.executionLock.registerShutdownHook((remainingMs) => this.drainForShutdown(remainingMs));
+      this.unregisterLockLost = this.executionLock.onLockLost(() => {
+        this.shuttingDown = true;
+        for (const controller of this.activeAbortControllers.values()) {
+          controller.abort(new Error('LOCK_LOST'));
+        }
+        this.closeSubscriptions();
+      });
+    }
+  }
+
+  registerSubscriptionCloser(closer: () => void): () => void {
+    this.subscriptionClosers.add(closer);
+    return () => {
+      this.subscriptionClosers.delete(closer);
+    };
+  }
+
+  private closeSubscriptions(): void {
+    for (const close of this.subscriptionClosers) {
+      try {
+        close();
+      } catch {
+        // Ignore individual subscriber close errors during shutdown/lock loss.
+      }
+    }
+    this.subscriptionClosers.clear();
   }
 
   setSecurityRevalidateIntervalMsForTesting(ms: number): void {
@@ -310,7 +347,7 @@ export class AgentRunnerService
    * Returns immediately so HTTP admission stays non-blocking.
    */
   dispatch(taskId: string): void {
-    if (this.shuttingDown) {
+    if (this.shuttingDown || (this.executionLock && !this.executionLock.isAccepting())) {
       return;
     }
     const execution: Promise<void> = this.runTask(taskId)
@@ -335,7 +372,7 @@ export class AgentRunnerService
     return true;
   }
 
-  async onModuleDestroy(): Promise<void> {
+  async drainForShutdown(budgetMs: number = SHUTDOWN_DRAIN_MS): Promise<void> {
     this.shuttingDown = true;
     this.unsubscribeInvalidation?.();
     this.unsubscribeInvalidation = undefined;
@@ -347,20 +384,33 @@ export class AgentRunnerService
       }
     }
     for (const controller of this.activeAbortControllers.values()) {
-      controller.abort(new Error('ABORTED'));
+      controller.abort(new Error('PROCESS_SHUTDOWN'));
     }
-    if (this.activeExecutions.size === 0) return;
+    if (this.activeExecutions.size > 0 && budgetMs > 0) {
+      const drain = Promise.allSettled([...this.activeExecutions.values()]);
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([
+        drain,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, budgetMs);
+          timer.unref?.();
+        }),
+      ]);
+      if (timer) clearTimeout(timer);
+    }
+    this.closeSubscriptions();
+  }
 
-    const drain = Promise.allSettled([...this.activeExecutions.values()]);
-    let timer: NodeJS.Timeout | undefined;
-    await Promise.race([
-      drain,
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, SHUTDOWN_DRAIN_MS);
-        timer.unref?.();
-      }),
-    ]);
-    if (timer) clearTimeout(timer);
+  async onModuleDestroy(): Promise<void> {
+    if (this.unregisterLockLost) {
+      this.unregisterLockLost();
+      this.unregisterLockLost = null;
+    }
+    // When ExecutionLockService is present it invokes drainForShutdown before releasing the lock.
+    // Keep this fallback for standalone tests without ExecutionLockService.
+    if (!this.executionLock) {
+      await this.drainForShutdown(SHUTDOWN_DRAIN_MS);
+    }
   }
 
   /**
@@ -392,6 +442,7 @@ export class AgentRunnerService
     let assistantMessageId: string | null = null;
     let modelCallsUsed = 0;
     let accumulatedText = '';
+    let streamedText = '';
     let lastUsageAvailable = false;
     let totalInputTokens: number | null = null;
     let totalOutputTokens: number | null = null;
@@ -588,18 +639,38 @@ export class AgentRunnerService
         context: TranscriptContext,
         callOptions,
       ) => {
-        // 1. Check security termination, cancellation, or task timeout before touching DB or outbound.
+        // 1. Check lock loss, security termination, cancellation, shutdown, or task timeout before touching DB or outbound.
+        if (this.executionLock && !this.executionLock.isLockHeld()) {
+          guardedFailure ??= {
+            code: 'LOCK_LOST',
+            messageKey: 'task.interrupted',
+            terminationCategory: 'restart',
+            nextStatus: 'interrupted',
+          };
+          return buildErrorStream(model, 'aborted', 'LOCK_LOST');
+        }
         if (activeEntry?.securityFailure) {
           guardedFailure = activeEntry.securityFailure;
           return buildErrorStream(model, 'aborted', activeEntry.securityFailure.code);
         }
         if (taskAbort.signal.aborted || callOptions?.signal?.aborted) {
-          const code = taskTimeoutHit ? 'TASK_TIMEOUT' : 'ABORTED';
+          const isShutdown = this.shuttingDown;
+          const code = taskTimeoutHit
+            ? 'TASK_TIMEOUT'
+            : isShutdown
+              ? 'PROCESS_SHUTDOWN'
+              : 'ABORTED';
           guardedFailure ??= {
             code,
-            messageKey: mapErrorCodeToMessageKey(code, taskTimeoutHit ? 'error' : 'user_cancel'),
-            terminationCategory: taskTimeoutHit ? 'error' : 'user_cancel',
-            nextStatus: taskTimeoutHit ? 'failed' : 'cancelled',
+            messageKey: isShutdown
+              ? 'task.interrupted'
+              : mapErrorCodeToMessageKey(code, taskTimeoutHit ? 'error' : 'user_cancel'),
+            terminationCategory: taskTimeoutHit
+              ? 'error'
+              : isShutdown
+                ? 'restart'
+                : 'user_cancel',
+            nextStatus: taskTimeoutHit ? 'failed' : isShutdown ? 'interrupted' : 'cancelled',
           };
           return buildErrorStream(model, taskTimeoutHit ? 'error' : 'aborted', code);
         }
@@ -764,7 +835,8 @@ export class AgentRunnerService
               ) {
                 continue;
               }
-              if (event.type === 'text_delta') {
+              if (event.type === 'text_delta' && typeof event.delta === 'string') {
+                streamedText += event.delta;
                 accumulatedText += event.delta;
               }
               if (event.type === 'done') {
@@ -782,7 +854,9 @@ export class AgentRunnerService
                     : taskAbort.signal.aborted
                       ? taskTimeoutHit
                         ? 'TASK_TIMEOUT'
-                        : 'ABORTED'
+                        : this.shuttingDown
+                          ? 'PROCESS_SHUTDOWN'
+                          : 'ABORTED'
                       : sanitizePiAiErrorCode(event.error.errorMessage, handle.getLastHttpStatus());
                 out.push({
                   type: 'error',
@@ -871,13 +945,21 @@ export class AgentRunnerService
             if (activeEntry?.securityFailure) {
               guardedFailure = activeEntry.securityFailure;
               accumulatedText = '';
+              streamedText = '';
             } else if (sawError && errorCode && !guardedFailure) {
+              const isShutdown = errorCode === 'PROCESS_SHUTDOWN';
               const isUserCancel = errorCode === 'ABORTED';
               guardedFailure = {
                 code: errorCode,
-                messageKey: mapErrorCodeToMessageKey(errorCode, isUserCancel ? 'user_cancel' : 'error'),
-                terminationCategory: isUserCancel ? 'user_cancel' : 'error',
-                nextStatus: isUserCancel ? 'cancelled' : 'failed',
+                messageKey: isShutdown
+                  ? 'task.interrupted'
+                  : mapErrorCodeToMessageKey(errorCode, isUserCancel ? 'user_cancel' : 'error'),
+                terminationCategory: isShutdown
+                  ? 'restart'
+                  : isUserCancel
+                    ? 'user_cancel'
+                    : 'error',
+                nextStatus: isShutdown ? 'interrupted' : isUserCancel ? 'cancelled' : 'failed',
               };
             }
 
@@ -979,6 +1061,8 @@ export class AgentRunnerService
         estimatedCost: null,
       };
 
+      const safePartialText = accumulatedText.length > 0 ? accumulatedText : streamedText;
+
       if (guardedFailure) {
         const hideContent = guardedFailure.terminationCategory === 'security';
         return await this.finalizeTask({
@@ -991,10 +1075,10 @@ export class AgentRunnerService
           reasonCode: guardedFailure.code,
           errorCode: guardedFailure.code,
           errorMessageKey: guardedFailure.messageKey,
-          assistantContent: hideContent ? '' : accumulatedText,
+          assistantContent: hideContent ? '' : safePartialText,
           assistantStatus: hideContent
             ? 'hidden'
-            : accumulatedText.length > 0
+            : safePartialText.length > 0
               ? 'partial'
               : 'failed',
           modelCallsUsed,
@@ -1005,22 +1089,35 @@ export class AgentRunnerService
 
       const finalMsg = lastAssistantMessage as AssistantMessage | null;
       if (finalMsg && (finalMsg.stopReason === 'error' || finalMsg.stopReason === 'aborted')) {
-        const code = sanitizePiAiErrorCode(finalMsg.errorMessage ?? 'UPSTREAM_ERROR');
+        const isShutdown = this.shuttingDown;
+        const code = isShutdown
+          ? 'PROCESS_SHUTDOWN'
+          : sanitizePiAiErrorCode(finalMsg.errorMessage ?? 'UPSTREAM_ERROR');
         return await this.finalizeTask({
           taskId: task.id,
           conversationId: task.conversation_id,
           executionId,
           assistantMessageId,
-          nextStatus: finalMsg.stopReason === 'aborted' ? 'cancelled' : 'failed',
-          terminationCategory: finalMsg.stopReason === 'aborted' ? 'user_cancel' : 'error',
+          nextStatus: isShutdown
+            ? 'interrupted'
+            : finalMsg.stopReason === 'aborted'
+              ? 'cancelled'
+              : 'failed',
+          terminationCategory: isShutdown
+            ? 'restart'
+            : finalMsg.stopReason === 'aborted'
+              ? 'user_cancel'
+              : 'error',
           reasonCode: code,
           errorCode: code,
-          errorMessageKey: mapErrorCodeToMessageKey(
-            code,
-            finalMsg.stopReason === 'aborted' ? 'user_cancel' : 'error',
-          ),
-          assistantContent: accumulatedText,
-          assistantStatus: accumulatedText.length > 0 ? 'partial' : 'failed',
+          errorMessageKey: isShutdown
+            ? 'task.interrupted'
+            : mapErrorCodeToMessageKey(
+                code,
+                finalMsg.stopReason === 'aborted' ? 'user_cancel' : 'error',
+              ),
+          assistantContent: safePartialText,
+          assistantStatus: safePartialText.length > 0 ? 'partial' : 'failed',
           modelCallsUsed,
           durationMs,
           usageSummary,
@@ -1180,6 +1277,19 @@ export class AgentRunnerService
       }
     | { ok: false; failure: GuardedRunError }
   > {
+    // 0. If this process lost the execution advisory lock, stop immediately and do not issue outbound calls.
+    if (this.executionLock && !this.executionLock.isLockHeld()) {
+      return {
+        ok: false,
+        failure: {
+          code: 'LOCK_LOST',
+          messageKey: 'task.interrupted',
+          terminationCategory: 'restart',
+          nextStatus: 'interrupted',
+        },
+      };
+    }
+
     // 1. Check task is still running under this executionId.
     const taskStateRows = (await this.db.query(
       `SELECT status, execution_id
@@ -1321,7 +1431,7 @@ export class AgentRunnerService
     readonly conversationId: string;
     readonly executionId: string;
     readonly assistantMessageId: string;
-    readonly nextStatus: 'succeeded' | 'failed' | 'cancelled';
+    readonly nextStatus: 'succeeded' | 'failed' | 'cancelled' | 'interrupted';
     readonly terminationCategory: TaskTerminationCategory;
     readonly reasonCode: string | null;
     readonly errorCode: string | null;
@@ -1332,13 +1442,20 @@ export class AgentRunnerService
     readonly durationMs: number;
     readonly usageSummary: TaskUsageSummary;
   }): Promise<TaskStatus | null> {
+    // Old execution identity must not write new results after losing the advisory lock.
+    if (this.executionLock && this.executionLock.isLockLost()) {
+      return null;
+    }
+
     const nowIso = this.clock.now().toISOString();
     const eventType =
       input.nextStatus === 'succeeded'
         ? 'task.succeeded'
         : input.nextStatus === 'cancelled'
           ? 'task.cancelled'
-          : 'task.failed';
+          : input.nextStatus === 'interrupted'
+            ? 'task.interrupted'
+            : 'task.failed';
 
     return this.db.runInTransaction(async (manager) => {
       const updated = extractRows<{ next_event_seq: number; status: TaskStatus }>(

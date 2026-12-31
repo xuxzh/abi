@@ -74,6 +74,7 @@ services:
       context: .
       dockerfile: Dockerfile.api
     restart: unless-stopped
+    stop_grace_period: 20s
     depends_on:
       migrate:
         condition: service_completed_successfully

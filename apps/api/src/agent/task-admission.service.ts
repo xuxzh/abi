@@ -31,6 +31,7 @@ import {
   Logger,
   NotFoundException,
   Optional,
+  ServiceUnavailableException,
   type OnModuleDestroy,
 } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
@@ -40,6 +41,7 @@ import type { MutationAuditMeta } from '../core/http/mutation-meta.js';
 import type { AuthContext } from '../identity/index.js';
 import { getNaturalMinuteWindow } from '../models/model-probe-rate-limiter.service.js';
 import { AuditWriteService } from '../system/audit/audit-write.service.js';
+import { ExecutionLockService } from './execution-lock.service.js';
 import { computeTaskRequestFingerprint } from './task-fingerprint.js';
 
 /** Transaction-scoped PG advisory lock key ('ABI3') serializing user/global active-task checks. */
@@ -188,6 +190,7 @@ export class TaskAdmissionService implements OnModuleDestroy {
     @Inject(AuditWriteService) private readonly audit: AuditWriteService,
     @Inject(CLOCK) private readonly clock: Clock,
     @Optional() @Inject(TASK_DISPATCHER) private dispatcher?: TaskDispatcher,
+    @Optional() @Inject(ExecutionLockService) private readonly executionLock?: ExecutionLockService,
   ) {}
 
   setDispatcherIfUnset(dispatcher: TaskDispatcher): void {
@@ -220,6 +223,13 @@ export class TaskAdmissionService implements OnModuleDestroy {
     input: SubmitTaskRequest,
     meta: MutationAuditMeta,
   ): Promise<SubmitTaskResponse> {
+    if (this.executionLock && !this.executionLock.isAccepting()) {
+      throw new ServiceUnavailableException({
+        errorCode: 'SERVICE_UNAVAILABLE',
+        messageKey: 'task.processUnavailable',
+      });
+    }
+
     const fingerprint = computeTaskRequestFingerprint(input);
     const now = this.clock.now();
 
