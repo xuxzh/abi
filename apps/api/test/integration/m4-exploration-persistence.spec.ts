@@ -268,6 +268,13 @@ describe('M4-5 Exploration persistence, live re-read authz, retention & X06 skil
   });
 
   afterAll(async () => {
+    if (pool) {
+      await pool.query(
+        `INSERT INTO abi_system_setting (key, value, version)
+         VALUES ('explorationResult.retentionDays', '7'::jsonb, 1)
+         ON CONFLICT (key) DO NOTHING`,
+      );
+    }
     if (app) await app.close();
     if (pool) await pool.end();
     if (storageDir) rmSync(storageDir, { recursive: true, force: true });

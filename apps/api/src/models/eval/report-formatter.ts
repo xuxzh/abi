@@ -50,6 +50,16 @@ export function formatEvalReportMarkdown(report: AiEvalReport): string {
     }
   }
 
+  if (safe.explorationEvalTier) {
+    lines.push(
+      '',
+      `## Tier: mock_http_exploration_oracle (${safe.explorationEvalTier.status})`,
+    );
+    for (const s of safe.explorationEvalTier.scenarios) {
+      lines.push(`- [${s.passed ? 'PASS' : 'FAIL'}] ${s.scenario}: ${s.detail}`);
+    }
+  }
+
   lines.push(
     '',
     `## Tier: real_provider (${safe.realProviderTier.status}, outboundRequests=${safe.realProviderTier.outboundRequestsAttempted})`,
