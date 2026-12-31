@@ -70,6 +70,7 @@ interface TaskSnapshotRow {
   input_snapshot: {
     content: string;
     action?: string;
+    relatedUserContent?: string | null;
     explicitSkillId?: string | null;
     historyMode?: string | null;
     relatedTaskId?: string | null;
@@ -577,11 +578,16 @@ export class AgentRunnerService
           ? []
           : await this.loadCompliantHistoryPairs(task);
 
+      const effectivePromptContent =
+        task.input_snapshot.action === 'regenerate' && task.input_snapshot.relatedUserContent
+          ? task.input_snapshot.relatedUserContent
+          : task.input_snapshot.content;
+
       // Pre-flight context window enforcement (reserves output + safety margin, trims oldest whole pairs).
       const contextResult = buildModelContextMessages({
         systemPrompt: PLAIN_CHAT_SYSTEM_PROMPT,
         historyPairs,
-        currentUserContent: task.input_snapshot.content,
+        currentUserContent: effectivePromptContent,
         contextWindowTokens: cfg.contextWindowTokens,
         maxOutputTokens,
         maxHistoryPairs: MAX_CONTEXT_QA_PAIRS,
@@ -1001,7 +1007,7 @@ export class AgentRunnerService
       const prompts: AgentMessage[] = [
         {
           role: 'user',
-          content: task.input_snapshot.content,
+          content: effectivePromptContent,
           timestamp: nowTs,
         },
       ];
@@ -1216,7 +1222,9 @@ export class AgentRunnerService
 
   private async loadCompliantHistoryPairs(task: TaskSnapshotRow): Promise<CompletedQaPair[]> {
     const excludeTaskId =
-      task.input_snapshot.action === 'regenerate' ? task.input_snapshot.relatedTaskId ?? null : null;
+      task.input_snapshot.action === 'regenerate' || task.input_snapshot.action === 'continue'
+        ? task.input_snapshot.relatedTaskId ?? null
+        : null;
     const contextStartTaskId = task.input_snapshot.contextStartTaskId ?? null;
     const contextStartAt = task.input_snapshot.contextStartAt ?? null;
 
@@ -1254,15 +1262,59 @@ export class AgentRunnerService
       ],
     )) as Array<{ task_id: string; user_content: string; assistant_content: string }>;
 
-    if (!Array.isArray(rows) || rows.length === 0) {
-      return [];
+    const pairs: CompletedQaPair[] = Array.isArray(rows)
+      ? [...rows].reverse().map((row) => ({
+          taskId: row.task_id,
+          userContent: row.user_content,
+          assistantContent: row.assistant_content,
+        }))
+      : [];
+
+    // Explicit `continue` may include ONLY the explicitly referenced non-security partial answer
+    // that passes ownership, conversation, status, and context-epoch checks (ADR 0004 Q28/Q54).
+    if (task.input_snapshot.action === 'continue' && task.input_snapshot.relatedTaskId) {
+      const contRows = (await this.db.query(
+        `SELECT
+           t.id AS task_id,
+           u.content AS user_content,
+           a.content AS assistant_content
+         FROM abi_agent_task t
+         INNER JOIN abi_agent_message u
+           ON u.task_id = t.id AND u.role = 'user' AND u.status = 'completed'
+         INNER JOIN abi_agent_message a
+           ON a.task_id = t.id AND a.role = 'assistant' AND a.status = 'partial'
+         WHERE t.id = $1
+           AND t.conversation_id = $2
+           AND t.owner_user_id = $3
+           AND t.status IN ('interrupted', 'cancelled', 'failed')
+           AND (t.termination_category IS NULL OR t.termination_category <> 'security')
+           AND length(a.content) > 0
+           AND (
+             $4::timestamptz IS NULL
+             OR $5::uuid IS NULL
+             OR (t.accepted_at, t.id) >= ($4::timestamptz, $5::uuid)
+           )
+         LIMIT 1`,
+        [
+          task.input_snapshot.relatedTaskId,
+          task.conversation_id,
+          task.owner_user_id,
+          contextStartAt,
+          contextStartTaskId,
+        ],
+      )) as Array<{ task_id: string; user_content: string; assistant_content: string }>;
+
+      const cont = contRows[0];
+      if (cont) {
+        pairs.push({
+          taskId: cont.task_id,
+          userContent: cont.user_content,
+          assistantContent: cont.assistant_content,
+        });
+      }
     }
 
-    return [...rows].reverse().map((row) => ({
-      taskId: row.task_id,
-      userContent: row.user_content,
-      assistantContent: row.assistant_content,
-    }));
+    return pairs;
   }
 
   private async verifyLiveEligibilityAndConfig(

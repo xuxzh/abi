@@ -10,6 +10,7 @@ import {
   TASK_TIMEOUT_MS,
   canTransitionTaskStatus,
   isSameModelRecipient,
+  isTerminalTaskStatus,
   type CancelTaskResponse,
   type ModelCurrency,
   type ModelProviderProtocol,
@@ -75,6 +76,16 @@ interface LastTaskRow {
     protocol?: ModelProviderProtocol;
     providerConfigVersion?: number;
   } | null;
+}
+
+interface RelatedTaskValidationRow {
+  id: string;
+  conversation_id: string;
+  owner_user_id: string;
+  status: TaskStatus;
+  termination_category: TaskTerminationCategory | null;
+  user_content: string | null;
+  assistant_status: string | null;
 }
 
 interface TaskRow {
@@ -312,12 +323,97 @@ export class TaskAdmissionService implements OnModuleDestroy {
           });
         }
 
-        // 3. New request checks only: conversation must be active, model must be authorized & ready.
+        // 3. New request checks only: conversation must be active, related task must be valid, model must be authorized & ready.
         if (conv.status !== 'active') {
           throw new ConflictException({
             errorCode: 'CONFLICT',
             messageKey: 'task.conversationArchived',
           });
+        }
+
+        const effectiveAction: TaskAction = input.action ?? 'send';
+        let relatedUserContent: string | null = null;
+
+        if (effectiveAction === 'send' && input.relatedTaskId) {
+          throw new BadRequestException({
+            errorCode: 'VALIDATION_ERROR',
+            messageKey: 'task.relatedTaskUnexpected',
+          });
+        }
+
+        if (effectiveAction === 'regenerate' || effectiveAction === 'continue') {
+          if (!input.relatedTaskId) {
+            throw new BadRequestException({
+              errorCode: 'VALIDATION_ERROR',
+              messageKey: 'task.relatedTaskRequired',
+            });
+          }
+
+          const relatedRows = (await manager.query(
+            `SELECT
+               t.id,
+               t.conversation_id,
+               t.owner_user_id,
+               t.status,
+               t.termination_category,
+               u.content AS user_content,
+               a.status AS assistant_status
+             FROM abi_agent_task t
+             LEFT JOIN abi_agent_message u ON u.task_id = t.id AND u.role = 'user'
+             LEFT JOIN abi_agent_message a ON a.task_id = t.id AND a.role = 'assistant'
+             WHERE t.id = $1
+             LIMIT 1`,
+            [input.relatedTaskId],
+          )) as RelatedTaskValidationRow[];
+
+          const related = relatedRows[0];
+          if (!related) {
+            throw new NotFoundException({
+              errorCode: 'NOT_FOUND',
+              messageKey: 'task.relatedTaskNotFound',
+            });
+          }
+          if (related.owner_user_id !== auth.userId) {
+            throw new CrossUserDeniedError(conversationId, 'task.submit');
+          }
+          if (related.conversation_id !== conversationId) {
+            throw new ConflictException({
+              errorCode: 'CONFLICT',
+              messageKey: 'task.relatedTaskCrossConversation',
+            });
+          }
+          if (!isTerminalTaskStatus(related.status)) {
+            throw new ConflictException({
+              errorCode: 'CONFLICT',
+              messageKey: 'task.relatedTaskNotTerminal',
+            });
+          }
+
+          if (effectiveAction === 'regenerate') {
+            if (typeof related.user_content !== 'string' || related.user_content.trim().length === 0) {
+              throw new ConflictException({
+                errorCode: 'CONFLICT',
+                messageKey: 'task.relatedUserMessageMissing',
+              });
+            }
+            relatedUserContent = related.user_content;
+          } else {
+            if (
+              related.termination_category === 'security' ||
+              related.assistant_status === 'hidden'
+            ) {
+              throw new ConflictException({
+                errorCode: 'CONFLICT',
+                messageKey: 'task.continueForbiddenSecurity',
+              });
+            }
+            if (related.status === 'succeeded') {
+              throw new ConflictException({
+                errorCode: 'CONFLICT',
+                messageKey: 'task.relatedTaskNotContinuable',
+              });
+            }
+          }
         }
 
         const lastTaskRows = (await manager.query(
@@ -464,7 +560,6 @@ export class TaskAdmissionService implements OnModuleDestroy {
         }
 
         // 6. Freeze input & configuration snapshots and write task + user message + event atomically.
-        const effectiveAction: TaskAction = input.action ?? 'send';
         const effectiveMaxOutputTokens = Math.min(
           resolvedModel.max_output_tokens,
           TASK_MAX_OUTPUT_TOKENS,
@@ -474,6 +569,7 @@ export class TaskAdmissionService implements OnModuleDestroy {
           action: effectiveAction,
           explicitAction: input.action ?? null,
           content: input.content,
+          relatedUserContent,
           modelIdSpecified: Object.prototype.hasOwnProperty.call(input, 'modelId'),
           explicitModelId: input.modelId ?? null,
           skillIdSpecified: Object.prototype.hasOwnProperty.call(input, 'skillId'),
@@ -610,6 +706,7 @@ export class TaskAdmissionService implements OnModuleDestroy {
               conversationId,
               clientRequestId: task.client_request_id,
               action: effectiveAction,
+              relatedTaskId: input.relatedTaskId ?? null,
               userMessageId,
               acceptedAt: toIsoString(task.accepted_at),
             }),

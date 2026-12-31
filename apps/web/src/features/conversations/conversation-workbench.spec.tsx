@@ -356,4 +356,211 @@ describe('ConversationWorkbenchPage & store', () => {
       ),
     ).toBeInTheDocument();
   });
+
+  it('distinguishes action badges, hides continue on security-terminated tasks, and submits regenerate/continue with fresh request IDs', async () => {
+    const taskInterruptedId = '50000000-0000-4000-8000-000000000001';
+    const taskSecurityId = '50000000-0000-4000-8000-000000000002';
+    const taskRegenId = '50000000-0000-4000-8000-000000000003';
+
+    vi.spyOn(modelsApi, 'fetchAvailableModels').mockResolvedValue({
+      items: [],
+      defaultModelId: null,
+    });
+    vi.spyOn(conversationsApi, 'fetchConversationMessages').mockResolvedValue({
+      conversationId: CONV_1.id,
+      messages: [
+        {
+          id: '60000000-0000-4000-8000-000000000001',
+          taskId: taskInterruptedId,
+          role: 'user',
+          status: 'completed',
+          content: 'Question one',
+          createdAt: '2026-12-31T08:00:00.000Z',
+          updatedAt: '2026-12-31T08:00:00.000Z',
+        },
+        {
+          id: '60000000-0000-4000-8000-000000000002',
+          taskId: taskInterruptedId,
+          role: 'assistant',
+          status: 'partial',
+          content: 'Partial safe output',
+          createdAt: '2026-12-31T08:00:01.000Z',
+          updatedAt: '2026-12-31T08:00:02.000Z',
+        },
+        {
+          id: '60000000-0000-4000-8000-000000000003',
+          taskId: taskSecurityId,
+          role: 'user',
+          status: 'completed',
+          content: 'Question two',
+          createdAt: '2026-12-31T08:01:00.000Z',
+          updatedAt: '2026-12-31T08:01:00.000Z',
+        },
+        {
+          id: '60000000-0000-4000-8000-000000000004',
+          taskId: taskSecurityId,
+          role: 'assistant',
+          status: 'hidden',
+          content: '',
+          createdAt: '2026-12-31T08:01:01.000Z',
+          updatedAt: '2026-12-31T08:01:02.000Z',
+        },
+        {
+          id: '60000000-0000-4000-8000-000000000005',
+          taskId: taskRegenId,
+          role: 'user',
+          status: 'completed',
+          content: 'Question one',
+          createdAt: '2026-12-31T08:02:00.000Z',
+          updatedAt: '2026-12-31T08:02:00.000Z',
+        },
+        {
+          id: '60000000-0000-4000-8000-000000000006',
+          taskId: taskRegenId,
+          role: 'assistant',
+          status: 'completed',
+          content: 'Regenerated answer',
+          createdAt: '2026-12-31T08:02:01.000Z',
+          updatedAt: '2026-12-31T08:02:02.000Z',
+        },
+      ],
+      tasks: [
+        {
+          id: taskInterruptedId,
+          clientRequestId: '70000000-0000-4000-8000-000000000001',
+          action: 'send',
+          relatedTaskId: null,
+          status: 'interrupted',
+          reasonCode: 'PROCESS_RESTART',
+          terminationCategory: 'restart',
+          modelId: null,
+          modelDisplayName: null,
+          providerName: null,
+          modelCallsUsed: 2,
+          durationMs: 1200,
+          errorCode: 'PROCESS_RESTART',
+          errorMessageKey: 'task.interrupted',
+          usage: {
+            usageAvailable: false,
+            inputTokens: null,
+            outputTokens: null,
+            cacheReadTokens: null,
+            cacheWriteTokens: null,
+            currency: null,
+            estimatedCost: null,
+          },
+          acceptedAt: '2026-12-31T08:00:00.000Z',
+          startedAt: '2026-12-31T08:00:01.000Z',
+          finishedAt: '2026-12-31T08:00:02.000Z',
+        },
+        {
+          id: taskSecurityId,
+          clientRequestId: '70000000-0000-4000-8000-000000000002',
+          action: 'send',
+          relatedTaskId: null,
+          status: 'failed',
+          reasonCode: 'MODEL_ACCESS_REVOKED',
+          terminationCategory: 'security',
+          modelId: null,
+          modelDisplayName: null,
+          providerName: null,
+          modelCallsUsed: 1,
+          durationMs: 500,
+          errorCode: 'MODEL_ACCESS_REVOKED',
+          errorMessageKey: 'task.modelAccessRevoked',
+          usage: {
+            usageAvailable: false,
+            inputTokens: null,
+            outputTokens: null,
+            cacheReadTokens: null,
+            cacheWriteTokens: null,
+            currency: null,
+            estimatedCost: null,
+          },
+          acceptedAt: '2026-12-31T08:01:00.000Z',
+          startedAt: '2026-12-31T08:01:01.000Z',
+          finishedAt: '2026-12-31T08:01:02.000Z',
+        },
+        {
+          id: taskRegenId,
+          clientRequestId: '70000000-0000-4000-8000-000000000003',
+          action: 'regenerate',
+          relatedTaskId: taskInterruptedId,
+          status: 'succeeded',
+          reasonCode: null,
+          terminationCategory: 'normal',
+          modelId: null,
+          modelDisplayName: null,
+          providerName: null,
+          modelCallsUsed: 1,
+          durationMs: 400,
+          errorCode: null,
+          errorMessageKey: null,
+          usage: {
+            usageAvailable: false,
+            inputTokens: null,
+            outputTokens: null,
+            cacheReadTokens: null,
+            cacheWriteTokens: null,
+            currency: null,
+            estimatedCost: null,
+          },
+          acceptedAt: '2026-12-31T08:02:00.000Z',
+          startedAt: '2026-12-31T08:02:01.000Z',
+          finishedAt: '2026-12-31T08:02:02.000Z',
+        },
+      ],
+      lastModelId: null,
+      lastRecipient: null,
+      contextStartTaskId: null,
+    });
+
+    const submitSpy = vi.spyOn(conversationsApi, 'submitTask').mockResolvedValue({
+      receipt: {
+        conversationId: CONV_1.id,
+        clientRequestId: '80000000-0000-4000-8000-000000000001',
+        taskId: '80000000-0000-4000-8000-000000000002',
+        acceptedAt: '2026-12-31T08:05:00.000Z',
+        status: 'accepted',
+        action: 'continue',
+        reasonCode: null,
+      },
+      replayed: false,
+    });
+
+    renderWithRouter(`/workspace/${CONV_1.id}`);
+    await screen.findByText('Partial safe output');
+
+    // Distinct action & retry badges visible
+    expect(screen.getAllByText('Follow-up')).toHaveLength(2);
+    expect(screen.getAllByText('Regenerate').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText('Model retry (2 calls)')).toBeInTheDocument();
+    expect(screen.getByText(`Related task ${taskInterruptedId.slice(0, 8)}`)).toBeInTheDocument();
+    expect(screen.getByText('Task interrupted')).toBeInTheDocument();
+
+    // Only ONE Continue button exists (the security-terminated task must NOT offer Continue)
+    const continueButtons = screen.getAllByRole('button', { name: 'Continue' });
+    expect(continueButtons).toHaveLength(1);
+
+    fireEvent.click(continueButtons[0]!);
+    await waitFor(() => {
+      expect(submitSpy).toHaveBeenCalledTimes(1);
+    });
+    const contCall = submitSpy.mock.calls[0]![1];
+    expect(contCall.action).toBe('continue');
+    expect(contCall.relatedTaskId).toBe(taskInterruptedId);
+    expect(contCall.clientRequestId).not.toBe('70000000-0000-4000-8000-000000000001');
+
+    // Click Regenerate on the first (interrupted) task card
+    const regenButtons = screen.getAllByRole('button', { name: 'Regenerate' });
+    fireEvent.click(regenButtons[0]!);
+    await waitFor(() => {
+      expect(submitSpy).toHaveBeenCalledTimes(2);
+    });
+    const regenCall = submitSpy.mock.calls[1]![1];
+    expect(regenCall.action).toBe('regenerate');
+    expect(regenCall.relatedTaskId).toBe(taskInterruptedId);
+    expect(regenCall.content).toBe('Question one');
+    expect(regenCall.clientRequestId).not.toBe(contCall.clientRequestId);
+  });
 });

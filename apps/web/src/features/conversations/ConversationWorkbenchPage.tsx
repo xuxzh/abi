@@ -2,13 +2,15 @@ import {
   CONVERSATION_TITLE_MAX_LENGTH,
   isActiveTaskStatus,
   isSameModelRecipient,
+  isTerminalTaskStatus,
   type AvailableModelItem,
   type ConfirmedRecipient,
+  type TaskAction,
   type TaskSummaryItem,
 } from '@abi/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
-import { Check, Copy, MessageSquarePlus, Pencil, Send, X } from 'lucide-react';
+import { Check, Copy, MessageSquarePlus, Pencil, Play, RotateCw, Send, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -158,6 +160,11 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
     readonly historyMode: 'include_history' | 'current_turn_only';
     readonly confirmedRecipient: ConfirmedRecipient;
   } | null>(null);
+  const [pendingTaskAction, setPendingTaskAction] = useState<{
+    readonly action: Exclude<TaskAction, 'send'>;
+    readonly relatedTaskId: string;
+    readonly content: string;
+  } | null>(null);
 
   // Hydrate strict ID-only recovery metadata from sessionStorage for the active user.
   useEffect(() => {
@@ -172,6 +179,7 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
     setSealLostError(false);
     setPendingSwitchModel(null);
     setConfirmedSwitch(null);
+    setPendingTaskAction(null);
   }, [conversationId]);
 
   const listQuery = useQuery({
@@ -222,6 +230,16 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
     return map;
   }, [messagesQuery.data?.tasks]);
 
+  const userMessageContentByTaskId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const msg of messagesQuery.data?.messages ?? []) {
+      if (msg.role === 'user') {
+        map.set(msg.taskId, msg.content);
+      }
+    }
+    return map;
+  }, [messagesQuery.data?.messages]);
+
   const hasActiveTask = useMemo(
     () => (messagesQuery.data?.tasks ?? []).some((task) => isActiveTaskStatus(task.status)),
     [messagesQuery.data?.tasks],
@@ -264,6 +282,8 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
   const sendMutation = useMutation({
     mutationFn: async (variables: {
       readonly targetConversationId?: string;
+      readonly action?: TaskAction;
+      readonly relatedTaskId?: string | null;
       readonly content: string;
       readonly modelId: string | null;
       readonly skillId: string | null;
@@ -286,8 +306,9 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
 
       const submitted = await submitTask(convId, {
         clientRequestId: variables.clientRequestId,
-        action: 'send',
+        action: variables.action ?? 'send',
         content: variables.content,
+        ...(variables.relatedTaskId ? { relatedTaskId: variables.relatedTaskId } : {}),
         ...(variables.modelId ? { modelId: variables.modelId } : {}),
         ...(variables.skillId ? { skillId: variables.skillId } : {}),
         ...(variables.historyMode ? { historyMode: variables.historyMode } : {}),
@@ -305,6 +326,7 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
       setActionError(null);
       setPendingSwitchModel(null);
       setConfirmedSwitch(null);
+      setPendingTaskAction(null);
       if (result.createdConversation) {
         syncConversationIntoCaches(queryClient, result.createdConversation);
         clearPendingNewCreationId();
@@ -316,7 +338,7 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
           params: { conversationId: result.convId },
           replace: true,
         });
-      } else {
+      } else if ((variables.action ?? 'send') === 'send') {
         setDraft(result.convId, '');
       }
       void queryClient.invalidateQueries({
@@ -374,7 +396,7 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
 
   function handleSendMessage(): void {
     const content = draftState.draft;
-    if (!content.trim()) return;
+    if (!content.trim() || sendMutation.isPending || hasActiveTask) return;
     setActionError(null);
     const clientCreationId = !conversationId ? ensurePendingNewCreationId() : undefined;
     const matchingConfirmation =
@@ -383,6 +405,7 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
         : null;
     sendMutation.mutate({
       targetConversationId: conversationId,
+      action: 'send',
       content,
       modelId: draftState.selectedModelId,
       skillId: draftState.selectedSkillId,
@@ -393,6 +416,55 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
           }
         : {}),
       clientCreationId,
+      clientRequestId: crypto.randomUUID(),
+      sessionGeneration: useAuthStore.getState().sessionGeneration,
+    });
+  }
+
+  function handleRelatedTaskAction(
+    action: Exclude<TaskAction, 'send'>,
+    relatedTaskId: string,
+    content: string,
+  ): void {
+    if (!conversationId || !content.trim() || sendMutation.isPending || hasActiveTask) {
+      return;
+    }
+    setActionError(null);
+
+    const selectedModel = draftState.selectedModelId
+      ? availableModels.find((m) => m.id === draftState.selectedModelId) ?? null
+      : null;
+    const matchingConfirmation =
+      confirmedSwitch && draftState.selectedModelId === confirmedSwitch.modelId
+        ? confirmedSwitch
+        : null;
+
+    if (selectedModel && lastRecipient && !matchingConfirmation) {
+      const targetRecipient: ConfirmedRecipient = {
+        providerId: selectedModel.providerId,
+        protocol: selectedModel.providerProtocol,
+        providerConfigVersion: selectedModel.providerConfigVersion,
+      };
+      if (!isSameModelRecipient(lastRecipient, targetRecipient)) {
+        setPendingTaskAction({ action, relatedTaskId, content });
+        setPendingSwitchModel(selectedModel);
+        return;
+      }
+    }
+
+    sendMutation.mutate({
+      targetConversationId: conversationId,
+      action,
+      relatedTaskId,
+      content,
+      modelId: draftState.selectedModelId,
+      skillId: draftState.selectedSkillId,
+      ...(matchingConfirmation
+        ? {
+            historyMode: matchingConfirmation.historyMode,
+            confirmedRecipient: matchingConfirmation.confirmedRecipient,
+          }
+        : {}),
       clientRequestId: crypto.randomUUID(),
       sessionGeneration: useAuthStore.getState().sessionGeneration,
     });
@@ -586,15 +658,35 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
 
   function handleConfirmModelSwitch(historyMode: 'include_history' | 'current_turn_only'): void {
     if (!pendingSwitchModel) return;
+    const recipient: ConfirmedRecipient = {
+      providerId: pendingSwitchModel.providerId,
+      protocol: pendingSwitchModel.providerProtocol,
+      providerConfigVersion: pendingSwitchModel.providerConfigVersion,
+    };
     setSelectedModelId(activeKey, pendingSwitchModel.id);
+    if (pendingTaskAction && conversationId) {
+      const actionToRun = pendingTaskAction;
+      setPendingSwitchModel(null);
+      setPendingTaskAction(null);
+      setConfirmedSwitch(null);
+      sendMutation.mutate({
+        targetConversationId: conversationId,
+        action: actionToRun.action,
+        relatedTaskId: actionToRun.relatedTaskId,
+        content: actionToRun.content,
+        modelId: pendingSwitchModel.id,
+        skillId: draftState.selectedSkillId,
+        historyMode,
+        confirmedRecipient: recipient,
+        clientRequestId: crypto.randomUUID(),
+        sessionGeneration: useAuthStore.getState().sessionGeneration,
+      });
+      return;
+    }
     setConfirmedSwitch({
       modelId: pendingSwitchModel.id,
       historyMode,
-      confirmedRecipient: {
-        providerId: pendingSwitchModel.providerId,
-        protocol: pendingSwitchModel.providerProtocol,
-        providerConfigVersion: pendingSwitchModel.providerConfigVersion,
-      },
+      confirmedRecipient: recipient,
     });
     setPendingSwitchModel(null);
   }
@@ -890,12 +982,54 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
                   (task ? isActiveTaskStatus(task.status) : false);
                 const isFailed = task?.status === 'failed';
                 const isCancelled = task?.status === 'cancelled';
+                const isInterrupted = task?.status === 'interrupted';
+                const isTerminal = task ? isTerminalTaskStatus(task.status) : false;
+                const userPrompt = task ? userMessageContentByTaskId.get(task.id) ?? null : null;
+                const canRegenerate = Boolean(
+                  task && isTerminal && userPrompt && !hasActiveTask && !isSending,
+                );
+                const canContinue = Boolean(
+                  task &&
+                    (task.status === 'interrupted' ||
+                      task.status === 'cancelled' ||
+                      task.status === 'failed') &&
+                    task.terminationCategory !== 'security' &&
+                    !isHidden &&
+                    !hasActiveTask &&
+                    !isSending,
+                );
 
                 return (
                   <div
                     key={msg.id}
                     className="mr-auto w-full max-w-[92%] space-y-2 rounded-sm border border-border bg-card px-4 py-3"
                   >
+                    {task && (
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <Badge variant={task.action === 'send' ? 'outline' : 'secondary'}>
+                          {task.action === 'regenerate'
+                            ? t('conversations:actionRegenerate')
+                            : task.action === 'continue'
+                              ? t('conversations:actionContinue')
+                              : t('conversations:actionSend')}
+                        </Badge>
+                        {task.relatedTaskId && (
+                          <span className="font-mono text-muted-foreground">
+                            {t('conversations:relatedTaskRef', {
+                              id: task.relatedTaskId.slice(0, 8),
+                            })}
+                          </span>
+                        )}
+                        {task.modelCallsUsed > 1 && (
+                          <Badge variant="outline">
+                            {t('conversations:actionModelRetry', {
+                              count: task.modelCallsUsed,
+                            })}
+                          </Badge>
+                        )}
+                      </div>
+                    )}
+
                     {isHidden ? (
                       <Alert variant="destructive">{t('conversations:hiddenBySecurity')}</Alert>
                     ) : isStreaming && !msg.content ? (
@@ -915,6 +1049,12 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
                     {isCancelled && (
                       <p className="text-xs text-muted-foreground">
                         {t('conversations:taskCancelledNotice')}
+                      </p>
+                    )}
+
+                    {isInterrupted && (
+                      <p className="text-xs text-muted-foreground">
+                        {t('conversations:taskInterruptedNotice')}
                       </p>
                     )}
 
@@ -957,7 +1097,41 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
                           </>
                         )}
                       </div>
-                      {!isHidden && msg.content && <CopyAnswerButton text={msg.content} />}
+                      <div className="flex flex-wrap items-center gap-2">
+                        {canContinue && task && (
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            disabled={hasActiveTask || isSending}
+                            onClick={() =>
+                              handleRelatedTaskAction(
+                                'continue',
+                                task.id,
+                                t('conversations:continuePromptText'),
+                              )
+                            }
+                          >
+                            <Play className="h-3 w-3" aria-hidden="true" />
+                            {t('conversations:continueButton')}
+                          </Button>
+                        )}
+                        {canRegenerate && task && userPrompt && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            disabled={hasActiveTask || isSending}
+                            onClick={() =>
+                              handleRelatedTaskAction('regenerate', task.id, userPrompt)
+                            }
+                          >
+                            <RotateCw className="h-3 w-3" aria-hidden="true" />
+                            {t('conversations:regenerateButton')}
+                          </Button>
+                        )}
+                        {!isHidden && msg.content && <CopyAnswerButton text={msg.content} />}
+                      </div>
                     </div>
                   </div>
                 );
@@ -1016,7 +1190,10 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
                       type="button"
                       variant="ghost"
                       size="sm"
-                      onClick={() => setPendingSwitchModel(null)}
+                      onClick={() => {
+                        setPendingSwitchModel(null);
+                        setPendingTaskAction(null);
+                      }}
                     >
                       {t('conversations:crossProviderCancel')}
                     </Button>

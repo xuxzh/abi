@@ -97,6 +97,7 @@ interface ConversationTaskSummaryRow {
   id: string;
   client_request_id: string;
   action: TaskAction;
+  related_task_id: string | null;
   status: TaskStatus;
   reason_code: string | null;
   termination_category: TaskTerminationCategory | null;
@@ -684,6 +685,7 @@ export class ConversationsService {
          t.id,
          t.client_request_id,
          t.action,
+         t.related_task_id,
          t.status,
          t.reason_code,
          t.termination_category,
@@ -743,6 +745,7 @@ export class ConversationsService {
         id: row.id,
         clientRequestId: row.client_request_id,
         action: row.action,
+        relatedTaskId: row.related_task_id ?? null,
         status: row.status,
         reasonCode: row.reason_code,
         terminationCategory: row.termination_category,

@@ -214,6 +214,7 @@ export const TaskSummaryItemSchema = z
     id: z.string().uuid(),
     clientRequestId: z.string().uuid(),
     action: TaskActionSchema,
+    relatedTaskId: z.string().uuid().nullable().optional(),
     status: TaskStatusSchema,
     reasonCode: z.string().nullable(),
     terminationCategory: TaskTerminationCategorySchema.nullable(),
