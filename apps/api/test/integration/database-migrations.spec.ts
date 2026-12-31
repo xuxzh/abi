@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   applyMigrations,
   getMigrationStatus,
+  loadMigrationFiles,
   MigrationIntegrityError,
 } from '../../src/core/database/migration-runner.js';
 import { PlatformDatabaseService } from '../../src/core/database/platform-database.service.js';
@@ -120,6 +121,7 @@ describe('PostgreSQL 18 platform database & migrations', () => {
   });
 
   it('serializes two concurrent migrate-cli OS processes with advisory lock', async () => {
+    const expectedCount = loadMigrationFiles(MIGRATIONS_DIR).length;
     await pool.query('DROP TABLE IF EXISTS abi_schema_migrations');
     try {
       const [a, b] = await Promise.all([runMigrateCli(['apply']), runMigrateCli(['apply'])]);
@@ -128,10 +130,10 @@ describe('PostgreSQL 18 platform database & migrations', () => {
 
       const reportA = JSON.parse(a.stdout) as { appliedNow: string[] };
       const reportB = JSON.parse(b.stdout) as { appliedNow: string[] };
-      expect(reportA.appliedNow.length + reportB.appliedNow.length).toBe(1);
+      expect(reportA.appliedNow.length + reportB.appliedNow.length).toBe(expectedCount);
 
       const status = await getMigrationStatus(pool, MIGRATIONS_DIR);
-      expect(status.applied).toHaveLength(1);
+      expect(status.applied).toHaveLength(expectedCount);
       expect(status.pending).toEqual([]);
       expect(status.mismatches).toEqual([]);
     } finally {

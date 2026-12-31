@@ -7,6 +7,7 @@ export const ApiErrorCodeSchema = z.enum([
   'UNAUTHORIZED',
   'FORBIDDEN',
   'CONFLICT',
+  'RATE_LIMITED',
   'DATABASE_UNAVAILABLE',
   'SERVICE_UNAVAILABLE',
 ]);
@@ -25,6 +26,7 @@ export const ApiErrorEnvelopeSchema = z
   .object({
     success: z.literal(false),
     errorCode: ApiErrorCodeSchema,
+    messageKey: z.string().min(1).optional(),
     message: z.string(),
     errors: z.array(FieldErrorSchema).optional(),
     traceId: z.string().optional(),
@@ -32,6 +34,24 @@ export const ApiErrorEnvelopeSchema = z
   })
   .strict();
 export type ApiErrorEnvelope = z.infer<typeof ApiErrorEnvelopeSchema>;
+
+export function paginatedResponseSchema<T extends z.ZodTypeAny>(itemSchema: T) {
+  return z
+    .object({
+      items: z.array(itemSchema),
+      total: z.number().int().min(0),
+      page: z.number().int().min(1),
+      pageSize: z.number().int().min(1),
+    })
+    .strict();
+}
+
+export interface PaginatedResponse<T> {
+  items: T[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
 
 export function apiSuccessEnvelopeSchema<T extends z.ZodTypeAny>(data: T) {
   return z

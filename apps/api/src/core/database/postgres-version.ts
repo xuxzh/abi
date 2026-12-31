@@ -3,7 +3,10 @@ import {
   parsePostgresMajorVersion,
   POSTGRES_PLATFORM_MAJOR_VERSION,
 } from '@abi/shared';
-import type pg from 'pg';
+
+export interface PostgresVersionQueryClient {
+  query(sql: string): Promise<{ rows: Array<{ server_version?: string }> }>;
+}
 
 export interface PostgresVersionInfo {
   readonly version: string;
@@ -21,9 +24,9 @@ export class UnsupportedPostgresVersionError extends Error {
 }
 
 export async function inspectPostgresMajor(
-  client: Pick<pg.Pool | pg.PoolClient, 'query'>,
+  client: PostgresVersionQueryClient,
 ): Promise<PostgresVersionInfo> {
-  const result = await client.query<{ server_version: string }>('SHOW server_version');
+  const result = await client.query('SHOW server_version');
   const version = result.rows[0]?.server_version ?? '';
   return {
     version,
@@ -33,7 +36,7 @@ export async function inspectPostgresMajor(
 }
 
 export async function assertExpectedPostgresMajor(
-  client: Pick<pg.Pool | pg.PoolClient, 'query'>,
+  client: PostgresVersionQueryClient,
 ): Promise<number> {
   const info = await inspectPostgresMajor(client);
   if (!info.ok) {

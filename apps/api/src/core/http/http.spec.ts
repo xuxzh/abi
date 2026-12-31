@@ -1,15 +1,37 @@
 import { describe, expect, it, vi } from 'vitest';
-import { BadRequestException, HttpStatus, Logger, type ArgumentsHost } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  HttpException,
+  HttpStatus,
+  Logger,
+  NotFoundException,
+  type ArgumentsHost,
+} from '@nestjs/common';
 import { ApiExceptionFilter, redactSensitiveText } from './api-exception.filter.js';
-import { currentTraceId, runWithTraceId } from './request-context.js';
+import {
+  currentLocale,
+  currentTraceId,
+  runWithLocale,
+  runWithTraceId,
+  setRequestLocale,
+} from './request-context.js';
 import { ZodValidationPipe } from './zod-validation.pipe.js';
 import { z } from 'zod';
 
-function createMockHost() {
+function createMockHost(headers: Record<string, string | undefined> = {}) {
   let statusCode = 0;
   let jsonBody: unknown;
+  const normalizedHeaders = Object.fromEntries(
+    Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]),
+  );
   const host = {
     switchToHttp: () => ({
+      getRequest: () => ({
+        headers: normalizedHeaders,
+        header: (name: string) => normalizedHeaders[name.toLowerCase()],
+      }),
       getResponse: () => ({
         status: (code: number) => {
           statusCode = code;
@@ -103,5 +125,78 @@ describe('core http utilities', () => {
     const pipe = new ZodValidationPipe(z.object({ count: z.number().int().positive() }).strict());
     expect(pipe.transform({ count: 3 })).toEqual({ count: 3 });
     expect(() => pipe.transform({ count: 0 })).toThrowError(BadRequestException);
+  });
+
+  it('localizes error envelopes with errorCode and messageKey based on Accept-Language and request locale', () => {
+    const filter = new ApiExceptionFilter();
+
+    const enNotFound = createMockHost({ 'accept-language': 'en-US,en;q=0.9' });
+    filter.catch(new NotFoundException(), enNotFound.host);
+    expect(enNotFound.getStatus()).toBe(HttpStatus.NOT_FOUND);
+    expect(enNotFound.getBody()).toMatchObject({
+      success: false,
+      errorCode: 'NOT_FOUND',
+      messageKey: 'error.NOT_FOUND',
+      message: 'Resource not found',
+    });
+
+    const zhDefaultForbidden = createMockHost();
+    filter.catch(new ForbiddenException(), zhDefaultForbidden.host);
+    expect(zhDefaultForbidden.getStatus()).toBe(HttpStatus.FORBIDDEN);
+    expect(zhDefaultForbidden.getBody()).toMatchObject({
+      success: false,
+      errorCode: 'FORBIDDEN',
+      messageKey: 'error.FORBIDDEN',
+      message: '没有权限执行该操作',
+    });
+
+    const enRateLimited = createMockHost({ 'accept-language': 'en' });
+    filter.catch(
+      new HttpException(
+        { errorCode: 'RATE_LIMITED', messageKey: 'error.RATE_LIMITED' },
+        HttpStatus.TOO_MANY_REQUESTS,
+      ),
+      enRateLimited.host,
+    );
+    expect(enRateLimited.getStatus()).toBe(HttpStatus.TOO_MANY_REQUESTS);
+    expect(enRateLimited.getBody()).toMatchObject({
+      success: false,
+      errorCode: 'RATE_LIMITED',
+      messageKey: 'error.RATE_LIMITED',
+      message: 'Too many requests, please try again later',
+    });
+
+    const zhConflictOverride = createMockHost({ 'accept-language': 'en-US' });
+    runWithLocale('en', () => {
+      setRequestLocale('zh-CN');
+      expect(currentLocale()).toBe('zh-CN');
+      filter.catch(
+        new ConflictException({ errorCode: 'CONFLICT', messageKey: 'error.CONFLICT' }),
+        zhConflictOverride.host,
+      );
+    });
+    expect(zhConflictOverride.getBody()).toMatchObject({
+      success: false,
+      errorCode: 'CONFLICT',
+      messageKey: 'error.CONFLICT',
+      message: '资源状态冲突',
+    });
+
+    // ZodValidationPipe integrates cleanly with localized ApiExceptionFilter
+    const pipe = new ZodValidationPipe(z.object({ count: z.number().int().positive() }).strict());
+    let thrown: unknown;
+    try {
+      pipe.transform({ count: 0 });
+    } catch (err) {
+      thrown = err;
+    }
+    const zhValidation = createMockHost({ 'accept-language': 'zh-CN' });
+    filter.catch(thrown, zhValidation.host);
+    expect(zhValidation.getBody()).toMatchObject({
+      success: false,
+      errorCode: 'VALIDATION_ERROR',
+      messageKey: 'error.VALIDATION_ERROR',
+      message: '请求参数校验失败',
+    });
   });
 });

@@ -1,13 +1,15 @@
 import { Module } from '@nestjs/common';
 import { APP_FILTER, APP_INTERCEPTOR } from '@nestjs/core';
+import { ClockModule } from './core/clock/clock.module.js';
 import { AppConfigModule } from './core/config/app-config.module.js';
 import { DatabaseModule } from './core/database/database.module.js';
 import { HealthModule } from './core/health/health.module.js';
 import { ApiExceptionFilter } from './core/http/api-exception.filter.js';
 import { ApiResponseInterceptor } from './core/http/api-response.interceptor.js';
+import { AuditModule } from './system/audit/audit.module.js';
 
 @Module({
-  imports: [AppConfigModule, DatabaseModule, HealthModule],
+  imports: [AppConfigModule, ClockModule, DatabaseModule, HealthModule, AuditModule],
   providers: [
     { provide: APP_FILTER, useClass: ApiExceptionFilter },
     { provide: APP_INTERCEPTOR, useClass: ApiResponseInterceptor },

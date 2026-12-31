@@ -4,11 +4,12 @@ import {
   HealthResponseSchema,
   PaginationQuerySchema,
   apiSuccessEnvelopeSchema,
+  paginatedResponseSchema,
 } from '../http.js';
 import { z } from 'zod';
 
 describe('@abi/shared http contracts', () => {
-  it('parses valid success and error envelopes', () => {
+  it('parses valid success and error envelopes including optional messageKey and RATE_LIMITED', () => {
     const schema = apiSuccessEnvelopeSchema(z.object({ ok: z.boolean() }).strict());
     const ok = schema.parse({
       success: true,
@@ -22,12 +23,35 @@ describe('@abi/shared http contracts', () => {
     const err = ApiErrorEnvelopeSchema.parse({
       success: false,
       errorCode: 'VALIDATION_ERROR',
+      messageKey: 'error.VALIDATION_ERROR',
       message: 'Invalid request',
       errors: [{ field: 'page', message: 'must be >= 1' }],
       traceId: 'trace-2',
       timestamp: '2026-12-31T00:00:00.000Z',
     });
     expect(err.errorCode).toBe('VALIDATION_ERROR');
+    expect(err.messageKey).toBe('error.VALIDATION_ERROR');
+
+    const rateLimited = ApiErrorEnvelopeSchema.parse({
+      success: false,
+      errorCode: 'RATE_LIMITED',
+      messageKey: 'error.RATE_LIMITED',
+      message: 'Too many requests',
+      timestamp: '2026-12-31T00:00:00.000Z',
+    });
+    expect(rateLimited.errorCode).toBe('RATE_LIMITED');
+  });
+
+  it('parses paginated response payloads', () => {
+    const listSchema = paginatedResponseSchema(z.object({ id: z.string() }).strict());
+    const parsed = listSchema.parse({
+      items: [{ id: '1' }],
+      total: 1,
+      page: 1,
+      pageSize: 20,
+    });
+    expect(parsed.items).toHaveLength(1);
+    expect(parsed.total).toBe(1);
   });
 
   it('rejects unknown fields and invalid error codes', () => {

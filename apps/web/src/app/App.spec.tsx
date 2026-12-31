@@ -1,13 +1,37 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+import { LOCALE_STORAGE_KEY, i18n, setAppLocale } from '@/i18n';
+import { ApiClientError, fetchApiData } from '@/lib/http';
+import { useUiStore } from '@/stores/ui-store';
 import { App } from './App';
 import { THEME_STORAGE_KEY, ThemeProvider } from './theme-provider';
 
-describe('App M0 bootstrap status page', () => {
-  beforeEach(() => {
+function okHealthResponse() {
+  return new Response(
+    JSON.stringify({
+      status: 'ok',
+      service: 'abi-api',
+      checks: {
+        api: { status: 'ok' },
+        database: { status: 'ok', type: 'postgres', majorVersion: 18 },
+        storage: { status: 'ok' },
+        sandbox: { status: 'placeholder' },
+        model: { status: 'not_configured' },
+      },
+    }),
+    { status: 200, headers: { 'Content-Type': 'application/json' } },
+  );
+}
+
+describe('App M1-1 bilingual shell', () => {
+  beforeEach(async () => {
     window.localStorage.clear();
     document.documentElement.classList.remove('light', 'dark');
+    document.documentElement.lang = 'zh-CN';
+    await setAppLocale('zh-CN');
+    useUiStore.setState({ locale: 'zh-CN', sidebarCollapsed: false });
   });
 
   afterEach(() => {
@@ -15,37 +39,38 @@ describe('App M0 bootstrap status page', () => {
     vi.restoreAllMocks();
   });
 
-  it('renders health checks including unconfigured model and toggles theme', async () => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          status: 'ok',
-          service: 'abi-api',
-          checks: {
-            api: { status: 'ok' },
-            database: { status: 'ok', type: 'postgres', majorVersion: 18 },
-            storage: { status: 'ok' },
-            sandbox: { status: 'placeholder' },
-            model: { status: 'not_configured' },
-          },
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
-      ),
-    );
+  it('renders health checks in zh-CN, switches live to English and back, and toggles theme', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => okHealthResponse());
 
     const user = userEvent.setup();
     render(
       <ThemeProvider defaultTheme="light">
-        <App />
+        <App initialPath="/" />
       </ThemeProvider>,
     );
 
     expect(await screen.findByText('就绪 (PG 18)')).toBeInTheDocument();
     expect(screen.getByText('未配置')).toBeInTheDocument();
+    expect(document.documentElement.lang).toBe('zh-CN');
 
+    // Toggle theme in zh-CN
     await user.click(screen.getByRole('button', { name: '切换深色' }));
     expect(document.documentElement).toHaveClass('dark');
     expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe('dark');
+
+    // Switch live to English
+    await user.click(screen.getByRole('button', { name: 'English' }));
+    expect(await screen.findByText('Ready (PG 18)')).toBeInTheDocument();
+    expect(screen.getByText('Not configured')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Switch to light' })).toBeInTheDocument();
+    expect(document.documentElement.lang).toBe('en');
+    expect(window.localStorage.getItem(LOCALE_STORAGE_KEY)).toBe('en');
+    expect(i18n.language).toBe('en');
+
+    // Switch live back to zh-CN
+    await user.click(screen.getByRole('button', { name: '简体中文' }));
+    expect(await screen.findByText('就绪 (PG 18)')).toBeInTheDocument();
+    expect(document.documentElement.lang).toBe('zh-CN');
   });
 
   it('shows error state on non-JSON response and toggles system dark mode on first click', async () => {
@@ -62,7 +87,7 @@ describe('App M0 bootstrap status page', () => {
       const user = userEvent.setup();
       render(
         <ThemeProvider defaultTheme="system">
-          <App />
+          <App initialPath="/" />
         </ThemeProvider>,
       );
 
@@ -75,5 +100,40 @@ describe('App M0 bootstrap status page', () => {
       getItemSpy.mockRestore();
       window.matchMedia = originalMatchMedia;
     }
+  });
+
+  it('sends active Accept-Language header and surfaces messageKey from API error envelopes', async () => {
+    await setAppLocale('en');
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          success: false,
+          errorCode: 'FORBIDDEN',
+          messageKey: 'error.FORBIDDEN',
+          message: 'Permission denied',
+          traceId: 'trace-web-1',
+          timestamp: '2026-12-31T00:00:00.000Z',
+        }),
+        { status: 403, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+
+    let caught: unknown;
+    try {
+      await fetchApiData('/api/v1/protected', z.object({ ok: z.boolean() }));
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(ApiClientError);
+    const apiErr = caught as ApiClientError;
+    expect(apiErr.status).toBe(403);
+    expect(apiErr.errorCode).toBe('FORBIDDEN');
+    expect(apiErr.messageKey).toBe('error.FORBIDDEN');
+    expect(apiErr.traceId).toBe('trace-web-1');
+
+    const [, init] = fetchSpy.mock.calls[0]!;
+    const headers = new Headers(init?.headers);
+    expect(headers.get('Accept-Language')).toBe('en');
   });
 });

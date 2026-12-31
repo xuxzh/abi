@@ -1,9 +1,14 @@
 import {
   ApiErrorCodeSchema,
+  DEFAULT_LOCALE,
   FieldErrorSchema,
+  getDefaultErrorMessage,
+  resolveLocale,
+  translateSharedMessage,
   type ApiErrorCode,
   type ApiErrorEnvelope,
   type FieldError,
+  type Locale,
 } from '@abi/shared';
 import {
   ArgumentsHost,
@@ -13,11 +18,22 @@ import {
   Logger,
   type ExceptionFilter,
 } from '@nestjs/common';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 import { redactSensitiveText } from '../security/redact.js';
-import { currentTraceId } from './request-context.js';
+import { currentLocale, currentTraceId } from './request-context.js';
 
 export { redactSensitiveText };
+
+const DEFAULT_NEST_MESSAGES = new Set([
+  'Bad Request',
+  'Unauthorized',
+  'Forbidden',
+  'Not Found',
+  'Conflict',
+  'Too Many Requests',
+  'Internal Server Error',
+  'Service Unavailable',
+]);
 
 function mapStatusToErrorCode(status: number): ApiErrorCode {
   switch (status) {
@@ -31,6 +47,8 @@ function mapStatusToErrorCode(status: number): ApiErrorCode {
       return 'NOT_FOUND';
     case HttpStatus.CONFLICT:
       return 'CONFLICT';
+    case HttpStatus.TOO_MANY_REQUESTS:
+      return 'RATE_LIMITED';
     case HttpStatus.SERVICE_UNAVAILABLE:
       return 'SERVICE_UNAVAILABLE';
     default:
@@ -38,37 +56,101 @@ function mapStatusToErrorCode(status: number): ApiErrorCode {
   }
 }
 
+function resolveRequestLocale(request: Request | undefined): Locale {
+  const ctxLocale = currentLocale();
+  if (ctxLocale) {
+    return ctxLocale;
+  }
+  const acceptLanguage =
+    typeof request?.header === 'function'
+      ? request.header('accept-language')
+      : typeof request?.headers?.['accept-language'] === 'string'
+        ? request.headers['accept-language']
+        : undefined;
+  return resolveLocale({
+    acceptLanguage,
+    instanceDefaultLocale: DEFAULT_LOCALE,
+  });
+}
+
+function isDefaultNestRouteNotFound(status: number, message: string): boolean {
+  return status === HttpStatus.NOT_FOUND && message.startsWith('Cannot ');
+}
+
 @Catch()
 export class ApiExceptionFilter implements ExceptionFilter {
   private readonly logger = new Logger(ApiExceptionFilter.name);
 
   catch(exception: unknown, host: ArgumentsHost): void {
-    const response = host.switchToHttp().getResponse<Response>();
+    const http = host.switchToHttp();
+    const request = typeof http.getRequest === 'function' ? http.getRequest<Request>() : undefined;
+    const response = http.getResponse<Response>();
     const traceId = currentTraceId();
+    const locale = resolveRequestLocale(request);
     const timestamp = new Date().toISOString();
 
     let status = HttpStatus.INTERNAL_SERVER_ERROR;
     let errorCode: ApiErrorCode = 'INTERNAL_ERROR';
-    let message = 'Internal server error';
+    let messageKey: string | undefined = 'error.INTERNAL_ERROR';
+    let message = getDefaultErrorMessage(locale, 'INTERNAL_ERROR');
     let errors: FieldError[] | undefined;
 
     if (exception instanceof HttpException) {
       status = exception.getStatus();
       errorCode = mapStatusToErrorCode(status);
+      const defaultKey = `error.${errorCode}`;
+      const defaultMessage = getDefaultErrorMessage(locale, errorCode);
+      messageKey = undefined;
+      message = defaultMessage;
+
       const body = exception.getResponse();
       if (typeof body === 'string') {
-        message = redactSensitiveText(body);
+        if (DEFAULT_NEST_MESSAGES.has(body) || isDefaultNestRouteNotFound(status, body)) {
+          messageKey = defaultKey;
+          message = defaultMessage;
+        } else {
+          message = redactSensitiveText(body);
+        }
       } else if (body && typeof body === 'object') {
         const record = body as Record<string, unknown>;
         const parsedCode = ApiErrorCodeSchema.safeParse(record.errorCode);
         if (parsedCode.success) {
           errorCode = parsedCode.data;
         }
-        if (typeof record.message === 'string') {
-          message = redactSensitiveText(record.message);
-        } else if (Array.isArray(record.message)) {
-          message = redactSensitiveText(record.message.join('; '));
+
+        const effectiveDefaultKey = `error.${errorCode}`;
+        const effectiveDefaultMessage = getDefaultErrorMessage(locale, errorCode);
+
+        const explicitKey =
+          typeof record.messageKey === 'string' && record.messageKey.trim().length > 0
+            ? record.messageKey.trim()
+            : undefined;
+
+        const rawMessage =
+          typeof record.message === 'string'
+            ? record.message
+            : Array.isArray(record.message)
+              ? record.message.join('; ')
+              : undefined;
+
+        const isDefaultNestMessage =
+          rawMessage !== undefined &&
+          (DEFAULT_NEST_MESSAGES.has(rawMessage) || isDefaultNestRouteNotFound(status, rawMessage));
+
+        if (explicitKey) {
+          messageKey = explicitKey;
+          if (rawMessage && !isDefaultNestMessage) {
+            message = redactSensitiveText(rawMessage);
+          } else {
+            message = translateSharedMessage(locale, explicitKey, effectiveDefaultMessage);
+          }
+        } else if (!rawMessage || isDefaultNestMessage) {
+          messageKey = effectiveDefaultKey;
+          message = effectiveDefaultMessage;
+        } else {
+          message = redactSensitiveText(rawMessage);
         }
+
         const parsedErrors = FieldErrorSchema.array().safeParse(record.errors);
         if (parsedErrors.success) {
           errors = parsedErrors.data.map((err) => ({
@@ -87,6 +169,7 @@ export class ApiExceptionFilter implements ExceptionFilter {
     const payload: ApiErrorEnvelope = {
       success: false,
       errorCode,
+      ...(messageKey ? { messageKey } : {}),
       message,
       ...(errors ? { errors } : {}),
       ...(traceId ? { traceId } : {}),
