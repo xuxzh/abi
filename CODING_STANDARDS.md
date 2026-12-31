@@ -4,6 +4,7 @@ This document holds judgement-call standards checked during `/code-review`. Mech
 
 ## Connection & Security Validation
 - When restricting a database or outbound URL by host, validate driver-level query parameter overrides too (e.g., `pg` honours `?host=` and `?hostaddr=`, which bypass `new URL(url).hostname`).
+- When probing a saved connection while reusing its stored secret (ID provided, secret omitted), verify `host`/`port`/`username` match the stored config and reject TLS downgrade *before* decrypting the secret.
 - Treat discrete env vars (like `POSTGRES_*`) as an explicit override only when a non-empty value is supplied; empty-string template placeholders must not shadow a valid URL.
 - Redact secrets, tokens, and multi-dialect DB URLs before emitting errors to clients or stderr.
 
@@ -12,7 +13,10 @@ This document holds judgement-call standards checked during `/code-review`. Mech
 - Keep `core/database` and `core/config` independent of `core/http`.
 - Share validation schemas and normalization helpers across sibling entrypoints (`loadAppConfig` / `loadDatabaseConfig`, `loadMigrationFiles` / `diffMigrations`) so rules cannot drift.
 
-## Auth, Rate Limiting & Copy
+## Auth, Rate Limiting, State & Copy
+- Check authorization (`Resource Grant` / permission) *before* existence lookups (`SELECT id ...`) on single-resource endpoints so unauthorized callers cannot distinguish `404` from `403`.
+- For cross-database removals (platform DB + external/demo DB), commit the platform DB delete and grant revocation transaction first, drain connection pools, and then drop external objects.
+- Never derive singleton lifecycle state (such as `hasDemoSource`) from filtered or paginated list `items`; query it independently, and render mutation success banners outside keyed/remounting form children.
 - Clear auth/refresh cookies only on explicit auth rejection (`UnauthorizedException`), never on transient DB or server errors.
 - Keep in-memory rate-limit maps bounded against active-key floods (sweep expired entries, then evict oldest).
 - Keep user-facing `i18n` copy aligned with `GLOSSARY.md` (`User`, not `Account`).
