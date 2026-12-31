@@ -48,18 +48,23 @@ const PostgresUrlSchema = z.string().superRefine((value, ctx) => {
   }
 });
 
-const BooleanFlagSchema = z
-  .preprocess((value) => {
-    if (value === undefined || typeof value === 'boolean') return value;
-    if (typeof value === 'string') {
-      const normalized = value.trim().toLowerCase();
-      if (normalized === '') return undefined;
-      if (normalized === 'true') return true;
-      if (normalized === 'false') return false;
-    }
-    return value;
-  }, z.boolean())
-  .default(false);
+function createBooleanFlagSchema(defaultValue: boolean) {
+  return z
+    .preprocess((value) => {
+      if (value === undefined || typeof value === 'boolean') return value;
+      if (typeof value === 'string') {
+        const normalized = value.trim().toLowerCase();
+        if (normalized === '') return undefined;
+        if (normalized === 'true') return true;
+        if (normalized === 'false') return false;
+      }
+      return value;
+    }, z.boolean())
+    .default(defaultValue);
+}
+
+const BooleanFlagSchema = createBooleanFlagSchema(false);
+const BooleanTrueFlagSchema = createBooleanFlagSchema(true);
 
 const NodeEnvSchema = z.enum(['development', 'test', 'production']).default('development');
 const PortSchema = z.coerce.number().int().min(1).max(65535);
@@ -92,6 +97,11 @@ const RawConfigSchema = z
     PLATFORM_DB_POOL_MAX: PoolMaxSchema,
     JWT_SECRET: z.string().min(32, 'must be at least 32 characters'),
     DATA_SOURCE_SECRET_KEY: Base64Key32Schema,
+    BOOTSTRAP_ADMIN_TOKEN: z.string().min(16, 'must be at least 16 characters').optional(),
+    ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().int().min(1).max(86400).default(900),
+    AUTH_RATE_LIMIT_ENABLED: BooleanTrueFlagSchema,
+    AUTH_RATE_LIMIT_WINDOW_SECONDS: z.coerce.number().int().min(1).max(3600).default(300),
+    AUTH_RATE_LIMIT_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(1000).default(10),
     STORAGE_PATH: z.string().min(1).default('./storage'),
     SANDBOX_STATUS: z.enum(['placeholder', 'ok']).default('placeholder'),
     MODEL_CONFIGURED: BooleanFlagSchema,
@@ -116,6 +126,11 @@ export interface AppConfig {
   readonly platformDbPoolMax: number;
   readonly jwtSecret: string;
   readonly dataSourceSecretKey: string;
+  readonly bootstrapAdminToken: string | null;
+  readonly accessTokenTtlSeconds: number;
+  readonly authRateLimitEnabled: boolean;
+  readonly authRateLimitWindowSeconds: number;
+  readonly authRateLimitMaxAttempts: number;
   readonly storagePath: string;
   readonly sandboxStatus: 'placeholder' | 'ok';
   readonly modelConfigured: boolean;
@@ -170,6 +185,11 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     PLATFORM_DB_POOL_MAX: env.PLATFORM_DB_POOL_MAX,
     JWT_SECRET: readEnvOrFile(env, 'JWT_SECRET'),
     DATA_SOURCE_SECRET_KEY: readEnvOrFile(env, 'DATA_SOURCE_SECRET_KEY'),
+    BOOTSTRAP_ADMIN_TOKEN: readEnvOrFile(env, 'BOOTSTRAP_ADMIN_TOKEN'),
+    ACCESS_TOKEN_TTL_SECONDS: env.ACCESS_TOKEN_TTL_SECONDS,
+    AUTH_RATE_LIMIT_ENABLED: env.AUTH_RATE_LIMIT_ENABLED,
+    AUTH_RATE_LIMIT_WINDOW_SECONDS: env.AUTH_RATE_LIMIT_WINDOW_SECONDS,
+    AUTH_RATE_LIMIT_MAX_ATTEMPTS: env.AUTH_RATE_LIMIT_MAX_ATTEMPTS,
     STORAGE_PATH: env.STORAGE_PATH,
     SANDBOX_STATUS: env.SANDBOX_STATUS,
     MODEL_CONFIGURED: env.MODEL_CONFIGURED,
@@ -192,6 +212,11 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     platformDbPoolMax: result.data.PLATFORM_DB_POOL_MAX,
     jwtSecret: result.data.JWT_SECRET,
     dataSourceSecretKey: result.data.DATA_SOURCE_SECRET_KEY,
+    bootstrapAdminToken: result.data.BOOTSTRAP_ADMIN_TOKEN ?? null,
+    accessTokenTtlSeconds: result.data.ACCESS_TOKEN_TTL_SECONDS,
+    authRateLimitEnabled: result.data.AUTH_RATE_LIMIT_ENABLED,
+    authRateLimitWindowSeconds: result.data.AUTH_RATE_LIMIT_WINDOW_SECONDS,
+    authRateLimitMaxAttempts: result.data.AUTH_RATE_LIMIT_MAX_ATTEMPTS,
     storagePath: result.data.STORAGE_PATH,
     sandboxStatus: result.data.SANDBOX_STATUS,
     modelConfigured: result.data.MODEL_CONFIGURED,

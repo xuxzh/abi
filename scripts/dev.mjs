@@ -19,6 +19,7 @@ function ensureDevEnv() {
       `PLATFORM_DB_URL=${DEFAULT_DB_URL}`,
       `JWT_SECRET=${randomBytes(32).toString('hex')}`,
       `DATA_SOURCE_SECRET_KEY=${randomBytes(32).toString('base64')}`,
+      `BOOTSTRAP_ADMIN_TOKEN=${randomBytes(32).toString('hex')}`,
       `STORAGE_PATH=${resolve(ROOT, 'storage')}`,
       '',
     ].join('\n');

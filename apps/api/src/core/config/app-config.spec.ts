@@ -32,6 +32,41 @@ describe('app-config', () => {
     expect(config.host).toBe('127.0.0.1');
     expect(config.sandboxStatus).toBe('placeholder');
     expect(config.modelConfigured).toBe(false);
+    expect(config.bootstrapAdminToken).toBeNull();
+    expect(config.accessTokenTtlSeconds).toBe(900);
+    expect(config.authRateLimitEnabled).toBe(true);
+    expect(config.authRateLimitWindowSeconds).toBe(300);
+    expect(config.authRateLimitMaxAttempts).toBe(10);
+  });
+
+  it('loads BOOTSTRAP_ADMIN_TOKEN(_FILE), ACCESS_TOKEN_TTL_SECONDS, and rate limit settings without echoing secrets on error', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'abi-config-bootstrap-'));
+    tempDirs.push(dir);
+    const bootstrapFile = join(dir, 'bootstrap_admin_token');
+    const tokenValue = 'a'.repeat(64);
+    writeFileSync(bootstrapFile, `${tokenValue}\n`);
+
+    const config = loadAppConfig(
+      baseEnv({
+        BOOTSTRAP_ADMIN_TOKEN_FILE: bootstrapFile,
+        ACCESS_TOKEN_TTL_SECONDS: '600',
+        AUTH_RATE_LIMIT_ENABLED: 'false',
+        AUTH_RATE_LIMIT_WINDOW_SECONDS: '120',
+        AUTH_RATE_LIMIT_MAX_ATTEMPTS: '5',
+      }),
+    );
+    expect(config.bootstrapAdminToken).toBe(tokenValue);
+    expect(config.accessTokenTtlSeconds).toBe(600);
+    expect(config.authRateLimitEnabled).toBe(false);
+    expect(config.authRateLimitWindowSeconds).toBe(120);
+    expect(config.authRateLimitMaxAttempts).toBe(5);
+
+    expect(() =>
+      loadAppConfig(baseEnv({ BOOTSTRAP_ADMIN_TOKEN: 'too-short-tok' })),
+    ).toThrowError(/BOOTSTRAP_ADMIN_TOKEN/);
+    expect(() =>
+      loadAppConfig(baseEnv({ BOOTSTRAP_ADMIN_TOKEN: 'too-short-tok' })),
+    ).not.toThrowError(/too-short-tok/);
   });
 
   it('supports reading secrets from *_FILE and POSTGRES_* coordinates', () => {

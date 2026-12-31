@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import { RequestMethod } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
+import cookieParser from 'cookie-parser';
 import { AppModule } from './app.module.js';
 import { APP_CONFIG, type AppConfig } from './core/config/app-config.js';
 import { requestContextMiddleware } from './core/http/request-context.middleware.js';
@@ -8,6 +9,7 @@ import { redactSensitiveText } from './core/security/redact.js';
 
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create(AppModule);
+  app.use(cookieParser());
   app.use(requestContextMiddleware);
   app.setGlobalPrefix('api/v1', {
     exclude: [{ path: 'health', method: RequestMethod.GET }],

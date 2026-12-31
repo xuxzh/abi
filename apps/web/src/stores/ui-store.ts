@@ -1,6 +1,7 @@
 import type { Locale } from '@abi/shared';
 import { create } from 'zustand';
 import { getActiveLocale, setAppLocale } from '@/i18n';
+import { registerFeatureStoreResetter } from './session-reset';
 
 export interface UiState {
   locale: Locale;
@@ -20,3 +21,7 @@ export const useUiStore = create<UiState>((set) => ({
   toggleSidebar: () => set((state) => ({ sidebarCollapsed: !state.sidebarCollapsed })),
   setSidebarCollapsed: (collapsed) => set({ sidebarCollapsed: collapsed }),
 }));
+
+registerFeatureStoreResetter(() => {
+  useUiStore.setState({ sidebarCollapsed: false });
+});

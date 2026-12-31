@@ -4,9 +4,38 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { LOCALE_STORAGE_KEY, i18n, setAppLocale } from '@/i18n';
 import { ApiClientError, fetchApiData } from '@/lib/http';
+import { useAuthStore } from '@/stores/auth-store';
 import { useUiStore } from '@/stores/ui-store';
 import { App } from './App';
 import { THEME_STORAGE_KEY, ThemeProvider } from './theme-provider';
+
+const AUTH_ENVELOPE = {
+  success: true,
+  code: 0,
+  data: {
+    accessToken: 'test-shell-jwt',
+    expiresIn: 900,
+    sessionId: '33333333-3333-4333-8333-333333333333',
+    user: {
+      id: '11111111-1111-4111-8111-111111111111',
+      username: 'admin',
+      displayName: 'Admin',
+      email: null,
+      status: 'active' as const,
+      locale: null,
+      roles: [
+        {
+          id: 'a1b00000-0000-4000-8000-000000000001',
+          code: 'admin',
+          name: 'Admin',
+          isBuiltin: true,
+        },
+      ],
+      permissions: ['user.manage'] as const,
+    },
+  },
+  timestamp: '2026-12-31T00:00:00.000Z',
+};
 
 function okHealthResponse() {
   return new Response(
@@ -32,6 +61,18 @@ describe('App M1-1 bilingual shell', () => {
     document.documentElement.lang = 'zh-CN';
     await setAppLocale('zh-CN');
     useUiStore.setState({ locale: 'zh-CN', sidebarCollapsed: false });
+    useAuthStore.setState({
+      status: 'authenticated',
+      accessToken: AUTH_ENVELOPE.data.accessToken,
+      user: {
+        ...AUTH_ENVELOPE.data.user,
+        roles: [...AUTH_ENVELOPE.data.user.roles],
+        permissions: [...AUTH_ENVELOPE.data.user.permissions],
+      },
+      sessionId: AUTH_ENVELOPE.data.sessionId,
+      sessionGeneration: 0,
+      sessionExpiredNotice: false,
+    });
   });
 
   afterEach(() => {

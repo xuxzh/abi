@@ -1,0 +1,120 @@
+import type { AuthTokenResponse, AuthUser } from '@abi/shared';
+import type { QueryClient } from '@tanstack/react-query';
+import { create } from 'zustand';
+import { registerFeatureStoreResetter, resetFeatureStores } from './session-reset';
+import { useUiStore } from './ui-store';
+
+export { registerFeatureStoreResetter, resetFeatureStores };
+
+export type AuthStatus = 'booting' | 'needs_setup' | 'unauthenticated' | 'authenticated';
+
+export interface AuthState {
+  readonly status: AuthStatus;
+  readonly accessToken: string | null;
+  readonly user: AuthUser | null;
+  readonly sessionId: string | null;
+  readonly sessionGeneration: number;
+  readonly sessionExpiredNotice: boolean;
+  setBooting: () => void;
+  setNeedsSetup: () => void;
+  setUnauthenticated: (options?: { readonly expiredNotice?: boolean }) => void;
+  applyAuthSession: (payload: AuthTokenResponse, queryClient?: QueryClient) => void;
+  updateUser: (user: AuthUser) => void;
+  clearSession: (options?: {
+    readonly nextStatus?: 'unauthenticated' | 'needs_setup';
+    readonly expiredNotice?: boolean;
+  }) => void;
+}
+
+export const useAuthStore = create<AuthState>((set, get) => ({
+  status: 'booting',
+  accessToken: null,
+  user: null,
+  sessionId: null,
+  sessionGeneration: 0,
+  sessionExpiredNotice: false,
+
+  setBooting: () => {
+    set({ status: 'booting' });
+  },
+
+  setNeedsSetup: () => {
+    set((state) => ({
+      status: 'needs_setup',
+      accessToken: null,
+      user: null,
+      sessionId: null,
+      sessionExpiredNotice: false,
+      sessionGeneration: state.user ? state.sessionGeneration + 1 : state.sessionGeneration,
+    }));
+  },
+
+  setUnauthenticated: (options) => {
+    set((state) => ({
+      status: 'unauthenticated',
+      accessToken: null,
+      user: null,
+      sessionId: null,
+      sessionExpiredNotice: Boolean(options?.expiredNotice),
+      sessionGeneration: state.user ? state.sessionGeneration + 1 : state.sessionGeneration,
+    }));
+  },
+
+  applyAuthSession: (payload, queryClient) => {
+    const previous = get();
+    const isUserSwitch = previous.user !== null && previous.user.id !== payload.user.id;
+
+    if (isUserSwitch) {
+      void queryClient?.cancelQueries();
+      queryClient?.clear();
+      resetFeatureStores();
+    }
+
+    set((state) => ({
+      status: 'authenticated',
+      accessToken: payload.accessToken,
+      user: payload.user,
+      sessionId: payload.sessionId,
+      sessionExpiredNotice: false,
+      sessionGeneration: isUserSwitch ? state.sessionGeneration + 1 : state.sessionGeneration,
+    }));
+
+    if (payload.user.locale) {
+      void useUiStore.getState().setLocale(payload.user.locale);
+    }
+  },
+
+  updateUser: (user) => {
+    set((state) => ({
+      ...state,
+      user,
+    }));
+    if (user.locale) {
+      void useUiStore.getState().setLocale(user.locale);
+    }
+  },
+
+  clearSession: (options) => {
+    set((state) => ({
+      status: options?.nextStatus ?? 'unauthenticated',
+      accessToken: null,
+      user: null,
+      sessionId: null,
+      sessionExpiredNotice: Boolean(options?.expiredNotice),
+      sessionGeneration: state.sessionGeneration + 1,
+    }));
+  },
+}));
+
+export function clearSessionAndCaches(
+  queryClient?: QueryClient,
+  options?: {
+    readonly nextStatus?: 'unauthenticated' | 'needs_setup';
+    readonly expiredNotice?: boolean;
+  },
+): void {
+  useAuthStore.getState().clearSession(options);
+  void queryClient?.cancelQueries();
+  queryClient?.clear();
+  resetFeatureStores();
+}

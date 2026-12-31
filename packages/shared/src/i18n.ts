@@ -105,6 +105,20 @@ export const SHARED_MESSAGES: Record<Locale, Record<string, string>> = {
     'role.builtin.viewer': '查看者',
     'resourceKind.data_source': '数据源',
     'resourceKind.page': '页面',
+    'auth.invalidCredentials': '用户名或密码错误',
+    'auth.accountDisabled': '账号已被停用，请联系管理员',
+    'auth.invalidBootstrapToken': '初始化令牌无效',
+    'auth.alreadyBootstrapped': '实例已完成初始化',
+    'auth.bootstrapNotConfigured': '实例未配置初始化令牌',
+    'auth.invalidRefreshToken': '刷新凭证无效或已过期',
+    'auth.refreshTokenReused': '检测到异常令牌重放，当前会话家族已失效，请重新登录',
+    'auth.sessionRevoked': '登录会话已被撤销，请重新登录',
+    'auth.rateLimited': '尝试次数过多，请稍后重试',
+    'auth.passwordPolicyViolation': '密码不符合当前安全策略要求',
+    'passwordPolicy.tooShort': '密码长度不能少于 {{minLength}} 位',
+    'passwordPolicy.charClasses':
+      '密码至少需包含 {{requireCharClasses}} 类字符（大写、小写、数字、符号）',
+    'passwordPolicy.containsUsername': '密码不能包含用户名',
   },
   en: {
     'error.INTERNAL_ERROR': 'Internal server error',
@@ -134,6 +148,21 @@ export const SHARED_MESSAGES: Record<Locale, Record<string, string>> = {
     'role.builtin.viewer': 'Viewer',
     'resourceKind.data_source': 'Data Source',
     'resourceKind.page': 'Page',
+    'auth.invalidCredentials': 'Invalid username or password',
+    'auth.accountDisabled': 'Account is disabled; please contact an administrator',
+    'auth.invalidBootstrapToken': 'Invalid bootstrap token',
+    'auth.alreadyBootstrapped': 'Instance is already initialized',
+    'auth.bootstrapNotConfigured': 'Bootstrap token is not configured on this instance',
+    'auth.invalidRefreshToken': 'Refresh token is invalid or expired',
+    'auth.refreshTokenReused':
+      'Refresh token reuse detected; session family revoked, please sign in again',
+    'auth.sessionRevoked': 'Session has been revoked; please sign in again',
+    'auth.rateLimited': 'Too many failed attempts; please try again later',
+    'auth.passwordPolicyViolation': 'Password does not meet the current security policy',
+    'passwordPolicy.tooShort': 'Password must be at least {{minLength}} characters',
+    'passwordPolicy.charClasses':
+      'Password must include at least {{requireCharClasses}} character classes (uppercase, lowercase, digit, symbol)',
+    'passwordPolicy.containsUsername': 'Password must not contain the username',
   },
 };
 

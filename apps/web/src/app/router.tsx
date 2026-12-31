@@ -1,5 +1,5 @@
 import type { HealthCheckStatus } from '@abi/shared';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Link,
   Outlet,
@@ -8,8 +8,11 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
+  useNavigate,
+  useRouterState,
 } from '@tanstack/react-router';
-import { Globe, Moon, Sun } from 'lucide-react';
+import { Globe, LogOut, Moon, Sun } from 'lucide-react';
+import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Alert,
@@ -22,18 +25,64 @@ import {
   CardTitle,
   Separator,
 } from '@/components/ui';
-import { fetchHealth } from '@/lib/http';
+import { LoginPage } from '@/features/auth/LoginPage';
+import { SetupPage } from '@/features/auth/SetupPage';
+import { initializeAuthSession, performLogout } from '@/features/auth/auth-api';
+import { configureHttpAuthHandlers, fetchHealth } from '@/lib/http';
+import { clearSessionAndCaches, useAuthStore } from '@/stores/auth-store';
 import { useUiStore } from '@/stores/ui-store';
 import { useTheme } from './theme-provider';
 
 function ShellLayout() {
-  const { t } = useTranslation(['common', 'shell']);
+  const { t } = useTranslation(['common', 'shell', 'auth']);
   const { resolvedTheme, setTheme } = useTheme();
   const locale = useUiStore((state) => state.locale);
   const setLocale = useUiStore((state) => state.setLocale);
+  const authStatus = useAuthStore((state) => state.status);
+  const authUser = useAuthStore((state) => state.user);
+  const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  const pathname = useRouterState({ select: (state) => state.location.pathname });
+
+  useEffect(() => {
+    configureHttpAuthHandlers({
+      queryClient,
+      onSessionExpired: () => {
+        clearSessionAndCaches(queryClient, {
+          nextStatus: 'unauthenticated',
+          expiredNotice: true,
+        });
+      },
+    });
+    if (useAuthStore.getState().status === 'booting') {
+      void initializeAuthSession(queryClient);
+    }
+  }, [queryClient]);
+
+  useEffect(() => {
+    if (authStatus === 'booting') {
+      return;
+    }
+    if (authStatus === 'needs_setup' && pathname !== '/setup') {
+      void navigate({ to: '/setup', replace: true });
+      return;
+    }
+    if (authStatus === 'unauthenticated' && pathname !== '/login') {
+      void navigate({ to: '/login', replace: true });
+      return;
+    }
+    if (authStatus === 'authenticated' && (pathname === '/login' || pathname === '/setup')) {
+      void navigate({ to: '/', replace: true });
+    }
+  }, [authStatus, pathname, navigate]);
 
   const nextTheme = resolvedTheme === 'dark' ? 'light' : 'dark';
   const nextLocale = locale === 'zh-CN' ? 'en' : 'zh-CN';
+
+  async function handleLogout(): Promise<void> {
+    await performLogout(queryClient);
+    await navigate({ to: '/login', replace: true });
+  }
 
   return (
     <div className="min-h-screen bg-background text-foreground flex flex-col">
@@ -47,6 +96,24 @@ function ShellLayout() {
           </Link>
 
           <div className="flex items-center gap-2">
+            {authStatus === 'authenticated' && authUser && (
+              <>
+                <span className="hidden text-sm font-medium sm:inline">
+                  {authUser.displayName}
+                </span>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    void handleLogout();
+                  }}
+                >
+                  <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                  {t('auth:logout')}
+                </Button>
+              </>
+            )}
+
             <Button
               variant="secondary"
               size="sm"
@@ -58,26 +125,24 @@ function ShellLayout() {
               {nextLocale === 'en' ? t('common:languageEn') : t('common:languageZh')}
             </Button>
 
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => setTheme(nextTheme)}
-            >
+            <Button variant="secondary" size="sm" onClick={() => setTheme(nextTheme)}>
               {resolvedTheme === 'dark' ? (
                 <Sun className="h-3.5 w-3.5" aria-hidden="true" />
               ) : (
                 <Moon className="h-3.5 w-3.5" aria-hidden="true" />
               )}
-              {resolvedTheme === 'dark'
-                ? t('common:switchToLight')
-                : t('common:switchToDark')}
+              {resolvedTheme === 'dark' ? t('common:switchToLight') : t('common:switchToDark')}
             </Button>
           </div>
         </div>
       </header>
 
       <main className="mx-auto flex w-full max-w-4xl flex-1 items-center justify-center p-6">
-        <Outlet />
+        {authStatus === 'booting' ? (
+          <p className="text-sm text-muted-foreground">{t('auth:checkingSession')}</p>
+        ) : (
+          <Outlet />
+        )}
       </main>
     </div>
   );
@@ -85,12 +150,18 @@ function ShellLayout() {
 
 function HealthOverviewPage() {
   const { t } = useTranslation(['common', 'shell']);
+  const authStatus = useAuthStore((state) => state.status);
 
   const healthQuery = useQuery({
     queryKey: ['platform', 'health'],
     queryFn: ({ signal }) => fetchHealth(signal),
+    enabled: authStatus === 'authenticated',
     retry: false,
   });
+
+  if (authStatus !== 'authenticated') {
+    return null;
+  }
 
   const formatStatus = (status: HealthCheckStatus): string => {
     switch (status) {
@@ -215,7 +286,19 @@ const indexRoute = createRoute({
   component: HealthOverviewPage,
 });
 
-const routeTree = rootRoute.addChildren([indexRoute]);
+const setupRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/setup',
+  component: SetupPage,
+});
+
+const loginRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/login',
+  component: LoginPage,
+});
+
+const routeTree = rootRoute.addChildren([indexRoute, setupRoute, loginRoute]);
 
 export function createAppRouter(initialPath?: string) {
   const history = initialPath
