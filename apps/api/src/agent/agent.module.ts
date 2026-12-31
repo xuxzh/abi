@@ -6,13 +6,17 @@ import { AuditModule } from '../system/audit/audit.module.js';
 import { AgentRunnerService } from './agent-runner.service.js';
 import { ConversationsController } from './conversations.controller.js';
 import { ConversationsService } from './conversations.service.js';
+import { EXECUTION_LOCK_EXIT_HANDLER, ExecutionLockService } from './execution-lock.service.js';
 import { TASK_DISPATCHER, TaskAdmissionService } from './task-admission.service.js';
+import { TaskRecoveryService } from './task-recovery.service.js';
 import { TasksController } from './tasks.controller.js';
 
 @Module({
   imports: [DatabaseModule, IdentityModule, AuditModule, ModelsModule],
   controllers: [ConversationsController, TasksController],
   providers: [
+    TaskRecoveryService,
+    ExecutionLockService,
     ConversationsService,
     TaskAdmissionService,
     AgentRunnerService,
@@ -20,7 +24,17 @@ import { TasksController } from './tasks.controller.js';
       provide: TASK_DISPATCHER,
       useValue: undefined,
     },
+    {
+      provide: EXECUTION_LOCK_EXIT_HANDLER,
+      useValue: undefined,
+    },
   ],
-  exports: [ConversationsService, TaskAdmissionService, AgentRunnerService],
+  exports: [
+    ConversationsService,
+    TaskAdmissionService,
+    AgentRunnerService,
+    ExecutionLockService,
+    TaskRecoveryService,
+  ],
 })
 export class AgentModule {}

@@ -130,7 +130,8 @@ function main() {
         // Child group may have already exited.
       }
     }
-    setTimeout(() => process.exit(process.exitCode ?? 0), 2000).unref();
+    // Longer than the API's 10s graceful shutdown budget.
+    setTimeout(() => process.exit(process.exitCode ?? 0), 15_000).unref();
   };
 
   process.on('SIGINT', () => shutdown('SIGINT'));

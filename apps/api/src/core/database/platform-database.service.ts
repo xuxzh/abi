@@ -29,7 +29,10 @@ export class PlatformDatabaseService implements OnModuleInit, OnModuleDestroy {
       migrationsRun: false,
       logging: false,
       extra: {
-        max: config.platformDbPoolMax,
+        // Reserve 1 dedicated connection for the single-process execution advisory lock
+        // while keeping at least 1 connection available for application queries.
+        min: 2,
+        max: Math.max(config.platformDbPoolMax, 2),
         connectionTimeoutMillis: 5_000,
       },
     });
