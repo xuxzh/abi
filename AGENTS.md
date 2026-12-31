@@ -7,7 +7,7 @@ Formal specs live in `docs/` (`product.md`, `architecture.md`, `roadmap.md`, `mi
 - `packages/shared` (`@abi/shared`): cross-app Zod 4 contracts and pure shared rules only. Never import from `apps/*`.
 - `apps/api` (`@abi/api`): NestJS modular monolith (pure ESM).
   - `src/core`: config, PG 18 pool/TypeORM/migrations, HTTP envelope/errors, health. Must not import business modules.
-  - Business modules (added by milestone): `identity`, `data`, `agent`, `pages`, `mcp`, `system`.
+  - Business modules (added by milestone): `identity`, `models`, `data`, `agent`, `pages`, `mcp`, `system`.
   - Agent tools and MCP call business modules directly; business modules must not depend on Pi or frontend state.
 - `apps/web` (`@abi/web`): React 19, Vite 8, Tailwind v4, TanStack Router/Query, Zustand, isolated sandbox (M5+).
 - `apps/e2e` (`@abi/e2e`): Playwright E2E tests.
@@ -60,3 +60,7 @@ Default canonical labels (`needs-triage`, `needs-info`, `ready-for-agent`, `read
 ### Domain docs
 
 Single-context (`GLOSSARY.md` + `docs/decisions/`, also checking `docs/adr/`). See `docs/agents/domain.md`.
+
+### Coding standards
+
+Judgement-call review rules live in `CODING_STANDARDS.md`. Read it during `/code-review`.
