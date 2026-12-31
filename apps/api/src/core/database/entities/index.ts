@@ -16,6 +16,10 @@ import { ResourceGrantEntity } from './resource-grant.entity.js';
 import { RoleMemberEntity } from './role-member.entity.js';
 import { RolePermissionEntity } from './role-permission.entity.js';
 import { RoleEntity } from './role.entity.js';
+import { SemanticColumnEntity } from './semantic-column.entity.js';
+import { SemanticRelationEntity } from './semantic-relation.entity.js';
+import { SemanticTableEntity } from './semantic-table.entity.js';
+import { SemanticTermEntity } from './semantic-term.entity.js';
 import { SystemSettingEntity } from './system-setting.entity.js';
 import { UserInvitationEntity } from './user-invitation.entity.js';
 import { UserSessionRefreshHistoryEntity } from './user-session-refresh-history.entity.js';
@@ -41,6 +45,10 @@ export {
   RoleEntity,
   RoleMemberEntity,
   RolePermissionEntity,
+  SemanticColumnEntity,
+  SemanticRelationEntity,
+  SemanticTableEntity,
+  SemanticTermEntity,
   SystemSettingEntity,
   UserEntity,
   UserInvitationEntity,
@@ -65,6 +73,10 @@ export const PLATFORM_ENTITIES = [
   DataSourceSecretEntity,
   DataSourceSchemaSnapshotEntity,
   DataSourceApprovedColumnEntity,
+  SemanticTableEntity,
+  SemanticColumnEntity,
+  SemanticRelationEntity,
+  SemanticTermEntity,
   AgentConversationEntity,
   AgentTaskEntity,
   AgentMessageEntity,

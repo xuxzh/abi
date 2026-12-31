@@ -170,3 +170,27 @@ export {
   buildPoolFingerprint,
   normalizePoolMax,
 } from './pool-manager/external-pool-manager.service.js';
+export {
+  buildDemoSemanticSeed,
+  type DemoSemanticColumnSeed,
+  type DemoSemanticRelationSeed,
+  type DemoSemanticSeedBundle,
+  type DemoSemanticTableSeed,
+  type DemoSemanticTermSeed,
+} from './demo-source.semantics.js';
+export { SemanticCatalogController } from './semantic-catalog.controller.js';
+export {
+  SemanticCatalogService,
+  seedDemoSemanticsInTx,
+  type SeedDemoSemanticsParams,
+} from './semantic-catalog.service.js';
+export {
+  projectConfirmedSemanticCatalog,
+  projectManageSemanticCatalog,
+  type RawSemanticAuditFields,
+  type RawSemanticCatalogInput,
+  type RawSemanticColumnRecord,
+  type RawSemanticRelationRecord,
+  type RawSemanticTableRecord,
+  type RawSemanticTermRecord,
+} from './semantic-drift.js';

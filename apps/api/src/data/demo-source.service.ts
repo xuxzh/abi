@@ -34,6 +34,7 @@ import {
 import type { DialectConnectionConfig } from './dialects/dialect-adapter.js';
 import { DialectRegistryService } from './dialects/dialect-registry.service.js';
 import { ExternalPoolManagerService } from './pool-manager/external-pool-manager.service.js';
+import { seedDemoSemanticsInTx } from './semantic-catalog.service.js';
 
 const { Client } = pg;
 
@@ -322,6 +323,16 @@ export class DemoSourceService {
         );
       }
 
+      const seededSemantics = await seedDemoSemanticsInTx({
+        db: this.db,
+        manager,
+        dataSourceId: demoId,
+        database: demoDb.database,
+        schema: 'public',
+        actorUserId: actor.userId,
+        now,
+      });
+
       await this.audit.recordOperation(
         {
           actorUserId: actor.userId,
@@ -340,6 +351,7 @@ export class DemoSourceService {
             approvedColumnCount: scopeSelection.approvedColumns.length,
             excludedSensitiveColumnCount: scopeSelection.excludedColumns.length,
             excludedColumns: scopeSelection.excludedColumns.map((c) => `${c.table}.${c.column}`),
+            seededSemantics,
           },
         },
         manager,
