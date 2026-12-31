@@ -9,7 +9,7 @@ import {
   type UserSessionSummary,
   type UserStatus,
 } from '@abi/shared';
-import { Inject, Injectable, UnauthorizedException } from '@nestjs/common';
+import { Inject, Injectable, Optional, UnauthorizedException } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { SignJWT, jwtVerify } from 'jose';
 import type { EntityManager } from 'typeorm';
@@ -20,6 +20,7 @@ import { UserSessionEntity } from '../core/database/entities/user-session.entity
 import { UserEntity } from '../core/database/entities/user.entity.js';
 import { unpackMutationRows } from '../core/database/pg-helpers.js';
 import { PlatformDatabaseService } from '../core/database/platform-database.service.js';
+import { SecurityInvalidationService } from '../core/runtime/security-invalidation.service.js';
 import { AuditWriteService } from '../system/audit/audit-write.service.js';
 import type { AuthContext } from './auth-context.js';
 import {
@@ -61,6 +62,12 @@ interface SessionLockRow {
   revoke_reason: string | null;
 }
 
+interface SessionRefreshHistoryRow {
+  session_id: string;
+  user_id: string;
+  token_family_id: string;
+}
+
 interface RoleRow {
   id: string;
   code: string;
@@ -81,6 +88,9 @@ export class SessionService {
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(CLOCK) private readonly clock: Clock,
     @Inject(AuditWriteService) private readonly audit: AuditWriteService,
+    @Optional()
+    @Inject(SecurityInvalidationService)
+    private readonly invalidation?: SecurityInvalidationService,
   ) {
     this.jwtSecretKey = new TextEncoder().encode(config.jwtSecret);
   }
@@ -301,7 +311,11 @@ export class SessionService {
 
     type RefreshTxOutcome =
       | { readonly ok: true; readonly session: CreatedSessionResult }
-      | { readonly ok: false; readonly messageKey: string };
+      | {
+          readonly ok: false;
+          readonly messageKey: string;
+          readonly tokenReuse?: { readonly userId: string; readonly sessionId: string };
+        };
 
     const outcome = await this.db.runInTransaction<RefreshTxOutcome>(async (manager) => {
       const rows = await this.db.query<SessionLockRow>(
@@ -316,6 +330,42 @@ export class SessionService {
 
       const row = rows[0];
       if (!row) {
+        const historyRows = await this.db.query<SessionRefreshHistoryRow>(
+          `SELECT session_id, user_id, token_family_id
+           FROM abi_user_session_refresh_history
+           WHERE refresh_token_hash = $1`,
+          [tokenHash],
+          manager,
+        );
+
+        const historyRow = historyRows[0];
+        if (historyRow) {
+          await this.db.query(
+            `UPDATE abi_user_session
+             SET revoked_at = $1, revoke_reason = 'token_reuse'
+             WHERE token_family_id = $2 AND revoked_at IS NULL`,
+            [now, historyRow.token_family_id],
+            manager,
+          );
+          await this.audit.recordAccess(
+            {
+              eventType: 'auth.refresh',
+              userId: historyRow.user_id,
+              sessionId: historyRow.session_id,
+              outcome: 'denied',
+              reasonCode: 'REFRESH_TOKEN_REUSED',
+              ipAddress: meta.ipAddress,
+              userAgent: meta.userAgent,
+            },
+            manager,
+          );
+          return {
+            ok: false,
+            messageKey: 'auth.refreshTokenReused',
+            tokenReuse: { userId: historyRow.user_id, sessionId: historyRow.session_id },
+          };
+        }
+
         await this.audit.recordAccess(
           {
             eventType: 'auth.refresh',
@@ -350,7 +400,11 @@ export class SessionService {
             },
             manager,
           );
-          return { ok: false, messageKey: 'auth.refreshTokenReused' };
+          return {
+            ok: false,
+            messageKey: 'auth.refreshTokenReused',
+            tokenReuse: { userId: row.user_id, sessionId: row.id },
+          };
         }
 
         await this.audit.recordAccess(
@@ -419,19 +473,59 @@ export class SessionService {
         return { ok: false, messageKey: 'auth.accountDisabled' };
       }
 
-      // Mark previous token as rotated and issue a fresh session row in the same family.
+      // Q42: Keep sid (row.id) and token_family_id stable on normal refresh,
+      // record rotated-out hash in history for replay detection, and rotate refresh token in place.
+      const ttlHours = await this.getSessionTtlHours(manager);
+      const refreshExpiresAt = new Date(now.getTime() + ttlHours * 3_600_000);
+      const nextRefreshToken = generateOpaqueToken(32);
+      const nextRefreshTokenHash = sha256Hex(nextRefreshToken);
+
       await this.db.query(
-        `UPDATE abi_user_session
-         SET revoked_at = $1, revoke_reason = 'rotated', last_used_at = $1
-         WHERE id = $2`,
-        [now, row.id],
+        `INSERT INTO abi_user_session_refresh_history (
+           refresh_token_hash,
+           session_id,
+           user_id,
+           token_family_id,
+           rotated_at
+         )
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (refresh_token_hash) DO NOTHING`,
+        [row.refresh_token_hash, row.id, row.user_id, row.token_family_id, now],
         manager,
       );
 
-      const nextSession = await this.createSession(user, meta, manager, {
+      await this.db.query(
+        `UPDATE abi_user_session
+         SET refresh_token_hash = $1,
+             previous_refresh_token_hash = $2,
+             ip_address = $3,
+             user_agent = $4,
+             last_used_at = $5,
+             expires_at = $6
+         WHERE id = $7`,
+        [
+          nextRefreshTokenHash,
+          row.refresh_token_hash,
+          meta.ipAddress,
+          meta.userAgent,
+          now,
+          refreshExpiresAt,
+          row.id,
+        ],
+        manager,
+      );
+
+      const authUser = await this.loadAuthUser(user, manager);
+      const accessToken = await this.signAccessToken(user.id, row.id);
+      const nextSession: CreatedSessionResult = {
+        accessToken,
+        expiresIn: this.config.accessTokenTtlSeconds,
+        sessionId: row.id,
         tokenFamilyId: row.token_family_id,
-        previousRefreshTokenHash: row.refresh_token_hash,
-      });
+        refreshToken: nextRefreshToken,
+        refreshExpiresAt,
+        user: authUser,
+      };
 
       await this.audit.recordAccess(
         {
@@ -450,6 +544,13 @@ export class SessionService {
     });
 
     if (!outcome.ok) {
+      if (outcome.tokenReuse) {
+        this.invalidation?.emit({
+          type: 'session_revoked',
+          userId: outcome.tokenReuse.userId,
+          sessionId: outcome.tokenReuse.sessionId,
+        });
+      }
       throw new UnauthorizedException({
         errorCode: 'UNAUTHORIZED',
         messageKey: outcome.messageKey,
@@ -483,6 +584,20 @@ export class SessionService {
         messageKey: 'auth.sessionRevoked',
       });
     }
+
+    await this.db.query(
+      `INSERT INTO abi_user_session_refresh_history (
+         refresh_token_hash,
+         session_id,
+         user_id,
+         token_family_id,
+         rotated_at
+       )
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (refresh_token_hash) DO NOTHING`,
+      [row.refresh_token_hash, row.id, row.user_id, row.token_family_id, now],
+      manager,
+    );
 
     await this.db.query(
       `UPDATE abi_user_session
@@ -543,7 +658,11 @@ export class SessionService {
       [now, reason.slice(0, 64), sessionId],
       manager,
     );
-    return unpackMutationRows<{ id: string }>(raw).length > 0;
+    const revoked = unpackMutationRows<{ id: string }>(raw).length > 0;
+    if (revoked) {
+      this.invalidation?.emit({ type: 'session_revoked', sessionId });
+    }
+    return revoked;
   }
 
   async revokeSessionByRefreshToken(
@@ -562,7 +681,15 @@ export class SessionService {
       manager,
     );
     const row = unpackMutationRows<{ id: string; user_id: string }>(raw)[0];
-    return row ? { sessionId: row.id, userId: row.user_id } : null;
+    if (row) {
+      this.invalidation?.emit({
+        type: 'session_revoked',
+        sessionId: row.id,
+        userId: row.user_id,
+      });
+      return { sessionId: row.id, userId: row.user_id };
+    }
+    return null;
   }
 
   async revokeAllUserSessions(
@@ -588,7 +715,11 @@ export class SessionService {
 
     sql += ' RETURNING id';
     const raw = await this.db.query(sql, params, manager);
-    return unpackMutationRows<{ id: string }>(raw).length;
+    const count = unpackMutationRows<{ id: string }>(raw).length;
+    if (count > 0) {
+      this.invalidation?.emit({ type: 'session_revoked', userId });
+    }
+    return count;
   }
 
   setRefreshCookie(

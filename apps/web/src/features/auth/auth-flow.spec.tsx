@@ -144,6 +144,9 @@ describe('M1-2 Frontend Auth, Bootstrap, Single-Flight 401 Refresh & Cache Isola
       if (url.endsWith('/api/v1/nav/capabilities')) {
         return jsonEnvelope(projectNavigationCapabilities(ADMIN_USER.permissions));
       }
+      if (url.includes('/api/v1/conversations')) {
+        return jsonEnvelope({ items: [], total: 0, page: 1, pageSize: 50 });
+      }
       if (url.endsWith('/health')) {
         return okHealthResponse();
       }
@@ -166,7 +169,7 @@ describe('M1-2 Frontend Auth, Bootstrap, Single-Flight 401 Refresh & Cache Isola
     await user.type(screen.getByLabelText('确认密码'), 'StrongPass!99');
     await user.click(screen.getByRole('button', { name: '完成初始化' }));
 
-    expect(await screen.findByText('就绪 (PG 18)')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '开始对话' })).toBeInTheDocument();
     expect(screen.getByText('Platform Admin')).toBeInTheDocument();
 
     // Access token lives in memory store ONLY — never in localStorage or sessionStorage
@@ -218,7 +221,7 @@ describe('M1-2 Frontend Auth, Bootstrap, Single-Flight 401 Refresh & Cache Isola
     await user.type(screen.getByLabelText('密码'), 'StrongPass!99');
     await user.click(screen.getByRole('button', { name: '登录' }));
 
-    expect(await screen.findByText('就绪 (PG 18)')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '开始对话' })).toBeInTheDocument();
     const genBeforeLogout = useAuthStore.getState().sessionGeneration;
     useUiStore.getState().setSidebarCollapsed(true);
 
@@ -300,7 +303,7 @@ describe('M1-2 Frontend Auth, Bootstrap, Single-Flight 401 Refresh & Cache Isola
     );
 
     expect(await screen.findByText('Platform Admin')).toBeInTheDocument();
-    expect(await screen.findByText('就绪 (PG 18)')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '开始对话' })).toBeInTheDocument();
     expect(useAuthStore.getState().accessToken).toBe('restored-jwt-1');
   });
 

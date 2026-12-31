@@ -33,6 +33,7 @@ describe('app-config', () => {
     expect(config.sandboxStatus).toBe('placeholder');
     expect(config.modelConfigured).toBe(false);
     expect(config.bootstrapAdminToken).toBeNull();
+    expect(config.modelSecretKey).toBeNull();
     expect(config.accessTokenTtlSeconds).toBe(900);
     expect(config.authRateLimitEnabled).toBe(true);
     expect(config.authRateLimitWindowSeconds).toBe(300);
@@ -190,6 +191,27 @@ describe('app-config', () => {
     expect(() => loadAppConfig(baseEnv({ MODEL_CONFIGURED: 'yes' }))).toThrowError(
       /MODEL_CONFIGURED/,
     );
+  });
+
+  it('loads optional MODEL_SECRET_KEY(_FILE) and rejects invalid values without echoing secrets', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'abi-config-model-key-'));
+    tempDirs.push(dir);
+    const modelKey = Buffer.alloc(32, 9).toString('base64');
+    const modelKeyFile = join(dir, 'model_secret_key');
+    writeFileSync(modelKeyFile, `${modelKey}\n`);
+
+    const fromEnv = loadAppConfig(baseEnv({ MODEL_SECRET_KEY: modelKey }));
+    expect(fromEnv.modelSecretKey).toBe(modelKey);
+
+    const fromFile = loadAppConfig(baseEnv({ MODEL_SECRET_KEY_FILE: modelKeyFile }));
+    expect(fromFile.modelSecretKey).toBe(modelKey);
+
+    expect(() =>
+      loadAppConfig(baseEnv({ MODEL_SECRET_KEY: 'invalid-secret-key-do-not-echo' })),
+    ).toThrowError(/MODEL_SECRET_KEY/);
+    expect(() =>
+      loadAppConfig(baseEnv({ MODEL_SECRET_KEY: 'invalid-secret-key-do-not-echo' })),
+    ).not.toThrowError(/invalid-secret-key-do-not-echo/);
   });
 
   it('loads optional isolated Demo DB credentials via env vars or *_FILE and fails closed on partial config without echoing secrets', () => {

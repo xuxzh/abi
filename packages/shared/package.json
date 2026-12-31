@@ -58,6 +58,22 @@
     "./controlled-query": {
       "types": "./dist/controlled-query.d.ts",
       "default": "./dist/controlled-query.js"
+    },
+    "./conversations": {
+      "types": "./dist/conversations.d.ts",
+      "default": "./dist/conversations.js"
+    },
+    "./tasks": {
+      "types": "./dist/tasks.d.ts",
+      "default": "./dist/tasks.js"
+    },
+    "./models": {
+      "types": "./dist/models.d.ts",
+      "default": "./dist/models.js"
+    },
+    "./skills": {
+      "types": "./dist/skills.d.ts",
+      "default": "./dist/skills.js"
     }
   },
   "scripts": {

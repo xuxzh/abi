@@ -152,6 +152,38 @@ export class AuthorizationService {
       };
     }
 
+    if (parsedKind.data === 'model') {
+      if (!query.resourceId || query.resourceId.trim().length === 0) {
+        return {
+          allowed: false,
+          hasFunctionPermission: true,
+          matchedByRole: false,
+          matchedByUser: false,
+        };
+      }
+      const rows = await this.db.query<{ subject_type: 'role' }>(
+        `SELECT DISTINCT rg.subject_type
+         FROM abi_resource_grant rg
+         WHERE rg.revoked_at IS NULL
+           AND rg.resource_kind = 'model'
+           AND rg.action = 'use'
+           AND rg.subject_type = 'role'
+           AND rg.resource_id = $2
+           AND rg.subject_id IN (
+             SELECT rm.role_id FROM abi_role_member rm WHERE rm.user_id = $1
+           )`,
+        [query.userId, query.resourceId],
+        manager,
+      );
+      const matchedByRole = rows.length > 0;
+      return {
+        allowed: matchedByRole,
+        hasFunctionPermission: true,
+        matchedByRole,
+        matchedByUser: false,
+      };
+    }
+
     const rows =
       query.resourceId === null
         ? await this.db.query<{ subject_type: 'role' | 'user' }>(

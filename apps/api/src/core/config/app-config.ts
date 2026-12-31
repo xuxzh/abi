@@ -97,6 +97,7 @@ const RawConfigSchema = z
     PLATFORM_DB_POOL_MAX: PoolMaxSchema,
     JWT_SECRET: z.string().min(32, 'must be at least 32 characters'),
     DATA_SOURCE_SECRET_KEY: Base64Key32Schema,
+    MODEL_SECRET_KEY: Base64Key32Schema.optional(),
     BOOTSTRAP_ADMIN_TOKEN: z.string().min(16, 'must be at least 16 characters').optional(),
     ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().int().min(1).max(86400).default(900),
     AUTH_RATE_LIMIT_ENABLED: BooleanTrueFlagSchema,
@@ -106,6 +107,7 @@ const RawConfigSchema = z
     SANDBOX_STATUS: z.enum(['placeholder', 'ok']).default('placeholder'),
     MODEL_CONFIGURED: BooleanFlagSchema,
     DMDB_MODULE_PATH: z.string().min(1).optional(),
+    ABI_SKILLS_DIR: z.string().min(1).optional(),
   })
   .strict()
   .superRefine((data, ctx) => {
@@ -137,6 +139,7 @@ export interface AppConfig {
   readonly platformDbPoolMax: number;
   readonly jwtSecret: string;
   readonly dataSourceSecretKey: string;
+  readonly modelSecretKey?: string | null;
   readonly bootstrapAdminToken: string | null;
   readonly accessTokenTtlSeconds: number;
   readonly authRateLimitEnabled: boolean;
@@ -146,6 +149,7 @@ export interface AppConfig {
   readonly sandboxStatus: 'placeholder' | 'ok';
   readonly modelConfigured: boolean;
   readonly dmdbModulePath?: string | null;
+  readonly skillsDir?: string | null;
   readonly demoDb?: DemoDbConfig | null;
 }
 
@@ -249,6 +253,7 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     PLATFORM_DB_POOL_MAX: env.PLATFORM_DB_POOL_MAX,
     JWT_SECRET: readEnvOrFile(env, 'JWT_SECRET'),
     DATA_SOURCE_SECRET_KEY: readEnvOrFile(env, 'DATA_SOURCE_SECRET_KEY'),
+    MODEL_SECRET_KEY: readEnvOrFile(env, 'MODEL_SECRET_KEY'),
     BOOTSTRAP_ADMIN_TOKEN: readEnvOrFile(env, 'BOOTSTRAP_ADMIN_TOKEN'),
     ACCESS_TOKEN_TTL_SECONDS: env.ACCESS_TOKEN_TTL_SECONDS,
     AUTH_RATE_LIMIT_ENABLED: env.AUTH_RATE_LIMIT_ENABLED,
@@ -258,6 +263,7 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     SANDBOX_STATUS: env.SANDBOX_STATUS,
     MODEL_CONFIGURED: env.MODEL_CONFIGURED,
     DMDB_MODULE_PATH: env.DMDB_MODULE_PATH?.trim() || undefined,
+    ABI_SKILLS_DIR: env.ABI_SKILLS_DIR?.trim() || undefined,
   };
 
   const result = RawConfigSchema.safeParse(candidate);
@@ -277,6 +283,7 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     platformDbPoolMax: result.data.PLATFORM_DB_POOL_MAX,
     jwtSecret: result.data.JWT_SECRET,
     dataSourceSecretKey: result.data.DATA_SOURCE_SECRET_KEY,
+    modelSecretKey: result.data.MODEL_SECRET_KEY ?? null,
     bootstrapAdminToken: result.data.BOOTSTRAP_ADMIN_TOKEN ?? null,
     accessTokenTtlSeconds: result.data.ACCESS_TOKEN_TTL_SECONDS,
     authRateLimitEnabled: result.data.AUTH_RATE_LIMIT_ENABLED,
@@ -286,6 +293,7 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     sandboxStatus: result.data.SANDBOX_STATUS,
     modelConfigured: result.data.MODEL_CONFIGURED,
     dmdbModulePath: result.data.DMDB_MODULE_PATH ?? null,
+    skillsDir: result.data.ABI_SKILLS_DIR ?? null,
     demoDb: resolveDemoDbConfig(env),
   };
 }

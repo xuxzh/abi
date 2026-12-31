@@ -15,6 +15,7 @@ import {
 } from '@/components/ui';
 import { ApiClientError } from '@/lib/http';
 import { useAuthStore } from '@/stores/auth-store';
+import { broadcastAuthIdentityChanged } from '@/stores/auth-sync';
 import { submitLogin } from './auth-api';
 
 export function LoginPage() {
@@ -39,6 +40,7 @@ export function LoginPage() {
         password,
       });
       useAuthStore.getState().applyAuthSession(result, queryClient);
+      broadcastAuthIdentityChanged('login', result.user.id, result.sessionId);
       setPassword('');
       await navigate({ to: '/', replace: true });
     } catch (error) {

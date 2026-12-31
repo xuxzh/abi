@@ -23,7 +23,9 @@ import {
   CardTitle,
 } from '@/components/ui';
 import { AuditLogsPage } from '@/features/audit';
+import { ConversationWorkbenchPage, RecentChatsPage } from '@/features/conversations';
 import { DataSourcesPage } from '@/features/data-sources';
+import { ModelsManagementPage } from '@/features/models';
 import { SqlWorkbenchPage } from '@/features/sql-workbench';
 import { AcceptInvitePage } from '@/features/auth/AcceptInvitePage';
 import { LoginPage } from '@/features/auth/LoginPage';
@@ -47,15 +49,12 @@ import {
 import { UsersManagementPage } from '@/features/users/UsersManagementPage';
 import { AppSidebar } from '@/features/shell/AppSidebar';
 import { ForbiddenPage } from '@/features/shell/ForbiddenPage';
-import {
-  PagesPlaceholderPage,
-  RecentChatsPlaceholderPage,
-  WorkspacePlaceholderPage,
-} from '@/features/shell/MilestonePlaceholders';
+import { PagesPlaceholderPage } from '@/features/shell/MilestonePlaceholders';
 import { SettingsLayout } from '@/features/shell/SettingsLayout';
 import { hasExplicitStoredLocale } from '@/i18n';
 import { configureHttpAuthHandlers } from '@/lib/http';
 import { clearSessionAndCaches, useAuthStore } from '@/stores/auth-store';
+import { broadcastAuthLogout, subscribeAuthSync } from '@/stores/auth-sync';
 import { useUiStore } from '@/stores/ui-store';
 import { useTheme } from './theme-provider';
 
@@ -77,10 +76,16 @@ function ShellLayout() {
     configureHttpAuthHandlers({
       queryClient,
       onSessionExpired: () => {
+        const hadAuthenticatedUser =
+          useAuthStore.getState().user !== null ||
+          useAuthStore.getState().status === 'authenticated';
         clearSessionAndCaches(queryClient, {
           nextStatus: 'unauthenticated',
           expiredNotice: true,
         });
+        if (hadAuthenticatedUser) {
+          broadcastAuthLogout();
+        }
       },
       onForbidden: (error) => {
         useAuthStore.getState().setForbiddenNotice(error.message);
@@ -90,6 +95,34 @@ function ShellLayout() {
     if (useAuthStore.getState().status === 'booting') {
       void initializeAuthSession(queryClient);
     }
+
+    return subscribeAuthSync((message) => {
+      if (message.type === 'logout') {
+        const state = useAuthStore.getState();
+        if (state.user !== null || state.status === 'authenticated') {
+          clearSessionAndCaches(queryClient, {
+            nextStatus: 'unauthenticated',
+            expiredNotice: false,
+          });
+        }
+        return;
+      }
+
+      if (message.type === 'identity_changed') {
+        const state = useAuthStore.getState();
+        const sameIdentity =
+          state.user !== null &&
+          state.user.id === message.userId &&
+          state.sessionId === message.sessionId;
+        if (!sameIdentity) {
+          clearSessionAndCaches(queryClient, {
+            nextStatus: 'unauthenticated',
+            expiredNotice: false,
+          });
+          void initializeAuthSession(queryClient);
+        }
+      }
+    });
   }, [queryClient]);
 
   const publicInfoQuery = useQuery({
@@ -340,7 +373,17 @@ function WorkspaceRoutePage() {
   const allowed = useAuthStore((state) => Boolean(state.capabilities?.nav.chat));
   return (
     <CapabilityGate allowed={allowed}>
-      <WorkspacePlaceholderPage />
+      <ConversationWorkbenchPage />
+    </CapabilityGate>
+  );
+}
+
+function WorkspaceConversationRoutePage() {
+  const { conversationId } = workspaceConversationRoute.useParams();
+  const allowed = useAuthStore((state) => Boolean(state.capabilities?.nav.chat));
+  return (
+    <CapabilityGate allowed={allowed}>
+      <ConversationWorkbenchPage conversationId={conversationId} />
     </CapabilityGate>
   );
 }
@@ -376,7 +419,7 @@ function RecentChatsRoutePage() {
   const allowed = useAuthStore((state) => Boolean(state.capabilities?.nav.recentChats));
   return (
     <CapabilityGate allowed={allowed}>
-      <RecentChatsPlaceholderPage />
+      <RecentChatsPage />
     </CapabilityGate>
   );
 }
@@ -413,6 +456,15 @@ function ResourceGrantsSettingsRoutePage() {
   return (
     <CapabilityGate allowed={allowed}>
       <ResourceGrantsManagementPage />
+    </CapabilityGate>
+  );
+}
+
+function ModelsSettingsRoutePage() {
+  const allowed = useAuthStore((state) => Boolean(state.capabilities?.settings.models));
+  return (
+    <CapabilityGate allowed={allowed}>
+      <ModelsManagementPage />
     </CapabilityGate>
   );
 }
@@ -488,6 +540,12 @@ const workspaceRoute = createRoute({
   component: WorkspaceRoutePage,
 });
 
+const workspaceConversationRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/workspace/$conversationId',
+  component: WorkspaceConversationRoutePage,
+});
+
 const pagesRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/pages',
@@ -548,6 +606,12 @@ const resourceGrantsSettingsRoute = createRoute({
   component: ResourceGrantsSettingsRoutePage,
 });
 
+const modelsSettingsRoute = createRoute({
+  getParentRoute: () => settingsRoute,
+  path: '/models',
+  component: ModelsSettingsRoutePage,
+});
+
 const systemSettingsRoute = createRoute({
   getParentRoute: () => settingsRoute,
   path: '/system',
@@ -566,6 +630,7 @@ const settingsRouteTree = settingsRoute.addChildren([
   usersSettingsRoute,
   rolesSettingsRoute,
   resourceGrantsSettingsRoute,
+  modelsSettingsRoute,
   systemSettingsRoute,
   auditSettingsRoute,
 ]);
@@ -576,6 +641,7 @@ const routeTree = rootRoute.addChildren([
   loginRoute,
   inviteRoute,
   workspaceRoute,
+  workspaceConversationRoute,
   pagesRoute,
   dataSourcesRoute,
   sqlWorkbenchRoute,

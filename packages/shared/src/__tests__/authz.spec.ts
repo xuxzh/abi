@@ -43,9 +43,10 @@ describe('@abi/shared authz contracts', () => {
   });
 
   it('validates canonical resource kinds and allowed actions strictly', () => {
-    expect(RESOURCE_KINDS).toEqual(['data_source', 'page']);
+    expect(RESOURCE_KINDS).toEqual(['data_source', 'page', 'model']);
     expect(RESOURCE_ACTIONS_BY_KIND.data_source).toEqual(['use', 'manage']);
     expect(RESOURCE_ACTIONS_BY_KIND.page).toEqual(['view', 'edit', 'publish', 'delete']);
+    expect(RESOURCE_ACTIONS_BY_KIND.model).toEqual(['use']);
 
     expect(ResourceKindSchema.safeParse('report').success).toBe(false);
     expect(ResourceKindSchema.safeParse('dataset').success).toBe(false);
@@ -54,6 +55,9 @@ describe('@abi/shared authz contracts', () => {
     expect(isValidResourceAction('data_source', 'delete')).toBe(false);
     expect(isValidResourceAction('page', 'publish')).toBe(true);
     expect(isValidResourceAction('page', 'use')).toBe(false);
+    expect(isValidResourceAction('model', 'use')).toBe(true);
+    expect(isValidResourceAction('model', 'manage')).toBe(false);
+    expect(isValidResourceAction('model', 'view')).toBe(false);
   });
 
   it('exposes complete localized permission catalog for all 13 canonical permissions', () => {
@@ -135,6 +139,7 @@ describe('@abi/shared authz contracts', () => {
         users: true,
         roles: true,
         resourceGrants: true,
+        models: true,
         systemSettings: true,
         audit: true,
       },
@@ -156,6 +161,7 @@ describe('@abi/shared authz contracts', () => {
         users: false,
         roles: false,
         resourceGrants: false,
+        models: false,
         systemSettings: false,
         audit: false,
       },
@@ -177,6 +183,7 @@ describe('@abi/shared authz contracts', () => {
         users: false,
         roles: false,
         resourceGrants: false,
+        models: false,
         systemSettings: false,
         audit: false,
       },
@@ -208,6 +215,7 @@ describe('@abi/shared authz contracts', () => {
       users: false,
       roles: false,
       resourceGrants: false,
+      models: false,
       systemSettings: false,
       audit: false,
     });

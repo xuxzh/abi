@@ -95,7 +95,7 @@ describe('M1-1 Foundation (real PostgreSQL 18)', () => {
       }
 
       const settings = await db.getRepository(SystemSettingEntity).find({ order: { key: 'ASC' } });
-      expect(settings).toHaveLength(5);
+      expect(settings).toHaveLength(Object.keys(DEFAULT_SYSTEM_SETTINGS).length);
       const settingsMap = Object.fromEntries(settings.map((s) => [s.key, s.value]));
       expect(settingsMap).toEqual(DEFAULT_SYSTEM_SETTINGS);
       for (const setting of settings) {

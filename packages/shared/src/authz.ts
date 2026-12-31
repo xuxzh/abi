@@ -153,13 +153,14 @@ export const BUILTIN_ROLE_PERMISSIONS: Readonly<
   viewer: ['page.view'],
 };
 
-export const RESOURCE_KINDS = ['data_source', 'page'] as const;
+export const RESOURCE_KINDS = ['data_source', 'page', 'model'] as const;
 export const ResourceKindSchema = z.enum(RESOURCE_KINDS);
 export type ResourceKind = z.infer<typeof ResourceKindSchema>;
 
 export const RESOURCE_ACTIONS_BY_KIND = {
   data_source: ['use', 'manage'],
   page: ['view', 'edit', 'publish', 'delete'],
+  model: ['use'],
 } as const;
 
 export type ResourceActionByKind<K extends ResourceKind> =
@@ -315,6 +316,7 @@ export const NavigationCapabilitiesSchema = z
         users: z.boolean(),
         roles: z.boolean(),
         resourceGrants: z.boolean(),
+        models: z.boolean(),
         systemSettings: z.boolean(),
         audit: z.boolean(),
       })
@@ -343,6 +345,7 @@ export function projectNavigationCapabilities(
     users: has('user.manage'),
     roles: has('role.manage'),
     resourceGrants: has('role.manage'),
+    models: has('model.manage'),
     systemSettings: has('system.settings.read') || has('system.settings.write'),
     audit: has('audit.read'),
   };

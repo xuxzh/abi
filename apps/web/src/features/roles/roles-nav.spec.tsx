@@ -252,7 +252,7 @@ describe('M1-4 Fixed navigation projection, role landing, 403 handling & RolesMa
       </ThemeProvider>,
     );
 
-    expect(await screen.findByRole('heading', { name: '对话工作台' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '开始对话' })).toBeInTheDocument();
     const sidebar = screen.getByRole('complementary', { name: '主导航' });
     expect(within(sidebar).getByRole('link', { name: '新建对话' })).toBeInTheDocument();
     expect(within(sidebar).getByRole('link', { name: '页面' })).toBeInTheDocument();

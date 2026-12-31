@@ -109,6 +109,10 @@ export function ResourceGrantsManagementPage() {
 
   function handleResourceKindChange(nextKind: ResourceKind): void {
     setResourceKind(nextKind);
+    if (nextKind === 'model') {
+      setSubjectType('role');
+      setAllOfKind(false);
+    }
     const nextActions = getResourceActionsForKind(nextKind);
     if (!nextActions.includes(action)) {
       setAction(nextActions[0]!);
@@ -340,11 +344,14 @@ export function ResourceGrantsManagementPage() {
                 <select
                   id="grant-create-subject-type"
                   className={SELECT_CLASS_NAME}
-                  value={subjectType}
+                  value={resourceKind === 'model' ? 'role' : subjectType}
+                  disabled={resourceKind === 'model'}
                   onChange={(e) => setSubjectType(e.target.value as ResourceSubjectType)}
                 >
                   <option value="role">{t('settings:grantSubjectRole')}</option>
-                  <option value="user">{t('settings:grantSubjectUser')}</option>
+                  {resourceKind !== 'model' && (
+                    <option value="user">{t('settings:grantSubjectUser')}</option>
+                  )}
                 </select>
               </div>
 
@@ -377,6 +384,9 @@ export function ResourceGrantsManagementPage() {
                     {translateSharedMessage(locale, 'resourceKind.data_source')}
                   </option>
                   <option value="page">{translateSharedMessage(locale, 'resourceKind.page')}</option>
+                  <option value="model">
+                    {translateSharedMessage(locale, 'resourceKind.model')}
+                  </option>
                 </select>
               </div>
 
@@ -398,17 +408,19 @@ export function ResourceGrantsManagementPage() {
             </div>
 
             <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
-              <label className="flex cursor-pointer items-center gap-2 text-sm text-foreground">
-                <input
-                  type="checkbox"
-                  className="h-4 w-4"
-                  checked={allOfKind}
-                  onChange={(e) => setAllOfKind(e.target.checked)}
-                />
-                <span>{t('settings:grantAllOfKind')}</span>
-              </label>
+              {resourceKind !== 'model' && (
+                <label className="flex cursor-pointer items-center gap-2 text-sm text-foreground">
+                  <input
+                    type="checkbox"
+                    className="h-4 w-4"
+                    checked={allOfKind}
+                    onChange={(e) => setAllOfKind(e.target.checked)}
+                  />
+                  <span>{t('settings:grantAllOfKind')}</span>
+                </label>
+              )}
 
-              {!allOfKind && (
+              {(resourceKind === 'model' || !allOfKind) && (
                 <div className="flex-1 space-y-1.5">
                   <Label htmlFor="grant-create-resource-id">{t('settings:grantResourceId')}</Label>
                   <Input
@@ -479,6 +491,9 @@ export function ResourceGrantsManagementPage() {
                 </option>
                 <option value="page">
                   {translateSharedMessage(locale, 'resourceKind.page')}
+                </option>
+                <option value="model">
+                  {translateSharedMessage(locale, 'resourceKind.model')}
                 </option>
               </select>
             </div>

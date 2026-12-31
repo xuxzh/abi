@@ -105,6 +105,7 @@ const FULL_CAPS = {
     users: false,
     roles: false,
     resourceGrants: false,
+    models: false,
     systemSettings: false,
     audit: false,
   },

@@ -18,6 +18,7 @@ import { usePasswordPolicy } from '@/features/settings';
 import { getActiveLocale } from '@/i18n';
 import { ApiClientError } from '@/lib/http';
 import { useAuthStore } from '@/stores/auth-store';
+import { broadcastAuthIdentityChanged } from '@/stores/auth-sync';
 import { submitBootstrap } from './auth-api';
 
 export function SetupPage() {
@@ -67,6 +68,7 @@ export function SetupPage() {
         password,
       });
       useAuthStore.getState().applyAuthSession(result, queryClient);
+      broadcastAuthIdentityChanged('login', result.user.id, result.sessionId);
       setBootstrapToken('');
       setPassword('');
       setConfirmPassword('');

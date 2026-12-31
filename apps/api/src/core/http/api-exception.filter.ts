@@ -109,6 +109,7 @@ export class ApiExceptionFilter implements ExceptionFilter {
     let errors: FieldError[] | undefined;
     let sqlLocation: SqlErrorLocation | undefined;
     let auditDetail: Record<string, unknown> | undefined;
+    let retryAfterSeconds: number | undefined;
 
     if (exception instanceof HttpException) {
       status = exception.getStatus();
@@ -186,6 +187,15 @@ export class ApiExceptionFilter implements ExceptionFilter {
         ) {
           auditDetail = record.auditContext as Record<string, unknown>;
         }
+
+        if (
+          status === HttpStatus.TOO_MANY_REQUESTS &&
+          typeof record.retryAfterSeconds === 'number' &&
+          Number.isFinite(record.retryAfterSeconds) &&
+          record.retryAfterSeconds > 0
+        ) {
+          retryAfterSeconds = Math.ceil(record.retryAfterSeconds);
+        }
       }
     } else if (exception instanceof Error) {
       // Never leak raw unexpected error messages (which may hold connection details) to clients.
@@ -213,6 +223,10 @@ export class ApiExceptionFilter implements ExceptionFilter {
         ...(auditDetail ? { detail: auditDetail } : {}),
       };
       return this.dispatchForbiddenHookAndReply(event, response, status, payload);
+    }
+
+    if (retryAfterSeconds !== undefined) {
+      response.setHeader('Retry-After', String(retryAfterSeconds));
     }
 
     response.status(status).json(payload);

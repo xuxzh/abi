@@ -6,6 +6,7 @@ overrides:
   tedious: 20.0.0
 allowBuilds:
   esbuild: true
+  protobufjs: false
 # MSSQL precision contract (X05): upgrading tedious requires re-reviewing and
 # regenerating this raw numeric/money token patch against the new parser.
 patchedDependencies:

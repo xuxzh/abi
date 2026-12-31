@@ -20,13 +20,15 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
 import { CLOCK, type Clock } from '../core/clock/clock.js';
 import { RoleEntity } from '../core/database/entities/role.entity.js';
-import { isPgUniqueViolation, toIsoString } from '../core/database/pg-helpers.js';
+import { isPgUniqueViolation, toIsoString, unpackMutationRows } from '../core/database/pg-helpers.js';
 import { PlatformDatabaseService } from '../core/database/platform-database.service.js';
 import type { MutationAuditMeta } from '../core/http/mutation-meta.js';
+import { SecurityInvalidationService } from '../core/runtime/security-invalidation.service.js';
 import { AuditWriteService } from '../system/audit/audit-write.service.js';
 import type { AuthContext } from './auth-context.js';
 import { AuthorizationService } from './authorization.service.js';
@@ -84,6 +86,9 @@ export class RolesService {
     @Inject(CLOCK) private readonly clock: Clock,
     @Inject(AuthorizationService) private readonly authz: AuthorizationService,
     @Inject(AuditWriteService) private readonly audit: AuditWriteService,
+    @Optional()
+    @Inject(SecurityInvalidationService)
+    private readonly invalidation?: SecurityInvalidationService,
   ) {}
 
   async listRoles(manager?: EntityManager): Promise<RoleListResponse> {
@@ -284,7 +289,7 @@ export class RolesService {
   ): Promise<DeleteRoleResponse> {
     const now = this.clock.now();
 
-    return this.db.runInTransaction(async (manager) => {
+    const result = await this.db.runInTransaction(async (manager) => {
       const role = await this.lockRoleOrThrow(roleId, manager);
       if (role.is_builtin) {
         throw new ConflictException({
@@ -294,13 +299,48 @@ export class RolesService {
       }
 
       // Soft-revoke any active resource grants attached to this custom role before deletion.
-      await this.db.query(
+      const revokedGrantsRaw = await this.db.query(
         `UPDATE abi_resource_grant
          SET revoked_at = $1, revoked_by = $2, revoke_reason = 'role_deleted'
-         WHERE subject_type = 'role' AND subject_id = $3 AND revoked_at IS NULL`,
+         WHERE subject_type = 'role' AND subject_id = $3 AND revoked_at IS NULL
+         RETURNING id, resource_kind, resource_id, action`,
         [now, actor.userId, role.id],
         manager,
       );
+      const revokedGrants = unpackMutationRows<{
+        id: string;
+        resource_kind: string;
+        resource_id: string | null;
+        action: string;
+      }>(revokedGrantsRaw);
+
+      for (const grant of revokedGrants) {
+        await this.audit.recordOperation(
+          {
+            occurredAt: now,
+            actorUserId: actor.userId,
+            actorUsername: actor.username,
+            action: 'resource_grant.revoke',
+            resourceKind: grant.resource_kind,
+            resourceId: grant.resource_id ?? '*',
+            outcome: 'allowed',
+            httpMethod: meta.httpMethod,
+            httpPath: meta.httpPath,
+            ipAddress: meta.ipAddress,
+            userAgent: meta.userAgent,
+            detail: {
+              grantId: grant.id,
+              subjectType: 'role',
+              subjectId: role.id,
+              resourceKind: grant.resource_kind,
+              resourceId: grant.resource_id,
+              action: grant.action,
+              revokeReason: 'role_deleted',
+            },
+          },
+          manager,
+        );
+      }
 
       await this.db.query(`DELETE FROM abi_role WHERE id = $1`, [role.id], manager);
 
@@ -319,13 +359,16 @@ export class RolesService {
           detail: {
             code: role.code,
             name: role.name,
+            revokedGrantCount: revokedGrants.length,
           },
         },
         manager,
       );
 
-      return { deleted: true, id: role.id };
+      return { deleted: true as const, id: role.id };
     });
+    this.invalidation?.emit({ type: 'role_deleted', roleId: result.id });
+    return result;
   }
 
   async replaceRolePermissions(
@@ -337,7 +380,7 @@ export class RolesService {
     const now = this.clock.now();
     const nextPermissions = sortCanonicalPermissions(input.permissions);
 
-    return this.db.runInTransaction(async (manager) => {
+    const result = await this.db.runInTransaction(async (manager) => {
       const role = await this.lockRoleOrThrow(roleId, manager);
       if (role.is_builtin) {
         throw new ConflictException({
@@ -399,6 +442,8 @@ export class RolesService {
 
       return this.loadRoleSummaryOrThrow(role.id, manager);
     });
+    this.invalidation?.emit({ type: 'role_permissions_changed', roleId: result.id });
+    return result;
   }
 
   async getRoleMembers(roleId: string, manager?: EntityManager): Promise<RoleMembersResponse> {
@@ -474,8 +519,9 @@ export class RolesService {
   ): Promise<RoleMembersResponse> {
     const now = this.clock.now();
     const uniqueUserIds = [...new Set(input.userIds)];
+    let affectedUserIds: string[] = [];
 
-    return this.db.runInTransaction(async (manager) => {
+    const result = await this.db.runInTransaction(async (manager) => {
       const role = await this.lockRoleOrThrow(roleId, manager);
 
       if (uniqueUserIds.length > 0) {
@@ -557,8 +603,17 @@ export class RolesService {
         manager,
       );
 
+      affectedUserIds = [...removedUserIds];
       return this.getRoleMembers(role.id, manager);
     });
+    if (affectedUserIds.length > 0) {
+      this.invalidation?.emit({
+        type: 'role_members_changed',
+        roleId,
+        userIds: affectedUserIds,
+      });
+    }
+    return result;
   }
 
   private async lockRoleOrThrow(roleId: string, manager: EntityManager): Promise<RoleRow> {

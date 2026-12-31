@@ -6,6 +6,7 @@ import {
   AccessAuditQuerySchema,
   AuditRetentionPurgeResponseSchema,
   DEFAULT_SYSTEM_SETTINGS,
+  DataRetentionPurgeResponseSchema,
   OperationAuditItemSchema,
   OperationAuditListResponseSchema,
   OperationAuditOutcomeSchema,
@@ -21,15 +22,36 @@ import {
 } from '../system.js';
 
 describe('@abi/shared system settings and audit contracts', () => {
-  it('defines the 5 canonical M1 system settings and valid defaults', () => {
+  it('defines the canonical system settings including model.defaultModelId and valid defaults', () => {
     expect(SYSTEM_SETTING_KEYS).toEqual([
       'instance.name',
       'instance.defaultLocale',
       'security.passwordPolicy',
       'security.sessionTtlHours',
       'audit.retentionDays',
+      'conversation.retentionDays',
+      'taskEvent.retentionDays',
+      'modelUsage.retentionDays',
+      'model.defaultModelId',
+      'agent.maxActiveTasksPerUser',
+      'agent.maxActiveTasksGlobal',
+      'agent.taskRateLimitPerUserPerMinute',
+      'agent.maxModelCallsPerTask',
+      'agent.maxModelRetriesPerStep',
+      'agent.maxToolCallsPerTask',
+      'agent.maxInputBytes',
+      'agent.maxOutputTokens',
+      'agent.taskTimeoutMs',
+      'agent.modelRequestTimeoutMs',
+      'agent.upstreamIdleTimeoutMs',
+      'agent.cancelGraceMs',
     ]);
     expect(SystemSettingKeySchema.safeParse('instance.name').success).toBe(true);
+    expect(SystemSettingKeySchema.safeParse('conversation.retentionDays').success).toBe(true);
+    expect(SystemSettingKeySchema.safeParse('taskEvent.retentionDays').success).toBe(true);
+    expect(SystemSettingKeySchema.safeParse('modelUsage.retentionDays').success).toBe(true);
+    expect(SystemSettingKeySchema.safeParse('model.defaultModelId').success).toBe(true);
+    expect(SystemSettingKeySchema.safeParse('agent.maxModelCallsPerTask').success).toBe(true);
     expect(SystemSettingKeySchema.safeParse('legacy.notification.enabled').success).toBe(false);
 
     expect(DEFAULT_SYSTEM_SETTINGS['instance.name']).toBe('ABI');
@@ -41,6 +63,22 @@ describe('@abi/shared system settings and audit contracts', () => {
     });
     expect(DEFAULT_SYSTEM_SETTINGS['security.sessionTtlHours']).toBe(168);
     expect(DEFAULT_SYSTEM_SETTINGS['audit.retentionDays']).toBe(90);
+    expect(DEFAULT_SYSTEM_SETTINGS['conversation.retentionDays']).toBe(180);
+    expect(DEFAULT_SYSTEM_SETTINGS['taskEvent.retentionDays']).toBe(30);
+    expect(DEFAULT_SYSTEM_SETTINGS['modelUsage.retentionDays']).toBe(365);
+    expect(DEFAULT_SYSTEM_SETTINGS['model.defaultModelId']).toBeNull();
+    expect(DEFAULT_SYSTEM_SETTINGS['agent.maxActiveTasksPerUser']).toBe(2);
+    expect(DEFAULT_SYSTEM_SETTINGS['agent.maxActiveTasksGlobal']).toBe(8);
+    expect(DEFAULT_SYSTEM_SETTINGS['agent.taskRateLimitPerUserPerMinute']).toBe(20);
+    expect(DEFAULT_SYSTEM_SETTINGS['agent.maxModelCallsPerTask']).toBe(6);
+    expect(DEFAULT_SYSTEM_SETTINGS['agent.maxModelRetriesPerStep']).toBe(2);
+    expect(DEFAULT_SYSTEM_SETTINGS['agent.maxToolCallsPerTask']).toBe(10);
+    expect(DEFAULT_SYSTEM_SETTINGS['agent.maxInputBytes']).toBe(32_768);
+    expect(DEFAULT_SYSTEM_SETTINGS['agent.maxOutputTokens']).toBe(4096);
+    expect(DEFAULT_SYSTEM_SETTINGS['agent.taskTimeoutMs']).toBe(180_000);
+    expect(DEFAULT_SYSTEM_SETTINGS['agent.modelRequestTimeoutMs']).toBe(90_000);
+    expect(DEFAULT_SYSTEM_SETTINGS['agent.upstreamIdleTimeoutMs']).toBe(30_000);
+    expect(DEFAULT_SYSTEM_SETTINGS['agent.cancelGraceMs']).toBe(5_000);
   });
 
   it('enforces password policy bounds and audit outcome enums', () => {
@@ -82,6 +120,34 @@ describe('@abi/shared system settings and audit contracts', () => {
         version: 1,
       }).success,
     ).toBe(false);
+    expect(
+      UpdateSystemSettingItemSchema.safeParse({
+        key: 'conversation.retentionDays',
+        value: 6,
+        version: 1,
+      }).success,
+    ).toBe(false);
+    expect(
+      UpdateSystemSettingItemSchema.safeParse({
+        key: 'conversation.retentionDays',
+        value: 3651,
+        version: 1,
+      }).success,
+    ).toBe(false);
+    expect(
+      UpdateSystemSettingItemSchema.safeParse({
+        key: 'taskEvent.retentionDays',
+        value: 7,
+        version: 1,
+      }).success,
+    ).toBe(true);
+    expect(
+      UpdateSystemSettingItemSchema.safeParse({
+        key: 'modelUsage.retentionDays',
+        value: 3650,
+        version: 1,
+      }).success,
+    ).toBe(true);
 
     // Rejects missing or zero version
     expect(
@@ -228,5 +294,22 @@ describe('@abi/shared system settings and audit contracts', () => {
       deletedOperations: 4,
       deletedAccess: 7,
     });
+
+    expect(
+      DataRetentionPurgeResponseSchema.parse({
+        conversationRetentionDays: 180,
+        conversationCutoff: '2026-07-04T10:00:00.000Z',
+        deletedConversations: 2,
+        skippedActiveConversations: 1,
+        taskEventRetentionDays: 30,
+        taskEventCutoff: '2026-12-01T10:00:00.000Z',
+        deletedTaskEvents: 15,
+        modelUsageRetentionDays: 365,
+        modelUsageCutoff: '2025-12-31T10:00:00.000Z',
+        deletedModelUsage: 40,
+        rateBucketCutoff: '2026-12-31T10:00:00.000Z',
+        deletedRateBuckets: 9,
+      }).deletedConversations,
+    ).toBe(2);
   });
 });
