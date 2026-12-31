@@ -31,6 +31,7 @@ import {
 import { getActiveLocale } from '@/i18n';
 import { ApiClientError } from '@/lib/http';
 import { clearSessionAndCaches, useAuthStore } from '@/stores/auth-store';
+import { broadcastAuthIdentityChanged, broadcastAuthLogout } from '@/stores/auth-sync';
 import { useUiStore } from '@/stores/ui-store';
 import {
   PROFILE_SESSIONS_QUERY_KEY,
@@ -155,6 +156,7 @@ export function ProfileSettingsPage() {
       setNewPassword('');
       setConfirmNewPassword('');
       useAuthStore.getState().applyAuthSession(res, queryClient);
+      broadcastAuthIdentityChanged('password_change', res.user.id, res.sessionId);
       await queryClient.invalidateQueries({ queryKey: PROFILE_SESSIONS_QUERY_KEY });
     },
     onError: (err) => {
@@ -176,6 +178,7 @@ export function ProfileSettingsPage() {
           nextStatus: 'unauthenticated',
           expiredNotice: false,
         });
+        broadcastAuthLogout();
         await navigate({ to: '/login', replace: true });
         return;
       }

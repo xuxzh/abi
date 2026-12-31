@@ -53,6 +53,7 @@ import { SettingsLayout } from '@/features/shell/SettingsLayout';
 import { hasExplicitStoredLocale } from '@/i18n';
 import { configureHttpAuthHandlers } from '@/lib/http';
 import { clearSessionAndCaches, useAuthStore } from '@/stores/auth-store';
+import { broadcastAuthLogout, subscribeAuthSync } from '@/stores/auth-sync';
 import { useUiStore } from '@/stores/ui-store';
 import { useTheme } from './theme-provider';
 
@@ -74,10 +75,16 @@ function ShellLayout() {
     configureHttpAuthHandlers({
       queryClient,
       onSessionExpired: () => {
+        const hadAuthenticatedUser =
+          useAuthStore.getState().user !== null ||
+          useAuthStore.getState().status === 'authenticated';
         clearSessionAndCaches(queryClient, {
           nextStatus: 'unauthenticated',
           expiredNotice: true,
         });
+        if (hadAuthenticatedUser) {
+          broadcastAuthLogout();
+        }
       },
       onForbidden: (error) => {
         useAuthStore.getState().setForbiddenNotice(error.message);
@@ -87,6 +94,34 @@ function ShellLayout() {
     if (useAuthStore.getState().status === 'booting') {
       void initializeAuthSession(queryClient);
     }
+
+    return subscribeAuthSync((message) => {
+      if (message.type === 'logout') {
+        const state = useAuthStore.getState();
+        if (state.user !== null || state.status === 'authenticated') {
+          clearSessionAndCaches(queryClient, {
+            nextStatus: 'unauthenticated',
+            expiredNotice: false,
+          });
+        }
+        return;
+      }
+
+      if (message.type === 'identity_changed') {
+        const state = useAuthStore.getState();
+        const sameIdentity =
+          state.user !== null &&
+          state.user.id === message.userId &&
+          state.sessionId === message.sessionId;
+        if (!sameIdentity) {
+          clearSessionAndCaches(queryClient, {
+            nextStatus: 'unauthenticated',
+            expiredNotice: false,
+          });
+          void initializeAuthSession(queryClient);
+        }
+      }
+    });
   }, [queryClient]);
 
   const publicInfoQuery = useQuery({

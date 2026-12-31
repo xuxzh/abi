@@ -78,9 +78,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   applyAuthSession: (payload, queryClient) => {
     const previous = get();
     const isUserSwitch = previous.user !== null && previous.user.id !== payload.user.id;
+    const isSessionChange = previous.sessionId !== null && previous.sessionId !== payload.sessionId;
+    const isIdentityChange = isUserSwitch || isSessionChange;
     const isNewAuth = previous.user === null;
 
-    if (isUserSwitch) {
+    if (isIdentityChange) {
       void queryClient?.cancelQueries();
       queryClient?.clear();
       resetFeatureStores();
@@ -91,11 +93,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       accessToken: payload.accessToken,
       user: payload.user,
       sessionId: payload.sessionId,
-      capabilities: isUserSwitch || isNewAuth ? null : state.capabilities,
-      capabilitiesLoaded: isUserSwitch || isNewAuth ? false : state.capabilitiesLoaded,
-      forbiddenNotice: isUserSwitch || isNewAuth ? null : state.forbiddenNotice,
+      capabilities: isIdentityChange || isNewAuth ? null : state.capabilities,
+      capabilitiesLoaded: isIdentityChange || isNewAuth ? false : state.capabilitiesLoaded,
+      forbiddenNotice: isIdentityChange || isNewAuth ? null : state.forbiddenNotice,
       sessionExpiredNotice: false,
-      sessionGeneration: isUserSwitch ? state.sessionGeneration + 1 : state.sessionGeneration,
+      sessionGeneration: isIdentityChange ? state.sessionGeneration + 1 : state.sessionGeneration,
     }));
 
     if (payload.user.locale) {
