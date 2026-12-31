@@ -6,21 +6,24 @@ import { AuditModule } from '../system/audit/audit.module.js';
 import { AgentRunnerService } from './agent-runner.service.js';
 import { ConversationsController } from './conversations.controller.js';
 import { ConversationsService } from './conversations.service.js';
+import { DataRetentionController } from './data-retention.controller.js';
+import { DataRetentionService } from './data-retention.service.js';
 import { TASK_DISPATCHER, TaskAdmissionService } from './task-admission.service.js';
 import { TasksController } from './tasks.controller.js';
 
 @Module({
   imports: [DatabaseModule, IdentityModule, AuditModule, ModelsModule],
-  controllers: [ConversationsController, TasksController],
+  controllers: [ConversationsController, TasksController, DataRetentionController],
   providers: [
     ConversationsService,
     TaskAdmissionService,
     AgentRunnerService,
+    DataRetentionService,
     {
       provide: TASK_DISPATCHER,
       useValue: undefined,
     },
   ],
-  exports: [ConversationsService, TaskAdmissionService, AgentRunnerService],
+  exports: [ConversationsService, TaskAdmissionService, AgentRunnerService, DataRetentionService],
 })
 export class AgentModule {}

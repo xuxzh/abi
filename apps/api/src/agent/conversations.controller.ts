@@ -8,12 +8,15 @@ import {
   type ConversationMessagesResponse,
   type CreateConversationRequest,
   type CreateConversationResponse,
+  type DeleteConversationResponse,
   type RenameConversationRequest,
 } from '@abi/shared';
 import {
   Body,
   Controller,
+  Delete,
   Get,
+  HttpCode,
   HttpStatus,
   Inject,
   Param,
@@ -105,6 +108,50 @@ export class ConversationsController {
       auth,
       conversationId,
       body,
+      buildMutationMeta(request),
+    );
+  }
+
+  @Post(':conversationId/archive')
+  @HttpCode(HttpStatus.OK)
+  async archiveConversation(
+    @Param('conversationId', new ZodValidationPipe(ConversationIdParamSchema))
+    conversationId: string,
+    @CurrentAuth() auth: AuthContext,
+    @Req() request: Request,
+  ): Promise<ConversationDetail> {
+    return this.conversations.archiveConversation(
+      auth,
+      conversationId,
+      buildMutationMeta(request),
+    );
+  }
+
+  @Post(':conversationId/restore')
+  @HttpCode(HttpStatus.OK)
+  async restoreConversation(
+    @Param('conversationId', new ZodValidationPipe(ConversationIdParamSchema))
+    conversationId: string,
+    @CurrentAuth() auth: AuthContext,
+    @Req() request: Request,
+  ): Promise<ConversationDetail> {
+    return this.conversations.restoreConversation(
+      auth,
+      conversationId,
+      buildMutationMeta(request),
+    );
+  }
+
+  @Delete(':conversationId')
+  async deleteConversation(
+    @Param('conversationId', new ZodValidationPipe(ConversationIdParamSchema))
+    conversationId: string,
+    @CurrentAuth() auth: AuthContext,
+    @Req() request: Request,
+  ): Promise<DeleteConversationResponse> {
+    return this.conversations.deleteConversation(
+      auth,
+      conversationId,
       buildMutationMeta(request),
     );
   }
