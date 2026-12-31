@@ -8,6 +8,8 @@
     "dev": "tsx watch src/main.ts",
     "typecheck": "tsc -p tsconfig.typecheck.json --noEmit",
     "test": "vitest run",
+    "test:ai": "node --import tsx src/models/eval/cli.ts --mode=mock",
+    "test:ai:real": "node --import tsx src/models/eval/cli.ts --mode=real",
     "test:integration": "vitest run --config vitest.integration.config.ts",
     "test:dialects": "vitest run --config vitest.dialects.config.ts",
     "db:migrate": "node --env-file-if-exists=.env --env-file-if-exists=../../.env.development --import tsx src/core/database/migrate-cli.ts apply",
