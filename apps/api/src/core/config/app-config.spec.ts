@@ -61,12 +61,15 @@ describe('app-config', () => {
     expect(new URL(config.platformDbUrl).password).toBe(encodeURIComponent('p@ss:word!'));
   });
 
-  it('fails closed on missing secrets, weak JWT secret, or non-PostgreSQL URL without echoing values', () => {
+  it('fails closed on missing secrets, weak JWT secret, invalid key, or non-PostgreSQL URL without echoing values', () => {
     expect(() => loadAppConfig(baseEnv({ JWT_SECRET: 'short-secret-value' }))).toThrowError(
       /JWT_SECRET/,
     );
     expect(() => loadAppConfig(baseEnv({ JWT_SECRET: 'short-secret-value' }))).not.toThrowError(
       /short-secret-value/,
+    );
+    expect(() => loadAppConfig(baseEnv({ DATA_SOURCE_SECRET_KEY: 'not-base64-key' }))).toThrowError(
+      /DATA_SOURCE_SECRET_KEY/,
     );
     expect(() =>
       loadAppConfig(baseEnv({ PLATFORM_DB_URL: 'dm://sysdba:supersecret@127.0.0.1:5236/abi' })),
@@ -75,5 +78,61 @@ describe('app-config', () => {
       loadAppConfig(baseEnv({ PLATFORM_DB_URL: 'dm://sysdba:supersecret@127.0.0.1:5236/abi' })),
     ).not.toThrowError(/supersecret/);
     expect(() => loadDatabaseConfig({})).toThrowError(/platform database configuration/);
+  });
+
+  it('rejects external platform database hosts in production', () => {
+    expect(() =>
+      loadAppConfig(
+        baseEnv({
+          NODE_ENV: 'production',
+          PLATFORM_DB_URL: 'postgresql://abi_app:pw@db.external.example.com:5432/abi',
+        }),
+      ),
+    ).toThrowError(/embedded PostgreSQL instance/);
+    expect(() =>
+      loadAppConfig(
+        baseEnv({
+          NODE_ENV: 'production',
+          PLATFORM_DB_URL: undefined,
+          POSTGRES_HOST: 'db.external.example.com',
+          POSTGRES_DB: 'abi',
+          POSTGRES_USER: 'abi_app',
+          POSTGRES_PASSWORD: 'pw',
+        }),
+      ),
+    ).toThrowError(/embedded PostgreSQL instance/);
+    expect(() =>
+      loadDatabaseConfig({
+        NODE_ENV: 'production',
+        PLATFORM_DB_URL: 'postgresql://abi_app:pw@10.0.0.5:5432/abi',
+      }),
+    ).toThrowError(/embedded PostgreSQL instance/);
+  });
+
+  it('rejects empty or missing *_FILE secrets, invalid POSTGRES_PORT, and invalid MODEL_CONFIGURED', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'abi-config-err-'));
+    tempDirs.push(dir);
+    const emptyFile = join(dir, 'empty');
+    writeFileSync(emptyFile, '   \n');
+
+    expect(() => loadAppConfig(baseEnv({ JWT_SECRET_FILE: emptyFile }))).toThrowError(/empty/);
+    expect(() => loadAppConfig(baseEnv({ JWT_SECRET_FILE: join(dir, 'missing') }))).toThrowError(
+      /Failed to read secret file/,
+    );
+    expect(() =>
+      loadAppConfig(
+        baseEnv({
+          PLATFORM_DB_URL: undefined,
+          POSTGRES_HOST: 'postgres',
+          POSTGRES_PORT: 'not-a-port',
+          POSTGRES_DB: 'abi',
+          POSTGRES_USER: 'abi_app',
+          POSTGRES_PASSWORD: 'pw',
+        }),
+      ),
+    ).toThrowError(/POSTGRES_PORT/);
+    expect(() => loadAppConfig(baseEnv({ MODEL_CONFIGURED: 'yes' }))).toThrowError(
+      /MODEL_CONFIGURED/,
+    );
   });
 });

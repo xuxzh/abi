@@ -21,7 +21,7 @@ jobs:
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U abi_test -d abi_test"
+          --health-cmd "pg_isready -U postgres -d abi_test"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
@@ -42,6 +42,8 @@ jobs:
           psql -h 127.0.0.1 -U postgres -d abi_test -v ON_ERROR_STOP=1 \
             -c "CREATE ROLE abi_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD 'abi_app_test_password';" \
             -c "ALTER DATABASE abi_test OWNER TO abi_app;" \
+            -c "REVOKE ALL ON DATABASE abi_test FROM PUBLIC;" \
+            -c "GRANT ALL PRIVILEGES ON DATABASE abi_test TO abi_app;" \
             -c "ALTER SCHEMA public OWNER TO abi_app;"
       - name: Integration tests (PostgreSQL 18)
         env:

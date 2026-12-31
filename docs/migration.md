@@ -62,7 +62,7 @@
 
 ## 逐项迁移记录
 
-每个开始迁入的编号，都在本节按实际批次登记。参考提交固定后，原仓后续变化由维护者逐项评估。原始代码改编既要记录来源，也要保留适用的版权与许可声明。当前没有实施记录。
+每个开始迁入的编号，都在本节按实际批次登记。参考提交固定后，原仓后续变化由维护者逐项评估。原始代码改编既要记录来源，也要保留适用的版权与许可声明。
 
 | 编号与里程碑 | 实际来源完整 SHA 与路径 | 选取、重写或舍弃的行为 | ABI 落点与变更标识 | 行为证据与未覆盖项 | 权属或许可核对 |
 | --- | --- | --- | --- | --- | --- |
@@ -71,7 +71,7 @@
 | A01、A02、A03、A05（M0） | `7a490a34caf6b44fd19a038b223b702918ea1db4`：`apps/api/src/main.ts`、`apps/api/src/common/trace-store.ts`、`apps/api/src/common/request-context.ts`、`apps/api/src/config/app-config.schema.ts`、`apps/api/src/health/health.controller.ts` | 重写 NestJS 纯 ESM 最小入口、配置 Zod 校验（支持 `*_FILE`、无外部平台库或 DM/REST/MOM 开关）与 `/health`；提取 AsyncLocalStorage `traceId` / 请求对象隔离与脱敏错误过滤 | `apps/api/src/main.ts`、`apps/api/src/app.module.ts`、`apps/api/src/core/{config,http,health}/` | 单测 11/11 通过；Compose 实测 `/health` 返回 200（`model: not_configured`、`sandbox: placeholder`） | 待 M9 统一复核 |
 | A04、X03（M0） | `7a490a34caf6b44fd19a038b223b702918ea1db4`：`apps/api/src/database/orm/platform-orm-data-source.ts`、`apps/api/src/database/migrations/postgres-migration-lock.ts` | 重写极简 PG 18 迁移执行器（`pg` + 独立建议锁 `0x41424901` + `abi_schema_migrations` 账本 + 单文件单事务 + SHA-256 校验和，仅 `status`/`apply`）与 `0001_init.sql`；舍弃 `typeorm-dm`、`adopt`、`frozen-manifest`、Prisma 校验和与 `pgcrypto` | `apps/api/src/core/database/`、`apps/api/src/core/database/migrations/0001_init.sql` | 真实 PG 18 集成测试 3/3 通过（幂等、非超管、建议锁并发互斥、回滚与篡改拒绝） | 原创重写，待 M9 统一复核 |
 | W01、W07、W09、X02（M0） | `7a490a34caf6b44fd19a038b223b702918ea1db4`：`packages/design-tokens/tokens.css`、`apps/web/src/features/theme/theme-provider.tsx` | 重写 React 19 + Vite 8 + Tailwind v4 最小诊断页与 HTTP 客户端；设计变量直接迁入 `apps/web/src/index.css`（取消独立 design-tokens 包）；复用 `ThemeProvider` 行为并改键名为 `abi-theme` | `apps/web/src/main.tsx`、`apps/web/src/index.css`、`apps/web/src/app/`、`apps/web/src/lib/http.ts` | 单测 1/1、Vite 8 构建（307.68 kB JS / 11.88 kB CSS）与 Playwright 实测通过 | 待 M9 统一复核 |
-| X04、X08、X09、X11（M0） | `7a490a34caf6b44fd19a038b223b702918ea1db4`：`docker-compose.yml`、`Dockerfile.api`、`Dockerfile.web`、`deploy/postgres/01-harden-app-role.sh`、`deploy/nginx/` | 重写 3 常驻（`postgres`、`api`、`web`）+ 2 一次性（`init`、`migrate`）Compose 拓扑；采用 named volumes + 分层权限密钥文件（`abi_secrets_db`/`abi_secrets_app`）；PG 18 保留 `postgres` 为引导超管并创建独立最小权限 `abi_app`；Nginx 合并主站 + API/SSE 代理 + 独立沙箱占位端口（8481）；M0 API 镜像暂不装 Chromium/中文字体；新增最小 Playwright smoke | `docker-compose.yml`、`docker-compose.dev.yml`、`Dockerfile.api`、`Dockerfile.web`、`deploy/init/init-secrets.sh`、`deploy/postgres/01-harden-app-role.sh`、`deploy/nginx/default.conf.template`、`apps/e2e/` | Compose 冷启动/重启幂等/迁移失败阻断/密钥隔离/角色权限/沙箱 503 隔离全部实测通过；Playwright smoke 1/1 通过；双架构 Linux 镜像构建留待 M9 | 原创重写，待 M9 统一复核 |
+| X04、X08、X09、X11（M0） | `7a490a34caf6b44fd19a038b223b702918ea1db4`：`docker-compose.yml`、`Dockerfile.api`、`Dockerfile.web`、`deploy/postgres/01-harden-app-role.sh`、`deploy/nginx/` | 重写 3 常驻（`postgres`、`api`、`web`）+ 2 一次性（`init`、`migrate`）Compose 拓扑；采用 named volumes + 分层权限密钥文件（`abi_secrets_db`/`abi_secrets_app`）；PG 18 保留 `postgres` 为引导超管并创建独立最小权限 `abi_app`；Nginx 合并主站 + API/SSE 代理 + 独立沙箱占位端口（8481）；M0 API 镜像暂不装 Chromium/中文字体；新增最小 Playwright smoke | `docker-compose.yml`、`docker-compose.dev.yml`、`Dockerfile.api`、`Dockerfile.web`、`deploy/init/init-secrets.sh`、`deploy/postgres/01-harden-app-role.sh`、`deploy/nginx/default.conf`、`apps/e2e/` | Compose 冷启动/重启幂等/迁移失败阻断/密钥隔离/角色权限/沙箱 503 隔离全部实测通过；Playwright smoke 1/1 通过；双架构 Linux 镜像构建留待 M9 | 原创重写，待 M9 统一复核 |
 
 ## 后端　apps/api/src
 

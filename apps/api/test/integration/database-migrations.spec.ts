@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,18 +13,44 @@ import {
 import { PlatformDatabaseService } from '../../src/core/database/platform-database.service.js';
 
 const { Pool } = pg;
-const TEST_DB_URL =
-  process.env.ABI_TEST_DB_URL ?? 'postgresql://abi_dev:abi_dev_local_password@127.0.0.1:55400/abi_dev';
-const MIGRATIONS_DIR = resolve(
-  dirname(fileURLToPath(import.meta.url)),
-  '../../src/core/database/migrations',
-);
+const TEST_DB_URL = process.env.ABI_TEST_DB_URL?.trim();
+if (!TEST_DB_URL) {
+  throw new Error(
+    'ABI_TEST_DB_URL must be explicitly set to an isolated PostgreSQL 18 test database (never falls back to abi_dev).',
+  );
+}
+const DB_URL: string = TEST_DB_URL;
+
+const API_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const MIGRATIONS_DIR = resolve(API_ROOT, 'src/core/database/migrations');
+
+function runMigrateCli(args: string[]): Promise<{ code: number | null; stderr: string }> {
+  const distCli = resolve(API_ROOT, 'dist/core/database/migrate-cli.js');
+  const command = existsSync(distCli) ? process.execPath : 'pnpm';
+  const cmdArgs = existsSync(distCli)
+    ? [distCli, ...args]
+    : ['exec', 'tsx', 'src/core/database/migrate-cli.ts', ...args];
+
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn(command, cmdArgs, {
+      cwd: API_ROOT,
+      env: { ...process.env, NODE_ENV: 'test', PLATFORM_DB_URL: DB_URL },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stderr = '';
+    child.stderr.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString('utf8');
+    });
+    child.on('error', reject);
+    child.on('exit', (code) => resolvePromise({ code, stderr }));
+  });
+}
 
 describe('PostgreSQL 18 platform database & migrations', () => {
   let pool: pg.Pool;
 
   beforeAll(() => {
-    pool = new Pool({ connectionString: TEST_DB_URL, max: 6 });
+    pool = new Pool({ connectionString: DB_URL, max: 6 });
   });
 
   afterAll(async () => {
@@ -55,15 +82,16 @@ describe('PostgreSQL 18 platform database & migrations', () => {
       rolcreaterole: false,
     });
 
+    const storageDir = mkdtempSync(join(tmpdir(), 'abi-int-storage-'));
     const dbService = new PlatformDatabaseService({
       nodeEnv: 'test',
       port: 3400,
       host: '127.0.0.1',
-      platformDbUrl: TEST_DB_URL,
+      platformDbUrl: DB_URL,
       platformDbPoolMax: 4,
       jwtSecret: 'x'.repeat(32),
       dataSourceSecretKey: Buffer.alloc(32, 2).toString('base64'),
-      storagePath: '/tmp/abi-int-test-storage',
+      storagePath: storageDir,
       sandboxStatus: 'placeholder',
       modelConfigured: false,
     });
@@ -73,6 +101,23 @@ describe('PostgreSQL 18 platform database & migrations', () => {
       expect(ping).toEqual({ ok: true, majorVersion: 18 });
     } finally {
       await dbService.onModuleDestroy();
+      rmSync(storageDir, { recursive: true, force: true });
+    }
+  });
+
+  it('serializes two concurrent migrate-cli OS processes with advisory lock', async () => {
+    await pool.query('DROP TABLE IF EXISTS abi_schema_migrations');
+    try {
+      const [a, b] = await Promise.all([runMigrateCli(['apply']), runMigrateCli(['apply'])]);
+      expect(a.code).toBe(0);
+      expect(b.code).toBe(0);
+
+      const status = await getMigrationStatus(pool, MIGRATIONS_DIR);
+      expect(status.applied).toHaveLength(1);
+      expect(status.pending).toEqual([]);
+      expect(status.mismatches).toEqual([]);
+    } finally {
+      await applyMigrations(pool, MIGRATIONS_DIR);
     }
   });
 
@@ -84,8 +129,8 @@ describe('PostgreSQL 18 platform database & migrations', () => {
         join(tempDir, '0001_init.sql'),
         `CREATE TABLE ${tableName} (id INT PRIMARY KEY);\nSELECT pg_sleep(0.3);\nINSERT INTO ${tableName} (id) VALUES (1);`,
       );
-      const poolA = new Pool({ connectionString: TEST_DB_URL, max: 2 });
-      const poolB = new Pool({ connectionString: TEST_DB_URL, max: 2 });
+      const poolA = new Pool({ connectionString: DB_URL, max: 2 });
+      const poolB = new Pool({ connectionString: DB_URL, max: 2 });
       try {
         await pool.query('DROP TABLE IF EXISTS abi_schema_migrations');
         const [a, b] = await Promise.all([

@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { z } from 'zod';
 
 const BASE64_32_BYTES_LABEL = 'must be a base64-encoded 32-byte key';
+const BUILTIN_PRODUCTION_DB_HOSTS = new Set(['postgres']);
 
 function readEnvOrFile(
   env: NodeJS.ProcessEnv,
@@ -10,11 +11,16 @@ function readEnvOrFile(
 ): string | undefined {
   const filePath = env[fileKey]?.trim();
   if (filePath) {
+    let content: string;
     try {
-      return readFileSync(filePath, 'utf8').trim();
+      content = readFileSync(filePath, 'utf8').trim();
     } catch {
       throw new Error(`Failed to read secret file referenced by ${fileKey}`);
     }
+    if (content.length === 0) {
+      throw new Error(`Secret file referenced by ${fileKey} is empty`);
+    }
+    return content;
   }
   const direct = env[key];
   if (direct === undefined) return undefined;
@@ -42,26 +48,57 @@ const PostgresUrlSchema = z.string().superRefine((value, ctx) => {
   }
 });
 
+const BooleanFlagSchema = z
+  .preprocess((value) => {
+    if (value === undefined || typeof value === 'boolean') return value;
+    if (typeof value === 'string') {
+      const normalized = value.trim().toLowerCase();
+      if (normalized === '') return undefined;
+      if (normalized === 'true') return true;
+      if (normalized === 'false') return false;
+    }
+    return value;
+  }, z.boolean())
+  .default(false);
+
+const PoolMaxSchema = z.coerce.number().int().min(1).max(100).default(10);
+
+function validateProductionBuiltinDbHost(
+  nodeEnv: 'development' | 'test' | 'production',
+  dbUrl: string,
+): string | undefined {
+  if (nodeEnv !== 'production') return undefined;
+  const parsed = new URL(dbUrl);
+  if (!BUILTIN_PRODUCTION_DB_HOSTS.has(parsed.hostname.toLowerCase())) {
+    return 'production platform database must use the embedded PostgreSQL instance';
+  }
+  return undefined;
+}
+
 const RawConfigSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
     PORT: z.coerce.number().int().min(1).max(65535).default(3400),
     HOST: z.string().min(1).default('127.0.0.1'),
     PLATFORM_DB_URL: PostgresUrlSchema,
-    PLATFORM_DB_POOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
+    PLATFORM_DB_POOL_MAX: PoolMaxSchema,
     JWT_SECRET: z.string().min(32, 'must be at least 32 characters'),
     DATA_SOURCE_SECRET_KEY: Base64Key32Schema,
     STORAGE_PATH: z.string().min(1).default('./storage'),
     SANDBOX_STATUS: z.enum(['placeholder', 'ok']).default('placeholder'),
-    MODEL_CONFIGURED: z
-      .preprocess((value) => {
-        if (typeof value === 'boolean') return value;
-        if (typeof value === 'string') return value.trim().toLowerCase() === 'true';
-        return false;
-      }, z.boolean())
-      .default(false),
+    MODEL_CONFIGURED: BooleanFlagSchema,
   })
-  .strict();
+  .strict()
+  .superRefine((data, ctx) => {
+    const hostError = validateProductionBuiltinDbHost(data.NODE_ENV, data.PLATFORM_DB_URL);
+    if (hostError) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['PLATFORM_DB_URL'],
+        message: hostError,
+      });
+    }
+  });
 
 export interface AppConfig {
   readonly nodeEnv: 'development' | 'test' | 'production';
@@ -78,14 +115,35 @@ export interface AppConfig {
 
 export const APP_CONFIG = Symbol('APP_CONFIG');
 
+function parsePostgresPort(raw: string | undefined): string {
+  const trimmed = raw?.trim();
+  if (!trimmed) return '5432';
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error('Invalid platform database configuration: POSTGRES_PORT must be an integer between 1 and 65535');
+  }
+  const num = Number(trimmed);
+  if (num < 1 || num > 65535) {
+    throw new Error('Invalid platform database configuration: POSTGRES_PORT must be an integer between 1 and 65535');
+  }
+  return String(num);
+}
+
 function resolvePlatformDbUrl(env: NodeJS.ProcessEnv): string | undefined {
   const host = env.POSTGRES_HOST?.trim();
   const db = env.POSTGRES_DB?.trim();
   const user = env.POSTGRES_USER?.trim();
-  const password = readEnvOrFile(env, 'POSTGRES_PASSWORD');
+  const hasPasswordInput =
+    Boolean(env.POSTGRES_PASSWORD_FILE?.trim()) || env.POSTGRES_PASSWORD !== undefined;
+  const hasAnyDiscrete = Boolean(host || db || user || env.POSTGRES_PORT?.trim() || hasPasswordInput);
 
-  if (host && db && user && password) {
-    const port = env.POSTGRES_PORT?.trim() || '5432';
+  if (hasAnyDiscrete) {
+    const password = readEnvOrFile(env, 'POSTGRES_PASSWORD');
+    if (!host || !db || !user || !password) {
+      throw new Error(
+        'Invalid platform database configuration: POSTGRES_HOST, POSTGRES_DB, POSTGRES_USER, and POSTGRES_PASSWORD(_FILE) must all be provided',
+      );
+    }
+    const port = parsePostgresPort(env.POSTGRES_PORT);
     const url = new URL('postgresql://localhost');
     url.hostname = host;
     url.port = port;
@@ -137,17 +195,28 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
 
 export function loadDatabaseConfig(env: NodeJS.ProcessEnv = process.env): {
   readonly platformDbUrl: string;
-  readonly poolMax: number;
 } {
+  const nodeEnvResult = z
+    .enum(['development', 'test', 'production'])
+    .default('development')
+    .safeParse(env.NODE_ENV);
+  if (!nodeEnvResult.success) {
+    throw new Error('Invalid platform database configuration: NODE_ENV is invalid');
+  }
+
   const url = resolvePlatformDbUrl(env);
   const parsed = PostgresUrlSchema.safeParse(url);
   if (!parsed.success) {
     const summary = parsed.error.issues.map((issue) => issue.message).join('; ');
     throw new Error(`Invalid platform database configuration: ${summary}`);
   }
-  const poolMaxParsed = z.coerce.number().int().min(1).max(100).default(10).safeParse(env.PLATFORM_DB_POOL_MAX);
+
+  const hostError = validateProductionBuiltinDbHost(nodeEnvResult.data, parsed.data);
+  if (hostError) {
+    throw new Error(`Invalid platform database configuration: ${hostError}`);
+  }
+
   return {
     platformDbUrl: parsed.data,
-    poolMax: poolMaxParsed.success ? poolMaxParsed.data : 10,
   };
 }

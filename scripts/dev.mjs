@@ -19,7 +19,7 @@ function ensureDevEnv() {
       `PLATFORM_DB_URL=${DEFAULT_DB_URL}`,
       `JWT_SECRET=${randomBytes(32).toString('hex')}`,
       `DATA_SOURCE_SECRET_KEY=${randomBytes(32).toString('base64')}`,
-      `STORAGE_PATH=./storage`,
+      `STORAGE_PATH=${resolve(ROOT, 'storage')}`,
       '',
     ].join('\n');
     writeFileSync(ENV_FILE, content, { mode: 0o600 });
@@ -57,13 +57,25 @@ function main() {
   process.stdout.write('[dev] applying database migrations...\n');
   runSync('pnpm', ['--filter', '@abi/api', 'db:migrate'], childEnv);
 
+  const detached = process.platform !== 'win32';
   const children = [
-    spawn('pnpm', ['--filter', '@abi/shared', 'dev'], { cwd: ROOT, env: childEnv, stdio: 'inherit' }),
-    spawn('pnpm', ['--filter', '@abi/api', 'dev'], { cwd: ROOT, env: childEnv, stdio: 'inherit' }),
+    spawn('pnpm', ['--filter', '@abi/shared', 'dev'], {
+      cwd: ROOT,
+      env: childEnv,
+      stdio: 'inherit',
+      detached,
+    }),
+    spawn('pnpm', ['--filter', '@abi/api', 'dev'], {
+      cwd: ROOT,
+      env: childEnv,
+      stdio: 'inherit',
+      detached,
+    }),
     spawn('pnpm', ['--filter', '@abi/web', 'dev'], {
       cwd: ROOT,
       env: { ...childEnv, VITE_API_PROXY_TARGET: `http://127.0.0.1:${devEnv.PORT ?? '3400'}` },
       stdio: 'inherit',
+      detached,
     }),
   ];
 
@@ -72,9 +84,18 @@ function main() {
     if (shuttingDown) return;
     shuttingDown = true;
     for (const child of children) {
-      if (!child.killed) child.kill(signal);
+      if (child.exitCode !== null || child.signalCode !== null || !child.pid) continue;
+      try {
+        if (detached) {
+          process.kill(-child.pid, signal);
+        } else {
+          child.kill(signal);
+        }
+      } catch {
+        // Child group may have already exited.
+      }
     }
-    setTimeout(() => process.exit(0), 2000).unref();
+    setTimeout(() => process.exit(process.exitCode ?? 0), 2000).unref();
   };
 
   process.on('SIGINT', () => shutdown('SIGINT'));

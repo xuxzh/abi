@@ -17,12 +17,12 @@ else
   exit 1
 fi
 
-psql -v ON_ERROR_STOP=1 \
+PGAPP_PASSWORD="$app_password" psql -v ON_ERROR_STOP=1 \
   --username "$POSTGRES_USER" \
   --dbname "$POSTGRES_DB" \
   -v app_user="$app_user" \
-  -v app_db="$app_db" \
-  -v app_password="$app_password" <<'SQL'
+  -v app_db="$app_db" <<'SQL'
+\getenv app_password PGAPP_PASSWORD
 SELECT format(
   'CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD %L',
   :'app_user',

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { HealthResponse } from '@abi/shared';
+import type { HealthCheckStatus, HealthResponse } from '@abi/shared';
 import { fetchHealth } from '@/lib/http';
 import { useTheme } from './theme-provider';
 
@@ -8,7 +8,7 @@ type LoadState =
   | { kind: 'loaded'; data: HealthResponse }
   | { kind: 'error'; message: string };
 
-const STATUS_LABEL: Record<string, string> = {
+const STATUS_LABEL: Record<HealthCheckStatus, string> = {
   ok: '就绪',
   failed: '异常',
   not_configured: '未配置',
@@ -16,7 +16,7 @@ const STATUS_LABEL: Record<string, string> = {
 };
 
 export function App() {
-  const { theme, setTheme } = useTheme();
+  const { resolvedTheme, setTheme } = useTheme();
   const [state, setState] = useState<LoadState>({ kind: 'loading' });
 
   useEffect(() => {
@@ -31,7 +31,7 @@ export function App() {
     return () => controller.abort();
   }, []);
 
-  const nextTheme = theme === 'dark' ? 'light' : 'dark';
+  const nextTheme = resolvedTheme === 'dark' ? 'light' : 'dark';
 
   return (
     <main className="min-h-screen bg-background text-foreground flex items-center justify-center p-6">
@@ -48,7 +48,7 @@ export function App() {
             onClick={() => setTheme(nextTheme)}
             className="px-3 py-1.5 text-sm border border-border rounded-sm bg-secondary hover:bg-accent hover:text-accent-foreground transition-colors"
           >
-            {theme === 'dark' ? '切换浅色' : '切换深色'}
+            {resolvedTheme === 'dark' ? '切换浅色' : '切换深色'}
           </button>
         </header>
 
@@ -102,11 +102,11 @@ export function App() {
   );
 }
 
-function StatusRow({ label, value }: { label: string; value: string | undefined }) {
+function StatusRow({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex items-center justify-between px-3 py-2 text-sm">
       <dt className="text-muted-foreground">{label}</dt>
-      <dd className="font-medium">{value ?? '未知'}</dd>
+      <dd className="font-medium">{value}</dd>
     </div>
   );
 }

@@ -1,6 +1,11 @@
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import {
+  POSTGRES_PLATFORM_MAJOR_VERSION,
+  isExpectedPostgresPlatformMajor,
+  parsePostgresMajorVersion,
+} from '@abi/shared';
 import type pg from 'pg';
 
 export const ABI_MIGRATION_ADVISORY_LOCK_KEY = 0x41424901;
@@ -55,7 +60,7 @@ export function computeMigrationChecksum(sql: string): string {
 export function loadMigrationFiles(migrationsDir: string): MigrationFile[] {
   const entries = readdirSync(migrationsDir)
     .filter((entry) => entry.endsWith('.sql'))
-    .sort((a, b) => a.localeCompare(b));
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
   const seenVersions = new Set<string>();
   const files: MigrationFile[] = [];
@@ -68,11 +73,12 @@ export function loadMigrationFiles(migrationsDir: string): MigrationFile[] {
       );
     }
     const version = match[1];
+    const normalizedVersion = BigInt(version).toString();
     const name = match[2];
-    if (seenVersions.has(version)) {
+    if (seenVersions.has(normalizedVersion)) {
       throw new MigrationIntegrityError(`Duplicate migration version "${version}"`);
     }
-    seenVersions.add(version);
+    seenVersions.add(normalizedVersion);
     const sql = readFileSync(resolve(migrationsDir, filename), 'utf8');
     files.push({
       version,
@@ -84,6 +90,20 @@ export function loadMigrationFiles(migrationsDir: string): MigrationFile[] {
   }
 
   return files;
+}
+
+export async function assertExpectedPostgresMajor(
+  client: Pick<pg.PoolClient, 'query'>,
+): Promise<number> {
+  const result = await client.query<{ server_version: string }>('SHOW server_version');
+  const version = result.rows[0]?.server_version ?? '';
+  const major = parsePostgresMajorVersion(version);
+  if (!isExpectedPostgresPlatformMajor(version)) {
+    throw new MigrationIntegrityError(
+      `Unsupported platform database version "${version || 'unknown'}"; PostgreSQL ${POSTGRES_PLATFORM_MAJOR_VERSION} is required`,
+    );
+  }
+  return major ?? POSTGRES_PLATFORM_MAJOR_VERSION;
 }
 
 async function ensureLedger(client: pg.PoolClient): Promise<void> {
@@ -99,7 +119,8 @@ async function ensureLedger(client: pg.PoolClient): Promise<void> {
 
 async function ledgerExists(client: pg.PoolClient): Promise<boolean> {
   const res = await client.query<{ exists: boolean }>(
-    `SELECT to_regclass('public.${LEDGER_TABLE}') IS NOT NULL AS exists`,
+    'SELECT to_regclass($1) IS NOT NULL AS exists',
+    [LEDGER_TABLE],
   );
   return res.rows[0]?.exists === true;
 }
@@ -169,6 +190,7 @@ export async function getMigrationStatus(
   const files = loadMigrationFiles(migrationsDir);
   const client = await pool.connect();
   try {
+    await assertExpectedPostgresMajor(client);
     const exists = await ledgerExists(client);
     const applied = exists ? await readApplied(client) : [];
     return diffMigrations(files, applied);
@@ -189,6 +211,7 @@ export async function applyMigrations(
   let lockHeld = false;
 
   try {
+    await assertExpectedPostgresMajor(lockClient);
     await acquireAdvisoryLock(lockClient, lockWaitMs, pollIntervalMs);
     lockHeld = true;
 

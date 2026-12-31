@@ -1,5 +1,6 @@
 import type { HealthResponse } from '@abi/shared';
-import { accessSync, constants, mkdirSync } from 'node:fs';
+import { constants } from 'node:fs';
+import { access, mkdir } from 'node:fs/promises';
 import { Controller, Get, HttpStatus, Inject, Res, SetMetadata } from '@nestjs/common';
 import type { Response } from 'express';
 import { APP_CONFIG, type AppConfig } from '../config/app-config.js';
@@ -17,7 +18,7 @@ export class HealthController {
   @SetMetadata(RAW_RESPONSE_KEY, true)
   async check(@Res({ passthrough: true }) res: Response): Promise<HealthResponse> {
     const dbPing = await this.database.ping();
-    const storageOk = this.checkStorage();
+    const storageOk = await this.checkStorage();
 
     const payload: HealthResponse = {
       status: dbPing.ok && storageOk ? 'ok' : 'degraded',
@@ -41,10 +42,10 @@ export class HealthController {
     return payload;
   }
 
-  private checkStorage(): boolean {
+  private async checkStorage(): Promise<boolean> {
     try {
-      mkdirSync(this.config.storagePath, { recursive: true });
-      accessSync(this.config.storagePath, constants.W_OK);
+      await mkdir(this.config.storagePath, { recursive: true });
+      await access(this.config.storagePath, constants.W_OK);
       return true;
     } catch {
       return false;

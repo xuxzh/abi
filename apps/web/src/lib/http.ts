@@ -18,13 +18,21 @@ export class ApiClientError extends Error {
   }
 }
 
+async function readJsonBody(response: Response): Promise<unknown> {
+  try {
+    return await response.json();
+  } catch {
+    throw new ApiClientError(`Invalid JSON response (status ${response.status})`, response.status);
+  }
+}
+
 export async function fetchHealth(signal?: AbortSignal): Promise<HealthResponse> {
   const response = await fetch('/health', {
     method: 'GET',
     headers: { Accept: 'application/json' },
     signal,
   });
-  const body: unknown = await response.json();
+  const body = await readJsonBody(response);
   const parsed = HealthResponseSchema.safeParse(body);
   if (!parsed.success) {
     throw new ApiClientError('Invalid health response payload', response.status);
@@ -44,7 +52,7 @@ export async function fetchApiData<T extends z.ZodTypeAny>(
       ...(init?.headers ?? {}),
     },
   });
-  const body: unknown = await response.json();
+  const body = await readJsonBody(response);
   if (!response.ok) {
     const err = ApiErrorEnvelopeSchema.safeParse(body);
     if (err.success) {
@@ -52,6 +60,9 @@ export async function fetchApiData<T extends z.ZodTypeAny>(
     }
     throw new ApiClientError(`Request failed with status ${response.status}`, response.status);
   }
-  const envelope = apiSuccessEnvelopeSchema(dataSchema).parse(body) as { data: z.infer<T> };
-  return envelope.data;
+  const envelope = apiSuccessEnvelopeSchema(dataSchema).safeParse(body);
+  if (!envelope.success) {
+    throw new ApiClientError('Invalid API response envelope', response.status);
+  }
+  return (envelope.data as { data: z.infer<T> }).data;
 }

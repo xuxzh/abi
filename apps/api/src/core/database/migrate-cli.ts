@@ -2,6 +2,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { loadDatabaseConfig } from '../config/app-config.js';
+import { redactSensitiveText } from '../http/api-exception.filter.js';
 import { applyMigrations, getMigrationStatus } from './migration-runner.js';
 
 const { Pool } = pg;
@@ -45,6 +46,6 @@ async function run(): Promise<void> {
 
 run().catch((error: unknown) => {
   const message = error instanceof Error ? error.message : 'Unknown migration failure';
-  process.stderr.write(`[db-migrate] ${message}\n`);
+  process.stderr.write(`[db-migrate] ${redactSensitiveText(message)}\n`);
   process.exit(1);
 });

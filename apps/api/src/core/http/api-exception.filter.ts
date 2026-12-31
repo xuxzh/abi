@@ -1,9 +1,16 @@
-import type { ApiErrorCode, ApiErrorEnvelope, FieldError } from '@abi/shared';
+import {
+  ApiErrorCodeSchema,
+  FieldErrorSchema,
+  type ApiErrorCode,
+  type ApiErrorEnvelope,
+  type FieldError,
+} from '@abi/shared';
 import {
   ArgumentsHost,
   Catch,
   HttpException,
   HttpStatus,
+  Logger,
   type ExceptionFilter,
 } from '@nestjs/common';
 import type { Response } from 'express';
@@ -11,8 +18,12 @@ import { currentTraceId } from './request-context.js';
 
 export function redactSensitiveText(input: string): string {
   return input
-    .replace(/postgres(?:ql)?:\/\/[^\s"'<>]+/gi, '[REDACTED_DB_URL]')
-    .replace(/(password|secret|token|key)\s*[:=]\s*[^\s,;]+/gi, '$1=[REDACTED]');
+    .replace(/\b(?:postgres(?:ql)?|mysql|mssql|sqlserver|dm|oracle):\/\/[^\s"'<>]+/gi, '[REDACTED_DB_URL]')
+    .replace(/\bBearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]')
+    .replace(
+      /(password|secret|token|key)\s*([:=])\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi,
+      '$1$2[REDACTED]',
+    );
 }
 
 function mapStatusToErrorCode(status: number): ApiErrorCode {
@@ -36,6 +47,8 @@ function mapStatusToErrorCode(status: number): ApiErrorCode {
 
 @Catch()
 export class ApiExceptionFilter implements ExceptionFilter {
+  private readonly logger = new Logger(ApiExceptionFilter.name);
+
   catch(exception: unknown, host: ArgumentsHost): void {
     const response = host.switchToHttp().getResponse<Response>();
     const traceId = currentTraceId();
@@ -54,21 +67,28 @@ export class ApiExceptionFilter implements ExceptionFilter {
         message = redactSensitiveText(body);
       } else if (body && typeof body === 'object') {
         const record = body as Record<string, unknown>;
-        if (typeof record.errorCode === 'string') {
-          errorCode = record.errorCode as ApiErrorCode;
+        const parsedCode = ApiErrorCodeSchema.safeParse(record.errorCode);
+        if (parsedCode.success) {
+          errorCode = parsedCode.data;
         }
         if (typeof record.message === 'string') {
           message = redactSensitiveText(record.message);
         } else if (Array.isArray(record.message)) {
           message = redactSensitiveText(record.message.join('; '));
         }
-        if (Array.isArray(record.errors)) {
-          errors = record.errors as FieldError[];
+        const parsedErrors = FieldErrorSchema.array().safeParse(record.errors);
+        if (parsedErrors.success) {
+          errors = parsedErrors.data.map((err) => ({
+            ...err,
+            message: redactSensitiveText(err.message),
+          }));
         }
       }
     } else if (exception instanceof Error) {
       // Never leak raw unexpected error messages (which may hold connection details) to clients.
-      console.error(`[api] unhandled error (traceId=${traceId ?? 'none'}):`, redactSensitiveText(exception.message));
+      this.logger.error(
+        `Unhandled error (traceId=${traceId ?? 'none'}): ${redactSensitiveText(exception.message)}`,
+      );
     }
 
     const payload: ApiErrorEnvelope = {
