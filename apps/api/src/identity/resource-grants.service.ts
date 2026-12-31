@@ -16,10 +16,11 @@ import { ConflictException, Inject, Injectable, NotFoundException } from '@nestj
 import type { EntityManager } from 'typeorm';
 import { CLOCK, type Clock } from '../core/clock/clock.js';
 import { ResourceGrantEntity } from '../core/database/entities/resource-grant.entity.js';
+import { isPgUniqueViolation, toIsoString } from '../core/database/pg-helpers.js';
 import { PlatformDatabaseService } from '../core/database/platform-database.service.js';
+import type { MutationAuditMeta } from '../core/http/mutation-meta.js';
 import { AuditWriteService } from '../system/audit/audit-write.service.js';
 import type { AuthContext } from './auth-context.js';
-import type { RoleMutationAuditMeta } from './roles.service.js';
 
 interface ResourceGrantRow {
   id: string;
@@ -51,10 +52,6 @@ interface UserSubjectRow {
   status: UserStatus;
 }
 
-function toIsoString(value: Date | string): string {
-  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
-}
-
 function mapGrantRow(row: ResourceGrantRow): ResourceGrantItem {
   const revokedAt = row.revoked_at ? toIsoString(row.revoked_at) : null;
   return {
@@ -73,12 +70,6 @@ function mapGrantRow(row: ResourceGrantRow): ResourceGrantItem {
     revokedBy: row.revoked_by,
     revokeReason: row.revoke_reason,
   };
-}
-
-function isPgUniqueViolation(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return false;
-  const record = error as { code?: unknown; driverError?: { code?: unknown } };
-  return record.code === '23505' || record.driverError?.code === '23505';
 }
 
 const ENRICHED_GRANT_SELECT = `
@@ -214,7 +205,7 @@ export class ResourceGrantsService {
   async createGrant(
     input: CreateResourceGrantRequest,
     actor: AuthContext,
-    meta: RoleMutationAuditMeta,
+    meta: MutationAuditMeta,
   ): Promise<ResourceGrantItem> {
     const now = this.clock.now();
     const resourceId = input.resourceId ?? null;
@@ -307,7 +298,7 @@ export class ResourceGrantsService {
     grantId: string,
     input: RevokeResourceGrantRequest,
     actor: AuthContext,
-    meta: RoleMutationAuditMeta,
+    meta: MutationAuditMeta,
   ): Promise<ResourceGrantItem> {
     const now = this.clock.now();
     const revokeReason = input.reason && input.reason.length > 0 ? input.reason : null;

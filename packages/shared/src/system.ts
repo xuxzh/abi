@@ -166,6 +166,7 @@ export const PublicSystemInfoSchema = z
   .object({
     instanceName: SystemSettingValueSchemas['instance.name'],
     defaultLocale: SystemSettingValueSchemas['instance.defaultLocale'],
+    passwordPolicy: PasswordPolicySchema,
   })
   .strict();
 export type PublicSystemInfo = z.infer<typeof PublicSystemInfoSchema>;

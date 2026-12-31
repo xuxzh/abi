@@ -29,8 +29,6 @@ import {
 } from './forbidden-audit.hook.js';
 import { currentLocale, currentTraceId } from './request-context.js';
 
-export { redactSensitiveText };
-
 const DEFAULT_NEST_MESSAGES = new Set([
   'Bad Request',
   'Unauthorized',

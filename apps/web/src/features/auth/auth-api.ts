@@ -15,6 +15,7 @@ import {
 import type { QueryClient } from '@tanstack/react-query';
 import { fetchApiData, refreshSessionSingleFlight } from '@/lib/http';
 import { clearSessionAndCaches, useAuthStore } from '@/stores/auth-store';
+import { useUiStore } from '@/stores/ui-store';
 
 export const NAV_CAPABILITIES_QUERY_KEY = ['nav', 'capabilities'] as const;
 
@@ -141,5 +142,6 @@ export async function performLogout(queryClient?: QueryClient): Promise<void> {
     // Always clear client session and caches even if the server session was already revoked.
   } finally {
     clearSessionAndCaches(queryClient, { nextStatus: 'unauthenticated', expiredNotice: false });
+    await useUiStore.getState().resetLocaleToDefault();
   }
 }

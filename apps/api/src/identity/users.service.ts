@@ -21,12 +21,17 @@ import {
 import type { EntityManager } from 'typeorm';
 import { CLOCK, type Clock } from '../core/clock/clock.js';
 import { UserEntity } from '../core/database/entities/user.entity.js';
+import {
+  escapeLikePattern,
+  isPgUniqueViolation,
+  toIsoString,
+} from '../core/database/pg-helpers.js';
 import { PlatformDatabaseService } from '../core/database/platform-database.service.js';
+import type { MutationAuditMeta } from '../core/http/mutation-meta.js';
 import { AuditWriteService } from '../system/audit/audit-write.service.js';
 import type { AuthContext } from './auth-context.js';
 import { AuthorizationService } from './authorization.service.js';
 import { PasswordService } from './password.service.js';
-import type { RoleMutationAuditMeta } from './roles.service.js';
 import { SessionService } from './session.service.js';
 
 interface UserRow {
@@ -53,20 +58,6 @@ interface RoleIdCodeRow {
   code: string;
   name: string;
   is_builtin: boolean;
-}
-
-function toIsoString(value: Date | string): string {
-  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
-}
-
-function escapeIlikePattern(raw: string): string {
-  return raw.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_');
-}
-
-function isPgUniqueViolation(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return false;
-  const candidate = error as { code?: unknown; driverError?: { code?: unknown } };
-  return candidate.code === '23505' || candidate.driverError?.code === '23505';
 }
 
 @Injectable()
@@ -110,7 +101,7 @@ export class UsersService {
     const params: unknown[] = [];
 
     if (query.keyword) {
-      params.push(`%${escapeIlikePattern(query.keyword)}%`);
+      params.push(`%${escapeLikePattern(query.keyword)}%`);
       const idx = params.length;
       conditions.push(
         `(u.username ILIKE $${idx} ESCAPE '\\' OR u.display_name ILIKE $${idx} ESCAPE '\\' OR COALESCE(u.email, '') ILIKE $${idx} ESCAPE '\\')`,
@@ -159,7 +150,7 @@ export class UsersService {
   async createUser(
     input: CreateUserRequest,
     actor: AuthContext,
-    meta: RoleMutationAuditMeta,
+    meta: MutationAuditMeta,
   ): Promise<UserSummary> {
     const uniqueRoleIds = [...new Set(input.roleIds)];
     await this.assertRolesExist(uniqueRoleIds);
@@ -252,7 +243,7 @@ export class UsersService {
     userId: string,
     input: UpdateUserRequest,
     actor: AuthContext,
-    meta: RoleMutationAuditMeta,
+    meta: MutationAuditMeta,
   ): Promise<UserSummary> {
     const now = this.clock.now();
     const uniqueRoleIds = input.roleIds ? [...new Set(input.roleIds)] : undefined;
@@ -343,7 +334,7 @@ export class UsersService {
     userId: string,
     input: UpdateUserStatusRequest,
     actor: AuthContext,
-    meta: RoleMutationAuditMeta,
+    meta: MutationAuditMeta,
   ): Promise<UserSummary> {
     const now = this.clock.now();
 
@@ -418,7 +409,7 @@ export class UsersService {
     userId: string,
     newPassword: string,
     actor: AuthContext,
-    meta: RoleMutationAuditMeta,
+    meta: MutationAuditMeta,
   ): Promise<ResetUserPasswordResponse> {
     const existingRows = await this.db.query<{ id: string; username: string }>(
       `SELECT id, username FROM abi_user WHERE id = $1`,

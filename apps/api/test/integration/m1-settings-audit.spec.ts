@@ -246,6 +246,11 @@ describe('M1-7 System settings (optimistic lock), audit query & retention purge 
     expect(PublicSystemInfoSchema.parse(publicBody.data)).toEqual({
       instanceName: 'ABI',
       defaultLocale: 'zh-CN',
+      passwordPolicy: {
+        minLength: 8,
+        requireCharClasses: 0,
+        forbiddenUsername: true,
+      },
     });
 
     // Read-only user can GET all 5 settings
@@ -386,10 +391,18 @@ describe('M1-7 System settings (optimistic lock), audit query & retention purge 
     );
     expect(checkDbName.rows[0]).toEqual({ value: 'Ruihui ABI', version: 2 });
 
-    // Immediate effect 1: public endpoint returns updated instanceName and defaultLocale
+    // Immediate effect 1: public endpoint returns updated instanceName, defaultLocale, and passwordPolicy
     const publicRes = await fetch(`${baseUrl}/api/v1/system/public`);
     const publicData = PublicSystemInfoSchema.parse(((await publicRes.json()) as { data: unknown }).data);
-    expect(publicData).toEqual({ instanceName: 'Ruihui ABI', defaultLocale: 'en' });
+    expect(publicData).toEqual({
+      instanceName: 'Ruihui ABI',
+      defaultLocale: 'en',
+      passwordPolicy: {
+        minLength: 12,
+        requireCharClasses: 3,
+        forbiddenUsername: true,
+      },
+    });
 
     // Immediate effect 2: unauthenticated API error without Accept-Language uses updated defaultLocale ('en')
     const unauthRes = await fetch(`${baseUrl}/api/v1/system/settings`);

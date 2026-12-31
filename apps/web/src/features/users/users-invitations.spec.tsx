@@ -8,10 +8,14 @@ import {
   type InvitationSummary,
   type UserSummary,
 } from '@abi/shared';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { RouterProvider } from '@tanstack/react-router';
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '@/app/App';
+import { createAppQueryClient } from '@/app/query-client';
+import { createAppRouter } from '@/app/router';
 import { ThemeProvider } from '@/app/theme-provider';
 import { setAppLocale } from '@/i18n';
 import { configureHttpAuthHandlers } from '@/lib/http';
@@ -411,5 +415,116 @@ describe('M1-6 Users, Invitations & Accept Invite UI (fetch boundary)', () => {
 
     expect(await screen.findByText('邀请链接不可用')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: '前往登录' })).toBeInTheDocument();
+  });
+
+  it('validates password policy client-side on AcceptInvitePage before calling accept API', async () => {
+    const user = userEvent.setup();
+    let acceptCalled = false;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(typeof input === 'string' ? input : input.toString(), 'http://localhost');
+      if (url.pathname === '/api/v1/setup/status') {
+        return jsonEnvelope({ initialized: true });
+      }
+      if (url.pathname === '/api/v1/system/public') {
+        return jsonEnvelope({
+          instanceName: 'ABI',
+          defaultLocale: 'zh-CN',
+          passwordPolicy: { minLength: 12, requireCharClasses: 3, forbiddenUsername: true },
+        });
+      }
+      if (url.pathname === '/api/v1/auth/refresh') {
+        return errorEnvelope(401, 'UNAUTHORIZED', 'Not authenticated');
+      }
+      if (url.pathname === '/api/v1/auth/invitations/policy-token' && (init?.method ?? 'GET') === 'GET') {
+        return jsonEnvelope({
+          valid: true,
+          status: 'pending',
+          suggestedUsername: 'carol',
+          email: null,
+          note: 'Policy check',
+          roles: [ROLES[2]!],
+          expiresAt: '2027-01-03T10:00:00.000Z',
+        });
+      }
+      if (url.pathname.endsWith('/accept')) {
+        acceptCalled = true;
+        return errorEnvelope(400, 'VALIDATION_ERROR', 'Should not be called');
+      }
+      return errorEnvelope(404, 'NOT_FOUND', 'Not found');
+    });
+
+    renderApp('/invite/policy-token');
+
+    expect(await screen.findByText('Policy check')).toBeInTheDocument();
+    await user.type(screen.getByLabelText('显示名'), 'Carol');
+    await user.type(screen.getByLabelText('密码'), 'carolshort');
+    await user.type(screen.getByLabelText('确认密码'), 'carolshort');
+    await user.click(screen.getByRole('button', { name: '激活并登录' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('密码长度不能少于 12 位');
+    expect(alert).toHaveTextContent('密码不能包含用户名');
+    expect(acceptCalled).toBe(false);
+  });
+
+  it('resets prefilled suggestedUsername and fields when invite token route param changes', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(typeof input === 'string' ? input : input.toString(), 'http://localhost');
+      if (url.pathname === '/api/v1/setup/status') return jsonEnvelope({ initialized: true });
+      if (url.pathname === '/api/v1/system/public') {
+        return jsonEnvelope({
+          instanceName: 'ABI',
+          defaultLocale: 'zh-CN',
+          passwordPolicy: { minLength: 8, requireCharClasses: 0, forbiddenUsername: true },
+        });
+      }
+      if (url.pathname === '/api/v1/auth/refresh') {
+        return errorEnvelope(401, 'UNAUTHORIZED', 'Not authenticated');
+      }
+      if (url.pathname === '/api/v1/auth/invitations/token-a') {
+        return jsonEnvelope({
+          valid: true,
+          status: 'pending',
+          suggestedUsername: 'alice_a',
+          email: null,
+          note: 'Invite A',
+          roles: [ROLES[2]!],
+          expiresAt: '2027-01-03T10:00:00.000Z',
+        });
+      }
+      if (url.pathname === '/api/v1/auth/invitations/token-b') {
+        return jsonEnvelope({
+          valid: true,
+          status: 'pending',
+          suggestedUsername: 'bob_b',
+          email: null,
+          note: 'Invite B',
+          roles: [ROLES[1]!],
+          expiresAt: '2027-01-03T10:00:00.000Z',
+        });
+      }
+      return errorEnvelope(404, 'NOT_FOUND', 'Not found');
+    });
+
+    const queryClient = createAppQueryClient();
+    const router = createAppRouter('/invite/token-a');
+    render(
+      <ThemeProvider defaultTheme="light">
+        <QueryClientProvider client={queryClient}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>
+      </ThemeProvider>,
+    );
+
+    expect(await screen.findByText('Invite A')).toBeInTheDocument();
+    expect(screen.getByLabelText('用户名')).toHaveValue('alice_a');
+
+    await router.navigate({ to: '/invite/$token', params: { token: 'token-b' } });
+
+    expect(await screen.findByText('Invite B')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByLabelText('用户名')).toHaveValue('bob_b');
+    });
   });
 });

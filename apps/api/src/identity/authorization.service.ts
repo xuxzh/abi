@@ -221,12 +221,12 @@ export class AuthorizationService {
 
   /**
    * Anti-lockout guard reusable across role-member replacement (#5), user role edits (#7),
-   * and user deactivation (#7). Locks the `admin` role row when run inside a transaction
-   * to prevent concurrent races from removing the last two active administrators.
+   * and user deactivation (#7). Requires an active transaction `EntityManager` so the
+   * `admin` role row lock prevents concurrent races from removing the last active admins.
    */
   async assertNotRemovingLastActiveAdmin(
     options: AssertLastActiveAdminOptions,
-    manager?: EntityManager,
+    manager: EntityManager,
   ): Promise<void> {
     const adminRoles = await this.db.query<IdRow>(
       `SELECT id FROM abi_role WHERE code = 'admin' FOR UPDATE`,

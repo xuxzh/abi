@@ -1,4 +1,10 @@
-import type { FieldError, Locale } from '@abi/shared';
+import {
+  formatPasswordViolationMessage,
+  validatePasswordAgainstPolicy,
+  type FieldError,
+  type Locale,
+  type PublicSystemInfo,
+} from '@abi/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { KeyRound, Laptop, RefreshCw, ShieldAlert, User as UserIcon } from 'lucide-react';
@@ -17,6 +23,12 @@ import {
   Label,
   Separator,
 } from '@/components/ui';
+import {
+  PUBLIC_SYSTEM_INFO_QUERY_KEY,
+  fetchPublicSystemInfo,
+  usePasswordPolicy,
+} from '@/features/settings';
+import { getActiveLocale } from '@/i18n';
 import { ApiClientError } from '@/lib/http';
 import { clearSessionAndCaches, useAuthStore } from '@/stores/auth-store';
 import { useUiStore } from '@/stores/ui-store';
@@ -62,6 +74,7 @@ export function ProfileSettingsPage() {
   const authStatus = useAuthStore((state) => state.status);
   const user = useAuthStore((state) => state.user);
   const activeLocale = useUiStore((state) => state.locale);
+  const passwordPolicy = usePasswordPolicy();
 
   // Profile form state
   const [displayName, setDisplayName] = useState(user?.displayName ?? '');
@@ -108,7 +121,21 @@ export function ProfileSettingsPage() {
       setProfileSuccess(true);
       useAuthStore.getState().updateUser(res.user);
       if (res.user.locale === null) {
-        await useUiStore.getState().resetLocaleToDefault();
+        let instanceDefaultLocale = useUiStore.getState().instanceDefaultLocale;
+        try {
+          const info = await queryClient.fetchQuery({
+            queryKey: PUBLIC_SYSTEM_INFO_QUERY_KEY,
+            queryFn: ({ signal }) => fetchPublicSystemInfo(signal),
+            staleTime: 60_000,
+          });
+          instanceDefaultLocale = info.defaultLocale;
+        } catch {
+          const cached = queryClient.getQueryData<PublicSystemInfo>(PUBLIC_SYSTEM_INFO_QUERY_KEY);
+          if (cached?.defaultLocale) {
+            instanceDefaultLocale = cached.defaultLocale;
+          }
+        }
+        await useUiStore.getState().resetLocaleToDefault(instanceDefaultLocale);
       } else {
         await useUiStore.getState().setLocale(res.user.locale);
       }
@@ -188,6 +215,22 @@ export function ProfileSettingsPage() {
       setPasswordError({
         message: t('auth:passwordMismatch'),
         fieldErrors: [],
+      });
+      return;
+    }
+
+    const violations = validatePasswordAgainstPolicy(newPassword, passwordPolicy, {
+      username: user?.username,
+    });
+    if (violations.length > 0) {
+      const currentLocale = getActiveLocale();
+      setPasswordError({
+        message: formatPasswordViolationMessage(currentLocale, violations[0]!),
+        fieldErrors: violations.slice(1).map((v) => ({
+          field: 'newPassword',
+          code: v.code,
+          message: formatPasswordViolationMessage(currentLocale, v),
+        })),
       });
       return;
     }

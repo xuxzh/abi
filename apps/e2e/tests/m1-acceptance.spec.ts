@@ -341,6 +341,14 @@ test.describe.serial('M1 full-stack acceptance (real PG 18 + API + Web)', () => 
     });
     expect(legacyGrantRes.status()).toBe(400);
 
+    // Revoke the Resource Grant via UI with reason and verify it appears under revoked filter.
+    await adminPage.getByRole('button', { name: '撤销' }).first().click();
+    await adminPage.getByPlaceholder('填写撤销原因（可选）').fill('E2E rotation');
+    await adminPage.getByRole('button', { name: '确认撤销' }).click();
+    await adminPage.getByLabel('状态筛选').selectOption('revoked');
+    await expect(adminPage.getByText('ds_e2e_orders')).toBeVisible();
+    await expect(adminPage.getByText('E2E rotation')).toBeVisible();
+
     // Assign custom role e2e_auditor to local_viewer via API-verified role list & Users UI.
     const rolesRes = await request.get(`${stack.baseUrl}/api/v1/roles`, {
       headers: { Authorization: `Bearer ${adminAuth.accessToken}` },
@@ -576,6 +584,7 @@ test.describe.serial('M1 full-stack acceptance (real PG 18 + API + Web)', () => 
     await adminPage.locator('form button[type="submit"]').click();
     await expect(adminPage.getByText('系统设置已保存并立即生效。')).toBeVisible();
     await expect(adminPage).toHaveTitle(/ABI E2E Analytics/);
+    await expect(adminPage.getByRole('heading', { level: 1, name: 'ABI E2E Analytics' })).toBeVisible();
 
     // Reload confirms persistence and optimistic-lock version increment.
     await adminPage.reload();

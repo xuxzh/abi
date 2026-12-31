@@ -27,27 +27,24 @@ import {
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
+import {
+  buildMutationMeta,
+  extractClientIp,
+  extractUserAgent,
+} from '../core/http/mutation-meta.js';
 import { ZodValidationPipe } from '../core/http/zod-validation.pipe.js';
 import { CurrentAuth, type AuthContext } from './auth-context.js';
 import { AuthGuard } from './auth.guard.js';
 import { InvitationsService } from './invitations.service.js';
 import { PermissionGuard, RequirePermissions } from './permission.guard.js';
 import { RateLimit, RateLimitGuard, getRequestRateLimitKey } from './rate-limit.guard.js';
-import type { RoleMutationAuditMeta } from './roles.service.js';
 import { SessionService } from './session.service.js';
-import { extractClientIp, extractUserAgent } from './token.util.js';
 
 const UuidParamSchema = z.string().uuid('Invalid UUID identifier');
 const InviteTokenParamSchema = z.string().trim().min(1).max(256);
 
-function buildMutationMeta(request: Request): RoleMutationAuditMeta {
-  const rawPath = request.originalUrl ?? request.url ?? request.path ?? '';
-  return {
-    httpMethod: request.method,
-    httpPath: rawPath.split('?')[0] ?? rawPath,
-    ipAddress: extractClientIp(request),
-    userAgent: extractUserAgent(request),
-  };
+function redactInviteTokenPath(path: string): string {
+  return path.replace(/(\/auth\/invitations\/)[^/]+/, '$1:token');
 }
 
 @Controller('invitations')
@@ -135,7 +132,7 @@ export class PublicInvitationsController {
     const result = await this.invitations.acceptInvitation(
       token,
       body,
-      buildMutationMeta(request),
+      buildMutationMeta(request, { sanitizePath: redactInviteTokenPath }),
       getRequestRateLimitKey(request),
     );
 

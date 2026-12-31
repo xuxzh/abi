@@ -24,6 +24,7 @@ import {
   Post,
   Req,
   Res,
+  UnauthorizedException,
   UseGuards,
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
@@ -92,15 +93,25 @@ export class AuthController {
 
   @Post('refresh')
   @HttpCode(HttpStatus.OK)
+  @UseGuards(RateLimitGuard)
+  @RateLimit({
+    scope: 'auth.refresh',
+    eventType: 'auth.refresh',
+    keyExtractor: () => 'refresh',
+  })
   async refresh(
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ): Promise<AuthTokenResponse> {
     try {
-      const result = await this.authService.refresh(readRefreshCookie(request), {
-        ipAddress: extractClientIp(request),
-        userAgent: extractUserAgent(request),
-      });
+      const result = await this.authService.refresh(
+        readRefreshCookie(request),
+        {
+          ipAddress: extractClientIp(request),
+          userAgent: extractUserAgent(request),
+        },
+        getRequestRateLimitKey(request),
+      );
 
       this.sessions.setRefreshCookie(
         response,
@@ -116,7 +127,9 @@ export class AuthController {
         user: result.user,
       };
     } catch (error) {
-      this.sessions.clearRefreshCookie(response, request);
+      if (error instanceof UnauthorizedException) {
+        this.sessions.clearRefreshCookie(response, request);
+      }
       throw error;
     }
   }

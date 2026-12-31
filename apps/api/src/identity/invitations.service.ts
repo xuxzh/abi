@@ -21,18 +21,23 @@ import type { EntityManager } from 'typeorm';
 import { CLOCK, type Clock } from '../core/clock/clock.js';
 import { UserInvitationEntity } from '../core/database/entities/user-invitation.entity.js';
 import { UserEntity } from '../core/database/entities/user.entity.js';
+import {
+  isPgUniqueViolation,
+  toIsoString,
+  unpackMutationRows,
+} from '../core/database/pg-helpers.js';
 import { PlatformDatabaseService } from '../core/database/platform-database.service.js';
+import type { MutationAuditMeta } from '../core/http/mutation-meta.js';
 import { AuditWriteService } from '../system/audit/audit-write.service.js';
 import type { AuthContext } from './auth-context.js';
 import { PasswordService } from './password.service.js';
 import { RateLimitService } from './rate-limit.service.js';
-import type { RoleMutationAuditMeta } from './roles.service.js';
 import {
   SessionService,
   type CreatedSessionResult,
   type RequestClientMeta,
 } from './session.service.js';
-import { generateOpaqueToken, sha256Hex, unpackMutationRows } from './token.util.js';
+import { generateOpaqueToken, sha256Hex } from './token.util.js';
 
 interface InvitationRow {
   id: string;
@@ -68,16 +73,6 @@ interface RoleRow {
   code: string;
   name: string;
   is_builtin: boolean;
-}
-
-function toIsoString(value: Date | string): string {
-  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
-}
-
-function isPgUniqueViolation(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return false;
-  const candidate = error as { code?: unknown; driverError?: { code?: unknown } };
-  return candidate.code === '23505' || candidate.driverError?.code === '23505';
 }
 
 function statusConflictException(status: InvitationStatus): ConflictException {
@@ -176,7 +171,7 @@ export class InvitationsService {
   async createInvitation(
     input: CreateInvitationRequest,
     actor: AuthContext,
-    meta: RoleMutationAuditMeta,
+    meta: MutationAuditMeta,
   ): Promise<CreateInvitationResponse> {
     const uniqueRoleIds = [...new Set(input.roleIds)];
     const now = this.clock.now();
@@ -253,7 +248,7 @@ export class InvitationsService {
   async revokeInvitation(
     invitationId: string,
     actor: AuthContext,
-    meta: RoleMutationAuditMeta,
+    meta: MutationAuditMeta,
   ): Promise<InvitationSummary> {
     const now = this.clock.now();
 
@@ -389,7 +384,7 @@ export class InvitationsService {
   async acceptInvitation(
     rawToken: string,
     input: AcceptInvitationRequest,
-    meta: RoleMutationAuditMeta,
+    meta: MutationAuditMeta,
     rateLimitBucketKey?: string,
   ): Promise<CreatedSessionResult> {
     const tokenHash = sha256Hex(rawToken);

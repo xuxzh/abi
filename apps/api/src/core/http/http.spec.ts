@@ -9,7 +9,8 @@ import {
   NotFoundException,
   type ArgumentsHost,
 } from '@nestjs/common';
-import { ApiExceptionFilter, redactSensitiveText } from './api-exception.filter.js';
+import { redactSensitiveText } from '../security/redact.js';
+import { ApiExceptionFilter } from './api-exception.filter.js';
 import type { ForbiddenAuditEvent, ForbiddenAuditHook } from './forbidden-audit.hook.js';
 import {
   currentLocale,

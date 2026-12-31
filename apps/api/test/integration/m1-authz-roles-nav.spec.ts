@@ -22,6 +22,7 @@ import { AppModule } from '../../src/app.module.js';
 import { CLOCK, type Clock } from '../../src/core/clock/clock.js';
 import { APP_CONFIG, type AppConfig } from '../../src/core/config/app-config.js';
 import { applyMigrations } from '../../src/core/database/migration-runner.js';
+import { PlatformDatabaseService } from '../../src/core/database/platform-database.service.js';
 import { requestContextMiddleware } from '../../src/core/http/request-context.middleware.js';
 import { AuthorizationService } from '../../src/identity/authorization.service.js';
 import { PasswordService } from '../../src/identity/password.service.js';
@@ -47,6 +48,7 @@ describe('M1-4 Authorization engine, builtin/custom roles, 403 denied audit & na
   let baseUrl: string;
   let passwords: PasswordService;
   let authz: AuthorizationService;
+  let db: PlatformDatabaseService;
 
   const testClock: Clock = {
     now: () => new Date('2026-12-31T10:00:00.000Z'),
@@ -153,6 +155,7 @@ describe('M1-4 Authorization engine, builtin/custom roles, 403 denied audit & na
     baseUrl = await app.getUrl();
     passwords = app.get(PasswordService);
     authz = app.get(AuthorizationService);
+    db = app.get(PlatformDatabaseService);
   });
 
   afterAll(async () => {
@@ -354,7 +357,9 @@ describe('M1-4 Authorization engine, builtin/custom roles, 403 denied audit & na
 
     // 5c. Direct service anti-lockout guard for disabling last active admin (used by #7)
     await expect(
-      authz.assertNotRemovingLastActiveAdmin({ disablingUserId: adminUserId }),
+      db.runInTransaction((manager) =>
+        authz.assertNotRemovingLastActiveAdmin({ disablingUserId: adminUserId }, manager),
+      ),
     ).rejects.toBeInstanceOf(ConflictException);
 
     // 5d. Adding a second active admin allows removing/disabling the first admin safely
@@ -372,7 +377,9 @@ describe('M1-4 Authorization engine, builtin/custom roles, 403 denied audit & na
     );
 
     await expect(
-      authz.assertNotRemovingLastActiveAdmin({ disablingUserId: adminUserId }),
+      db.runInTransaction((manager) =>
+        authz.assertNotRemovingLastActiveAdmin({ disablingUserId: adminUserId }, manager),
+      ),
     ).resolves.toBeUndefined();
 
     // Restore single active admin for remaining checks

@@ -23,7 +23,7 @@ export {
   REQUIRED_PERMISSIONS_META_KEY,
   RequirePermissions,
 } from './permission.guard.js';
-export { RolesService, type RoleMutationAuditMeta } from './roles.service.js';
+export { RolesService } from './roles.service.js';
 export { ResourceGrantsService } from './resource-grants.service.js';
 export {
   RATE_LIMIT_META_KEY,

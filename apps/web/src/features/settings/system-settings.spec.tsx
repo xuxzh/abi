@@ -158,7 +158,11 @@ describe('SystemSettingsPage (fetch boundary)', () => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       if (url.endsWith('/api/v1/setup/status')) return jsonEnvelope({ initialized: true });
       if (url.endsWith('/api/v1/system/public')) {
-        return jsonEnvelope({ instanceName: 'ABI', defaultLocale: 'zh-CN' });
+        return jsonEnvelope({
+          instanceName: 'ABI',
+          defaultLocale: 'zh-CN',
+          passwordPolicy: { minLength: 8, requireCharClasses: 0, forbiddenUsername: true },
+        });
       }
       if (url.endsWith('/api/v1/auth/refresh')) return jsonEnvelope(makeAuthResponse(READER_USER));
       if (url.endsWith('/api/v1/nav/capabilities')) {
@@ -189,7 +193,11 @@ describe('SystemSettingsPage (fetch boundary)', () => {
 
       if (url.endsWith('/api/v1/setup/status')) return jsonEnvelope({ initialized: true });
       if (url.endsWith('/api/v1/system/public')) {
-        return jsonEnvelope({ instanceName: 'ABI', defaultLocale: 'zh-CN' });
+        return jsonEnvelope({
+          instanceName: 'ABI',
+          defaultLocale: 'zh-CN',
+          passwordPolicy: { minLength: 8, requireCharClasses: 0, forbiddenUsername: true },
+        });
       }
       if (url.endsWith('/api/v1/auth/refresh')) return jsonEnvelope(makeAuthResponse(ADMIN_USER));
       if (url.endsWith('/api/v1/nav/capabilities')) {
@@ -250,5 +258,49 @@ describe('SystemSettingsPage (fetch boundary)', () => {
       items: [{ key: 'instance.name', value: 'Ruihui ABI', version: 2 }],
     });
     expect(document.title).toBe('Ruihui ABI');
+    expect(screen.getByRole('heading', { level: 1, name: 'Ruihui ABI' })).toBeInTheDocument();
+  });
+
+  it('applies public instance.defaultLocale and instance.name when user has no personal or stored locale', async () => {
+    window.localStorage.removeItem('abi-locale');
+    const originalLanguage = window.navigator.language;
+    Object.defineProperty(window.navigator, 'language', {
+      value: 'fr-FR',
+      configurable: true,
+    });
+    try {
+      const noLocaleUser: AuthUser = { ...READER_USER, locale: null };
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.endsWith('/api/v1/setup/status')) return jsonEnvelope({ initialized: true });
+        if (url.endsWith('/api/v1/system/public')) {
+          return jsonEnvelope({
+            instanceName: 'Acme BI',
+            defaultLocale: 'en',
+            passwordPolicy: { minLength: 10, requireCharClasses: 2, forbiddenUsername: true },
+          });
+        }
+        if (url.endsWith('/api/v1/auth/refresh')) return jsonEnvelope(makeAuthResponse(noLocaleUser));
+        if (url.endsWith('/api/v1/nav/capabilities')) {
+          return jsonEnvelope(projectNavigationCapabilities(noLocaleUser.permissions));
+        }
+        if (url.endsWith('/api/v1/system/settings')) return jsonEnvelope(makeSettings(1, 'Acme BI'));
+        return errorEnvelope(404, 'NOT_FOUND', 'Not found');
+      });
+
+      renderSettingsApp();
+
+      expect(await screen.findByRole('heading', { level: 1, name: 'Acme BI' })).toBeInTheDocument();
+      await waitFor(() => {
+        expect(useUiStore.getState().locale).toBe('en');
+        expect(useUiStore.getState().instanceDefaultLocale).toBe('en');
+      });
+    } finally {
+      Object.defineProperty(window.navigator, 'language', {
+        value: originalLanguage,
+        configurable: true,
+      });
+    }
   });
 });

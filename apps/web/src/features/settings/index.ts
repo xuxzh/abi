@@ -6,4 +6,5 @@ export {
   fetchPublicSystemInfo,
   fetchSystemSettings,
   updateSystemSettings,
+  usePasswordPolicy,
 } from './system-settings-api';

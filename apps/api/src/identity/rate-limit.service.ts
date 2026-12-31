@@ -60,16 +60,22 @@ export class RateLimitService {
         this.buckets.set(key, active);
       }
     }
+    // Bound memory even when all tracked keys are still active (FIFO via Map insertion order).
+    while (this.buckets.size >= MAX_TRACKED_BUCKETS) {
+      const oldestKey = this.buckets.keys().next().value;
+      if (oldestKey === undefined) {
+        break;
+      }
+      this.buckets.delete(oldestKey);
+    }
   }
 
-  check(bucketKey: string, overrides?: RateLimitOverrides): RateLimitCheckResult {
-    const { enabled, maxAttempts, windowMs } = this.resolveLimits(overrides);
-    if (!enabled) {
-      return { allowed: true, remaining: maxAttempts, retryAfterSeconds: 0 };
-    }
-
-    const nowMs = this.clock.now().getTime();
-    const active = this.pruneBucket(bucketKey, nowMs, windowMs);
+  private buildResult(
+    active: readonly number[],
+    maxAttempts: number,
+    nowMs: number,
+    windowMs: number,
+  ): RateLimitCheckResult {
     if (active.length < maxAttempts) {
       return {
         allowed: true,
@@ -85,6 +91,17 @@ export class RateLimitService {
       remaining: 0,
       retryAfterSeconds: Math.ceil(retryAfterMs / 1000),
     };
+  }
+
+  check(bucketKey: string, overrides?: RateLimitOverrides): RateLimitCheckResult {
+    const { enabled, maxAttempts, windowMs } = this.resolveLimits(overrides);
+    if (!enabled) {
+      return { allowed: true, remaining: maxAttempts, retryAfterSeconds: 0 };
+    }
+
+    const nowMs = this.clock.now().getTime();
+    const active = this.pruneBucket(bucketKey, nowMs, windowMs);
+    return this.buildResult(active, maxAttempts, nowMs, windowMs);
   }
 
   recordFailure(bucketKey: string, overrides?: RateLimitOverrides): RateLimitCheckResult {
@@ -99,21 +116,7 @@ export class RateLimitService {
     active.push(nowMs);
     this.buckets.set(bucketKey, active);
 
-    if (active.length < maxAttempts) {
-      return {
-        allowed: true,
-        remaining: maxAttempts - active.length,
-        retryAfterSeconds: 0,
-      };
-    }
-
-    const oldest = active[0] ?? nowMs;
-    const retryAfterMs = Math.max(1_000, oldest + windowMs - nowMs);
-    return {
-      allowed: false,
-      remaining: 0,
-      retryAfterSeconds: Math.ceil(retryAfterMs / 1000),
-    };
+    return this.buildResult(active, maxAttempts, nowMs, windowMs);
   }
 
   reset(bucketKey: string): void {

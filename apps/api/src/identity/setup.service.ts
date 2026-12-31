@@ -13,6 +13,7 @@ import { InstanceMetaEntity } from '../core/database/entities/instance-meta.enti
 import { RoleMemberEntity } from '../core/database/entities/role-member.entity.js';
 import { RoleEntity } from '../core/database/entities/role.entity.js';
 import { UserEntity } from '../core/database/entities/user.entity.js';
+import { unpackMutationRows } from '../core/database/pg-helpers.js';
 import { PlatformDatabaseService } from '../core/database/platform-database.service.js';
 import { AuditWriteService } from '../system/audit/audit-write.service.js';
 import { PasswordService } from './password.service.js';
@@ -22,7 +23,7 @@ import {
   type CreatedSessionResult,
   type RequestClientMeta,
 } from './session.service.js';
-import { constantTimeEqualSha256, sha256Hex, unpackMutationRows } from './token.util.js';
+import { constantTimeEqualSha256, sha256Hex } from './token.util.js';
 
 @Injectable()
 export class SetupService {

@@ -24,28 +24,17 @@ import {
 } from '@nestjs/common';
 import type { Request } from 'express';
 import { z } from 'zod';
+import { buildMutationMeta } from '../core/http/mutation-meta.js';
 import { ZodValidationPipe } from '../core/http/zod-validation.pipe.js';
 import { CurrentAuth, type AuthContext } from './auth-context.js';
 import { AuthGuard } from './auth.guard.js';
 import { PermissionGuard, RequirePermissions } from './permission.guard.js';
 import { ResourceGrantsService } from './resource-grants.service.js';
-import type { RoleMutationAuditMeta } from './roles.service.js';
-import { extractClientIp, extractUserAgent } from './token.util.js';
 
 const UuidParamSchema = z.string().uuid('Invalid UUID identifier');
 const OptionalRevokeBodySchema = RevokeResourceGrantRequestSchema.optional().default({
   reason: '',
 });
-
-function buildMutationMeta(request: Request): RoleMutationAuditMeta {
-  const rawPath = request.originalUrl ?? request.url ?? request.path ?? '';
-  return {
-    httpMethod: request.method,
-    httpPath: rawPath.split('?')[0] ?? rawPath,
-    ipAddress: extractClientIp(request),
-    userAgent: extractUserAgent(request),
-  };
-}
 
 @Controller('resource-grants')
 @UseGuards(AuthGuard, PermissionGuard)

@@ -9,19 +9,12 @@ import type {
   OperationAuditQuery,
 } from '@abi/shared';
 import { BadRequestException, Inject, Injectable } from '@nestjs/common';
+import { escapeLikePattern, toIsoString } from '../../core/database/pg-helpers.js';
 import { PlatformDatabaseService } from '../../core/database/platform-database.service.js';
 import { redactAuditDetail, redactSensitiveText } from '../../core/security/redact.js';
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-function escapeLikePattern(value: string): string {
-  return value.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_');
-}
-
-function toIsoString(value: Date | string): string {
-  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
-}
 
 function assertValidTimeRange(from?: string, to?: string): void {
   if (from && to && Date.parse(from) > Date.parse(to)) {

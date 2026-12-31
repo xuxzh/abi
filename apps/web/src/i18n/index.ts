@@ -18,6 +18,10 @@ function readStoredLocale(): Locale | null {
   }
 }
 
+export function hasExplicitStoredLocale(): boolean {
+  return readStoredLocale() !== null;
+}
+
 function writeStoredLocale(locale: Locale): void {
   try {
     window.localStorage.setItem(LOCALE_STORAGE_KEY, locale);

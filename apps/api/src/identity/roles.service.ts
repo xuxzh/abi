@@ -24,16 +24,12 @@ import {
 import type { EntityManager } from 'typeorm';
 import { CLOCK, type Clock } from '../core/clock/clock.js';
 import { RoleEntity } from '../core/database/entities/role.entity.js';
+import { isPgUniqueViolation, toIsoString } from '../core/database/pg-helpers.js';
 import { PlatformDatabaseService } from '../core/database/platform-database.service.js';
+import type { MutationAuditMeta } from '../core/http/mutation-meta.js';
 import { AuditWriteService } from '../system/audit/audit-write.service.js';
 import type { AuthContext } from './auth-context.js';
 import { AuthorizationService } from './authorization.service.js';
-import type { RequestClientMeta } from './session.service.js';
-
-export interface RoleMutationAuditMeta extends RequestClientMeta {
-  readonly httpMethod: string;
-  readonly httpPath: string;
-}
 
 interface RoleRow {
   id: string;
@@ -79,10 +75,6 @@ function sortCanonicalPermissions(perms: Iterable<FunctionPermission>): Function
   return [...new Set(perms)].sort(
     (a, b) => (PERMISSION_ORDER.get(a) ?? 999) - (PERMISSION_ORDER.get(b) ?? 999),
   );
-}
-
-function toIsoString(value: Date | string): string {
-  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
 }
 
 @Injectable()
@@ -155,78 +147,88 @@ export class RolesService {
   async createRole(
     input: CreateRoleRequest,
     actor: AuthContext,
-    meta: RoleMutationAuditMeta,
+    meta: MutationAuditMeta,
   ): Promise<RoleSummary> {
     const now = this.clock.now();
     const permissions = sortCanonicalPermissions(input.permissions);
 
-    return this.db.runInTransaction(async (manager) => {
-      const existing = await this.db.query<{ id: string }>(
-        `SELECT id FROM abi_role WHERE LOWER(code) = LOWER($1)`,
-        [input.code],
-        manager,
-      );
-      if (existing.length > 0) {
+    try {
+      return await this.db.runInTransaction(async (manager) => {
+        const existing = await this.db.query<{ id: string }>(
+          `SELECT id FROM abi_role WHERE LOWER(code) = LOWER($1)`,
+          [input.code],
+          manager,
+        );
+        if (existing.length > 0) {
+          throw new ConflictException({
+            errorCode: 'CONFLICT',
+            messageKey: 'authz.roleCodeExists',
+          });
+        }
+
+        const roleRepo = manager.getRepository(RoleEntity);
+        const saved = await roleRepo.save(
+          roleRepo.create({
+            code: input.code,
+            name: input.name,
+            description: input.description,
+            isBuiltin: false,
+            createdBy: actor.userId,
+            createdAt: now,
+            updatedAt: now,
+          }),
+        );
+
+        for (const perm of permissions) {
+          await this.db.query(
+            `INSERT INTO abi_role_permission (role_id, permission_code)
+             VALUES ($1, $2)
+             ON CONFLICT (role_id, permission_code) DO NOTHING`,
+            [saved.id, perm],
+            manager,
+          );
+        }
+
+        await this.audit.recordOperation(
+          {
+            actorUserId: actor.userId,
+            actorUsername: actor.username,
+            action: 'role.create',
+            resourceKind: 'role',
+            resourceId: saved.id,
+            outcome: 'allowed',
+            httpMethod: meta.httpMethod,
+            httpPath: meta.httpPath,
+            ipAddress: meta.ipAddress,
+            userAgent: meta.userAgent,
+            detail: {
+              code: saved.code,
+              name: saved.name,
+              description: saved.description,
+              permissions,
+            },
+          },
+          manager,
+        );
+
+        return this.loadRoleSummaryOrThrow(saved.id, manager);
+      });
+    } catch (error) {
+      if (isPgUniqueViolation(error)) {
         throw new ConflictException({
           errorCode: 'CONFLICT',
           messageKey: 'authz.roleCodeExists',
         });
       }
-
-      const roleRepo = manager.getRepository(RoleEntity);
-      const saved = await roleRepo.save(
-        roleRepo.create({
-          code: input.code,
-          name: input.name,
-          description: input.description,
-          isBuiltin: false,
-          createdBy: actor.userId,
-          createdAt: now,
-          updatedAt: now,
-        }),
-      );
-
-      for (const perm of permissions) {
-        await this.db.query(
-          `INSERT INTO abi_role_permission (role_id, permission_code)
-           VALUES ($1, $2)
-           ON CONFLICT (role_id, permission_code) DO NOTHING`,
-          [saved.id, perm],
-          manager,
-        );
-      }
-
-      await this.audit.recordOperation(
-        {
-          actorUserId: actor.userId,
-          actorUsername: actor.username,
-          action: 'role.create',
-          resourceKind: 'role',
-          resourceId: saved.id,
-          outcome: 'allowed',
-          httpMethod: meta.httpMethod,
-          httpPath: meta.httpPath,
-          ipAddress: meta.ipAddress,
-          userAgent: meta.userAgent,
-          detail: {
-            code: saved.code,
-            name: saved.name,
-            description: saved.description,
-            permissions,
-          },
-        },
-        manager,
-      );
-
-      return this.loadRoleSummaryOrThrow(saved.id, manager);
-    });
+      throw error;
+    }
   }
 
   async updateRole(
     roleId: string,
     input: UpdateRoleRequest,
     actor: AuthContext,
-    meta: RoleMutationAuditMeta,
+    meta: MutationAuditMeta,
   ): Promise<RoleSummary> {
     const now = this.clock.now();
 
@@ -278,7 +280,7 @@ export class RolesService {
   async deleteRole(
     roleId: string,
     actor: AuthContext,
-    meta: RoleMutationAuditMeta,
+    meta: MutationAuditMeta,
   ): Promise<DeleteRoleResponse> {
     const now = this.clock.now();
 
@@ -330,7 +332,7 @@ export class RolesService {
     roleId: string,
     input: ReplaceRolePermissionsRequest,
     actor: AuthContext,
-    meta: RoleMutationAuditMeta,
+    meta: MutationAuditMeta,
   ): Promise<RoleSummary> {
     const now = this.clock.now();
     const nextPermissions = sortCanonicalPermissions(input.permissions);
@@ -468,7 +470,7 @@ export class RolesService {
     roleId: string,
     input: ReplaceRoleMembersRequest,
     actor: AuthContext,
-    meta: RoleMutationAuditMeta,
+    meta: MutationAuditMeta,
   ): Promise<RoleMembersResponse> {
     const now = this.clock.now();
     const uniqueUserIds = [...new Set(input.userIds)];

@@ -18,6 +18,7 @@ import { APP_CONFIG, type AppConfig } from '../core/config/app-config.js';
 import { SystemSettingEntity } from '../core/database/entities/system-setting.entity.js';
 import { UserSessionEntity } from '../core/database/entities/user-session.entity.js';
 import { UserEntity } from '../core/database/entities/user.entity.js';
+import { unpackMutationRows } from '../core/database/pg-helpers.js';
 import { PlatformDatabaseService } from '../core/database/platform-database.service.js';
 import { AuditWriteService } from '../system/audit/audit-write.service.js';
 import type { AuthContext } from './auth-context.js';
@@ -27,7 +28,6 @@ import {
   generateOpaqueToken,
   isSecureRequest,
   sha256Hex,
-  unpackMutationRows,
 } from './token.util.js';
 
 export interface RequestClientMeta {

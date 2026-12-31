@@ -149,7 +149,11 @@ describe('AuditLogsPage (fetch boundary)', () => {
 
       if (url.endsWith('/api/v1/setup/status')) return jsonEnvelope({ initialized: true });
       if (url.endsWith('/api/v1/system/public')) {
-        return jsonEnvelope({ instanceName: 'ABI', defaultLocale: 'zh-CN' });
+        return jsonEnvelope({
+          instanceName: 'ABI',
+          defaultLocale: 'zh-CN',
+          passwordPolicy: { minLength: 8, requireCharClasses: 0, forbiddenUsername: true },
+        });
       }
       if (url.endsWith('/api/v1/auth/refresh')) return jsonEnvelope(makeAuthResponse(ADMIN_USER));
       if (url.endsWith('/api/v1/nav/capabilities')) {
@@ -214,7 +218,11 @@ describe('AuditLogsPage (fetch boundary)', () => {
 
       if (url.endsWith('/api/v1/setup/status')) return jsonEnvelope({ initialized: true });
       if (url.endsWith('/api/v1/system/public')) {
-        return jsonEnvelope({ instanceName: 'ABI', defaultLocale: 'zh-CN' });
+        return jsonEnvelope({
+          instanceName: 'ABI',
+          defaultLocale: 'zh-CN',
+          passwordPolicy: { minLength: 8, requireCharClasses: 0, forbiddenUsername: true },
+        });
       }
       if (url.endsWith('/api/v1/auth/refresh')) return jsonEnvelope(makeAuthResponse(ADMIN_USER));
       if (url.endsWith('/api/v1/nav/capabilities')) {

@@ -121,10 +121,20 @@ describe('@abi/shared system settings and audit contracts', () => {
       PublicSystemInfoSchema.parse({
         instanceName: 'ABI Analytics',
         defaultLocale: 'en',
+        passwordPolicy: {
+          minLength: 12,
+          requireCharClasses: 3,
+          forbiddenUsername: true,
+        },
       }),
     ).toEqual({
       instanceName: 'ABI Analytics',
       defaultLocale: 'en',
+      passwordPolicy: {
+        minLength: 12,
+        requireCharClasses: 3,
+        forbiddenUsername: true,
+      },
     });
   });
 

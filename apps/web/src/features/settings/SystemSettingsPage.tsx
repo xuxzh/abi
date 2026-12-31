@@ -183,6 +183,7 @@ export function SystemSettingsPage() {
 
       const nameRow = getSetting(updated.items, 'instance.name');
       const localeRow = getSetting(updated.items, 'instance.defaultLocale');
+      const policyRow = getSetting(updated.items, 'security.passwordPolicy');
       if (nameRow) {
         applyInstanceTitle(nameRow.value);
       }
@@ -190,9 +191,11 @@ export function SystemSettingsPage() {
         queryClient.setQueryData(PUBLIC_SYSTEM_INFO_QUERY_KEY, {
           instanceName: nameRow.value,
           defaultLocale: localeRow.value,
+          passwordPolicy: policyRow?.value ?? DEFAULT_SYSTEM_SETTINGS['security.passwordPolicy'],
         });
+        useUiStore.getState().setInstanceDefaultLocale(localeRow.value);
         if (!userLocale) {
-          void resetLocaleToDefault();
+          void resetLocaleToDefault(localeRow.value);
         }
       }
       setFeedback({ type: 'success', message: t('settings:systemSaved') });

@@ -32,25 +32,15 @@ import {
 } from '@nestjs/common';
 import type { Request } from 'express';
 import { z } from 'zod';
+import { buildMutationMeta } from '../core/http/mutation-meta.js';
 import { currentLocale } from '../core/http/request-context.js';
 import { ZodValidationPipe } from '../core/http/zod-validation.pipe.js';
 import { CurrentAuth, type AuthContext } from './auth-context.js';
 import { AuthGuard } from './auth.guard.js';
 import { PermissionGuard, RequirePermissions } from './permission.guard.js';
-import { RolesService, type RoleMutationAuditMeta } from './roles.service.js';
-import { extractClientIp, extractUserAgent } from './token.util.js';
+import { RolesService } from './roles.service.js';
 
 const UuidParamSchema = z.string().uuid('Invalid UUID identifier');
-
-function buildMutationMeta(request: Request): RoleMutationAuditMeta {
-  const rawPath = request.originalUrl ?? request.url ?? request.path ?? '';
-  return {
-    httpMethod: request.method,
-    httpPath: rawPath.split('?')[0] ?? rawPath,
-    ipAddress: extractClientIp(request),
-    userAgent: extractUserAgent(request),
-  };
-}
 
 @Controller()
 @UseGuards(AuthGuard, PermissionGuard)

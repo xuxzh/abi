@@ -5,6 +5,7 @@ import {
   SystemSettingValueSchemas,
   normalizeLocale,
   type Locale,
+  type PasswordPolicy,
   type PublicSystemInfo,
   type SystemSettingItem,
   type SystemSettingKey,
@@ -23,20 +24,12 @@ import {
 import type { EntityManager } from 'typeorm';
 import { CLOCK, type Clock } from '../../core/clock/clock.js';
 import { SystemSettingEntity } from '../../core/database/entities/system-setting.entity.js';
+import { toIsoString, unpackMutationRows } from '../../core/database/pg-helpers.js';
 import { PlatformDatabaseService } from '../../core/database/platform-database.service.js';
 import { setDefaultLocaleResolver } from '../../core/http/default-locale.hook.js';
+import type { ActorAuditMeta } from '../../core/http/mutation-meta.js';
 import { emitStructuredLog } from '../../core/logging/structured-logger.js';
-import { unpackMutationRows } from '../../identity/token.util.js';
 import { AuditWriteService } from '../audit/audit-write.service.js';
-
-export interface SystemSettingActorMeta {
-  readonly userId: string;
-  readonly username: string;
-  readonly httpMethod: string | null;
-  readonly httpPath: string | null;
-  readonly ipAddress: string | null;
-  readonly userAgent: string | null;
-}
 
 interface SettingRow {
   key: SystemSettingKey;
@@ -54,10 +47,7 @@ function parseSettingItem(row: SettingRow): SystemSettingItem {
   const schema = SystemSettingValueSchemas[row.key];
   const parsed = schema.safeParse(row.value);
   const value = parsed.success ? parsed.data : DEFAULT_SYSTEM_SETTINGS[row.key];
-  const updatedAt =
-    row.updated_at instanceof Date
-      ? row.updated_at.toISOString()
-      : new Date(row.updated_at).toISOString();
+  const updatedAt = toIsoString(row.updated_at);
 
   return {
     key: row.key,
@@ -112,11 +102,12 @@ export class SystemSettingsService implements OnModuleInit, OnModuleDestroy {
     const rows = await this.db.query<Pick<SettingRow, 'key' | 'value'>>(
       `SELECT key, value
        FROM abi_system_setting
-       WHERE key IN ('instance.name', 'instance.defaultLocale')`,
+       WHERE key IN ('instance.name', 'instance.defaultLocale', 'security.passwordPolicy')`,
     );
 
     let instanceName: string = DEFAULT_SYSTEM_SETTINGS['instance.name'];
     let defaultLocale: Locale = DEFAULT_SYSTEM_SETTINGS['instance.defaultLocale'];
+    let passwordPolicy: PasswordPolicy = DEFAULT_SYSTEM_SETTINGS['security.passwordPolicy'];
 
     for (const row of rows) {
       if (row.key === 'instance.name') {
@@ -129,11 +120,16 @@ export class SystemSettingsService implements OnModuleInit, OnModuleDestroy {
         if (parsed.success) {
           defaultLocale = parsed.data;
         }
+      } else if (row.key === 'security.passwordPolicy') {
+        const parsed = SystemSettingValueSchemas['security.passwordPolicy'].safeParse(row.value);
+        if (parsed.success) {
+          passwordPolicy = parsed.data;
+        }
       }
     }
 
     this.cachedDefaultLocale = defaultLocale;
-    return { instanceName, defaultLocale };
+    return { instanceName, defaultLocale, passwordPolicy };
   }
 
   async getSettings(manager?: EntityManager): Promise<SystemSettingsResponse> {
@@ -159,7 +155,7 @@ export class SystemSettingsService implements OnModuleInit, OnModuleDestroy {
 
   async updateSettings(
     items: readonly UpdateSystemSettingItem[],
-    actor: SystemSettingActorMeta,
+    actor: ActorAuditMeta,
   ): Promise<SystemSettingsResponse> {
     const seen = new Set<SystemSettingKey>();
     for (const item of items) {

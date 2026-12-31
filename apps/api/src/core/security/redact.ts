@@ -23,15 +23,15 @@ export function redactSensitiveText(input: string): string {
     .replace(/\b(?:postgres(?:ql)?|mysql|mssql|sqlserver|dm|oracle):\/\/[^\s"'<>]+/gi, '[REDACTED_DB_URL]')
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9\-._~+/]+=*/gi, '$1 [REDACTED]')
     .replace(
-      /(authorization)\s*([:=])\s*(?:"[^"]*"|'[^']*'|[^\r\n,;]+)/gi,
+      /\b(authorization)\s*([:=])\s*(?:"[^"]*"|'[^']*'|[^\r\n,;]+)/gi,
       '$1$2[REDACTED]',
     )
     .replace(
-      /(set-cookie|cookie)\s*([:=])\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi,
+      /\b(set-cookie|cookie)\s*([:=])\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi,
       '$1$2[REDACTED]',
     )
     .replace(
-      /(password|passwd|secret|token|key)\s*([:=])\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi,
+      /\b(password|passwd|secret|token|key)\s*([:=])\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi,
       '$1$2[REDACTED]',
     );
 }

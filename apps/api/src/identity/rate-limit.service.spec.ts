@@ -72,4 +72,27 @@ describe('RateLimitService', () => {
     disabledService.recordFailure(key);
     expect(disabledService.check(key).allowed).toBe(true);
   });
+
+  it('bounds tracked buckets via FIFO eviction under an active-key flood', () => {
+    let currentMs = Date.parse('2026-12-31T10:00:00.000Z');
+    const clock: Clock = { now: () => new Date(currentMs) };
+    const service = new RateLimitService(
+      makeConfig({ authRateLimitMaxAttempts: 1, authRateLimitWindowSeconds: 300 }),
+      clock,
+    );
+
+    // Fill 5,000 active distinct keys (none expired).
+    for (let i = 0; i < 5_000; i += 1) {
+      service.recordFailure(`auth.login:10.0.0.1:user-${i}`);
+    }
+    // Oldest key is currently tracked and blocked.
+    expect(service.check('auth.login:10.0.0.1:user-0').allowed).toBe(false);
+
+    // Adding one more active key must evict the oldest active key (user-0).
+    currentMs += 1_000;
+    service.recordFailure('auth.login:10.0.0.1:user-5000');
+
+    expect(service.check('auth.login:10.0.0.1:user-0').allowed).toBe(true);
+    expect(service.check('auth.login:10.0.0.1:user-5000').allowed).toBe(false);
+  });
 });

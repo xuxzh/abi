@@ -86,6 +86,13 @@ describe('core security redaction', () => {
     });
   });
 
+  it('does not corrupt benign identifiers that merely end with sensitive substrings', () => {
+    const input = 'messageKey:auth.invalidCredentials primaryKey=user_id monkey:banana';
+    const redacted = redactSensitiveText(input);
+
+    expect(redacted).toBe('messageKey:auth.invalidCredentials primaryKey=user_id monkey:banana');
+  });
+
   it('handles circular references and null/undefined safely', () => {
     const circular: Record<string, unknown> = { ok: true, secret: 'hidden' };
     circular.self = circular;

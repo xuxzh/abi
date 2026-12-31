@@ -1,3 +1,4 @@
+import { formatPasswordViolationMessage, validatePasswordAgainstPolicy } from '@abi/shared';
 import { useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { useState, type FormEvent } from 'react';
@@ -13,6 +14,8 @@ import {
   Input,
   Label,
 } from '@/components/ui';
+import { usePasswordPolicy } from '@/features/settings';
+import { getActiveLocale } from '@/i18n';
 import { ApiClientError } from '@/lib/http';
 import { useAuthStore } from '@/stores/auth-store';
 import { submitBootstrap } from './auth-api';
@@ -21,6 +24,7 @@ export function SetupPage() {
   const { t } = useTranslation(['auth', 'common']);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const passwordPolicy = usePasswordPolicy();
 
   const [bootstrapToken, setBootstrapToken] = useState('');
   const [username, setUsername] = useState('');
@@ -39,6 +43,17 @@ export function SetupPage() {
 
     if (password !== confirmPassword) {
       setErrorMessage(t('auth:passwordMismatch'));
+      return;
+    }
+
+    const violations = validatePasswordAgainstPolicy(password, passwordPolicy, {
+      username: username.trim(),
+    });
+    if (violations.length > 0) {
+      const currentLocale = getActiveLocale();
+      const messages = violations.map((v) => formatPasswordViolationMessage(currentLocale, v));
+      setErrorMessage(messages[0]!);
+      setFieldErrors(messages.slice(1));
       return;
     }
 

@@ -19,11 +19,11 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import type { Request } from 'express';
+import { buildMutationMeta } from '../../core/http/mutation-meta.js';
 import { ZodValidationPipe } from '../../core/http/zod-validation.pipe.js';
 import { CurrentAuth, type AuthContext } from '../../identity/auth-context.js';
 import { AuthGuard } from '../../identity/auth.guard.js';
 import { PermissionGuard, RequirePermissions } from '../../identity/permission.guard.js';
-import { extractClientIp, extractUserAgent } from '../../identity/token.util.js';
 import { AuditQueryService } from './audit-query.service.js';
 import { AuditRetentionService } from './audit-retention.service.js';
 
@@ -58,16 +58,10 @@ export class AuditController {
     @CurrentAuth() auth: AuthContext,
     @Req() request: Request,
   ): Promise<AuditRetentionPurgeResponse> {
-    const rawPath = request.originalUrl ?? request.url ?? request.path ?? null;
-    const httpPath = rawPath ? (rawPath.split('?')[0] ?? rawPath) : null;
-
     return this.retentionService.purgeExpiredLogs(undefined, {
       userId: auth.userId,
       username: auth.username,
-      httpMethod: request.method ?? 'POST',
-      httpPath,
-      ipAddress: extractClientIp(request),
-      userAgent: extractUserAgent(request),
+      ...buildMutationMeta(request),
     });
   }
 }

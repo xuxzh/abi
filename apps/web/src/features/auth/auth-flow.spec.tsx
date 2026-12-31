@@ -222,12 +222,57 @@ describe('M1-2 Frontend Auth, Bootstrap, Single-Flight 401 Refresh & Cache Isola
     const genBeforeLogout = useAuthStore.getState().sessionGeneration;
     useUiStore.getState().setSidebarCollapsed(true);
 
-    await user.click(screen.getByRole('button', { name: '退出登录' }));
-    expect(await screen.findByRole('heading', { name: '登录 ABI' })).toBeInTheDocument();
-    expect(useAuthStore.getState().accessToken).toBeNull();
-    expect(useAuthStore.getState().user).toBeNull();
-    expect(useAuthStore.getState().sessionGeneration).toBeGreaterThan(genBeforeLogout);
-    expect(useUiStore.getState().sidebarCollapsed).toBe(false);
+    const originalLanguage = window.navigator.language;
+    Object.defineProperty(window.navigator, 'language', {
+      value: 'zh-CN',
+      configurable: true,
+    });
+    try {
+      await user.click(screen.getByRole('button', { name: '退出登录' }));
+      expect(await screen.findByRole('heading', { name: '登录 ABI' })).toBeInTheDocument();
+      expect(useAuthStore.getState().accessToken).toBeNull();
+      expect(useAuthStore.getState().user).toBeNull();
+      expect(useAuthStore.getState().sessionGeneration).toBeGreaterThan(genBeforeLogout);
+      expect(useUiStore.getState().sidebarCollapsed).toBe(false);
+      expect(window.localStorage.getItem('abi-locale')).toBeNull();
+    } finally {
+      Object.defineProperty(window.navigator, 'language', {
+        value: originalLanguage,
+        configurable: true,
+      });
+    }
+  });
+
+  it('clears stale abi-locale when switching from an en user to a user with null locale', async () => {
+    const originalLanguage = window.navigator.language;
+    Object.defineProperty(window.navigator, 'language', {
+      value: 'fr-FR',
+      configurable: true,
+    });
+    try {
+      useUiStore.getState().setInstanceDefaultLocale('zh-CN');
+      useAuthStore.getState().applyAuthSession(
+        makeAuthPayload({ ...ADMIN_USER, locale: 'en' }, 'tok-en-user'),
+      );
+      await waitFor(() => {
+        expect(window.localStorage.getItem('abi-locale')).toBe('en');
+        expect(useUiStore.getState().locale).toBe('en');
+      });
+
+      // Switch to a different user whose personal locale is null -> falls back to instanceDefaultLocale ('zh-CN')
+      useAuthStore.getState().applyAuthSession(
+        makeAuthPayload({ ...SECOND_USER, locale: null }, 'tok-null-locale-user'),
+      );
+      await waitFor(() => {
+        expect(window.localStorage.getItem('abi-locale')).toBeNull();
+        expect(useUiStore.getState().locale).toBe('zh-CN');
+      });
+    } finally {
+      Object.defineProperty(window.navigator, 'language', {
+        value: originalLanguage,
+        configurable: true,
+      });
+    }
   });
 
   it('auto-restores session on page reload via HttpOnly refresh cookie without showing login page', async () => {

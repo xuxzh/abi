@@ -100,6 +100,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
     if (payload.user.locale) {
       void useUiStore.getState().setLocale(payload.user.locale);
+    } else if (isUserSwitch) {
+      void useUiStore.getState().resetLocaleToDefault();
     }
   },
 

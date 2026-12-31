@@ -465,6 +465,17 @@ describe('M1-2 Bootstrap, local authentication, rotating refresh sessions & rate
       });
       expect(afterLogoutRefresh.status).toBe(401);
 
+      // 3rd consecutive failed refresh exhausted the auth.refresh rate-limit window (maxAttempts=3).
+      const rateLimitedRefresh = await fetch(`${baseUrl}/api/v1/auth/refresh`, {
+        method: 'POST',
+        headers: { Cookie: cookieLogout },
+      });
+      expect(rateLimitedRefresh.status).toBe(429);
+      expect(rateLimitedRefresh.headers.get('retry-after')).toBeTruthy();
+
+      // Advance past the 300s rate-limit window so subsequent refresh checks run normally.
+      currentNowMs += 301_000;
+
       const logoutAudit = await adminPool.query<{ count: string }>(
         `SELECT COUNT(*)::text AS count FROM abi_access_log
          WHERE event_type = 'auth.logout' AND outcome = 'allowed'`,

@@ -1,3 +1,4 @@
+import { formatPasswordViolationMessage, validatePasswordAgainstPolicy } from '@abi/shared';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { useEffect, useState, type FormEvent } from 'react';
@@ -14,7 +15,9 @@ import {
   Input,
   Label,
 } from '@/components/ui';
+import { usePasswordPolicy } from '@/features/settings';
 import { acceptInvitation, previewInvitation } from '@/features/users/users-api';
+import { getActiveLocale } from '@/i18n';
 import { ApiClientError } from '@/lib/http';
 import { useAuthStore } from '@/stores/auth-store';
 
@@ -23,6 +26,7 @@ export function AcceptInvitePage() {
   const { token } = useParams({ from: '/invite/$token' });
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const passwordPolicy = usePasswordPolicy();
 
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState('');
@@ -30,6 +34,7 @@ export function AcceptInvitePage() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<string[]>([]);
   const [prefilled, setPrefilled] = useState(false);
 
   const previewQuery = useQuery({
@@ -37,6 +42,16 @@ export function AcceptInvitePage() {
     queryFn: ({ signal }) => previewInvitation(token, signal),
     retry: false,
   });
+
+  useEffect(() => {
+    setPrefilled(false);
+    setUsername('');
+    setDisplayName('');
+    setPassword('');
+    setConfirmPassword('');
+    setErrorMessage(null);
+    setFieldErrors([]);
+  }, [token]);
 
   useEffect(() => {
     if (previewQuery.data?.valid && !prefilled) {
@@ -50,9 +65,21 @@ export function AcceptInvitePage() {
   async function handleSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     setErrorMessage(null);
+    setFieldErrors([]);
 
     if (password !== confirmPassword) {
       setErrorMessage(t('auth:passwordMismatch'));
+      return;
+    }
+
+    const violations = validatePasswordAgainstPolicy(password, passwordPolicy, {
+      username: username.trim(),
+    });
+    if (violations.length > 0) {
+      const currentLocale = getActiveLocale();
+      const messages = violations.map((v) => formatPasswordViolationMessage(currentLocale, v));
+      setErrorMessage(messages[0]!);
+      setFieldErrors(messages.slice(1));
       return;
     }
 
@@ -157,7 +184,18 @@ export function AcceptInvitePage() {
         </div>
 
         <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3">
-          {errorMessage && <Alert variant="destructive">{errorMessage}</Alert>}
+          {errorMessage && (
+            <Alert variant="destructive">
+              <div>{errorMessage}</div>
+              {fieldErrors.length > 0 && (
+                <ul className="mt-1 list-disc pl-4 text-xs">
+                  {fieldErrors.map((msg, idx) => (
+                    <li key={idx}>{msg}</li>
+                  ))}
+                </ul>
+              )}
+            </Alert>
+          )}
 
           <div className="space-y-1.5">
             <Label htmlFor="invite-username">{t('auth:username')}</Label>

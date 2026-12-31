@@ -224,6 +224,13 @@ describe('M1-3 ProfileSettingsPage, locale preference sync & self-service sessio
       if (url.endsWith('/api/v1/setup/status')) {
         return jsonEnvelope({ initialized: true });
       }
+      if (url.endsWith('/api/v1/system/public')) {
+        return jsonEnvelope({
+          instanceName: 'ABI',
+          defaultLocale: 'zh-CN',
+          passwordPolicy: { minLength: 10, requireCharClasses: 0, forbiddenUsername: true },
+        });
+      }
       if (url.endsWith('/api/v1/auth/refresh') && method === 'POST') {
         return jsonEnvelope(makeAuthPayload(serverUser, 'tok-old-pw'));
       }
@@ -306,7 +313,7 @@ describe('M1-3 ProfileSettingsPage, locale preference sync & self-service sessio
     await user.click(screen.getByRole('button', { name: '更新密码' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('当前密码不正确');
 
-    // 3. Policy violation surfaces localized field detail
+    // 3. Policy violation surfaces localized field detail without duplicating the first message
     await user.clear(screen.getByLabelText('当前密码'));
     await user.clear(screen.getByLabelText('新密码'));
     await user.clear(screen.getByLabelText('确认新密码'));
@@ -314,7 +321,7 @@ describe('M1-3 ProfileSettingsPage, locale preference sync & self-service sessio
     await user.type(screen.getByLabelText('新密码'), 'short');
     await user.type(screen.getByLabelText('确认新密码'), 'short');
     await user.click(screen.getByRole('button', { name: '更新密码' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('密码长度不能少于 10 位');
+    expect(await screen.findByRole('alert')).toHaveTextContent(/^密码长度不能少于 10 位$/);
 
     // 4. Valid password change rotates memory token + sessionId, clears inputs, refreshes sessions
     await user.clear(screen.getByLabelText('新密码'));

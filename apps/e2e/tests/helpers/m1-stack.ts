@@ -203,8 +203,10 @@ export async function startManagedM1Stack(dbUrl: string): Promise<ManagedM1Stack
   const jwtSecret = randomBytes(32).toString('hex');
   const dataSourceSecretKey = randomBytes(32).toString('base64');
 
+  // Note: NODE_ENV=test allows connecting to 127.0.0.1 PG 18 (production requires hostname 'postgres')
+  // and disables the background audit retention interval timer during E2E runs.
   const apiEnv = buildSanitizedChildEnv({
-    NODE_ENV: 'production',
+    NODE_ENV: 'test',
     HOST: '127.0.0.1',
     PORT: String(apiPort),
     PLATFORM_DB_URL: dbUrl,
@@ -217,9 +219,6 @@ export async function startManagedM1Stack(dbUrl: string): Promise<ManagedM1Stack
     AUTH_RATE_LIMIT_WINDOW_SECONDS: '300',
     AUTH_RATE_LIMIT_MAX_ATTEMPTS: '15',
   });
-
-  // Note: NODE_ENV=test allows connecting to 127.0.0.1 PG 18 (production requires hostname 'postgres').
-  apiEnv.NODE_ENV = 'test';
 
   await runCommand(process.execPath, [API_MIGRATE_CLI, 'apply'], API_ROOT, apiEnv);
 

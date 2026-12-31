@@ -8,19 +8,11 @@ import type { EntityManager } from 'typeorm';
 import { CLOCK, type Clock } from '../../core/clock/clock.js';
 import { APP_CONFIG, type AppConfig } from '../../core/config/app-config.js';
 import { SystemSettingEntity } from '../../core/database/entities/system-setting.entity.js';
+import { unpackMutationRows } from '../../core/database/pg-helpers.js';
 import { PlatformDatabaseService } from '../../core/database/platform-database.service.js';
+import type { ActorAuditMeta } from '../../core/http/mutation-meta.js';
 import { emitStructuredLog } from '../../core/logging/structured-logger.js';
-import { unpackMutationRows } from '../../identity/token.util.js';
 import { AuditWriteService } from './audit-write.service.js';
-
-export interface RetentionPurgeActorMeta {
-  readonly userId: string;
-  readonly username: string;
-  readonly httpMethod: string | null;
-  readonly httpPath: string | null;
-  readonly ipAddress: string | null;
-  readonly userAgent: string | null;
-}
 
 const DAY_MS = 86_400_000;
 
@@ -70,7 +62,7 @@ export class AuditRetentionService implements OnModuleInit, OnModuleDestroy {
 
   async purgeExpiredLogs(
     nowOverride?: Date,
-    actor?: RetentionPurgeActorMeta,
+    actor?: ActorAuditMeta,
   ): Promise<AuditRetentionPurgeResponse> {
     const now = nowOverride ?? this.clock.now();
 

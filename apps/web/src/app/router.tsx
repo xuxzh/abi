@@ -53,6 +53,7 @@ import {
   WorkspacePlaceholderPage,
 } from '@/features/shell/MilestonePlaceholders';
 import { SettingsLayout } from '@/features/shell/SettingsLayout';
+import { hasExplicitStoredLocale } from '@/i18n';
 import { configureHttpAuthHandlers } from '@/lib/http';
 import { clearSessionAndCaches, useAuthStore } from '@/stores/auth-store';
 import { useUiStore } from '@/stores/ui-store';
@@ -101,8 +102,12 @@ function ShellLayout() {
   useEffect(() => {
     if (publicInfoQuery.data) {
       applyInstanceTitle(publicInfoQuery.data.instanceName);
+      useUiStore.getState().setInstanceDefaultLocale(publicInfoQuery.data.defaultLocale);
+      if (!authUser?.locale && !hasExplicitStoredLocale()) {
+        void useUiStore.getState().resetLocaleToDefault(publicInfoQuery.data.defaultLocale);
+      }
     }
-  }, [publicInfoQuery.data]);
+  }, [publicInfoQuery.data, authUser?.locale]);
 
   const capabilitiesQuery = useQuery({
     queryKey: NAV_CAPABILITIES_QUERY_KEY,
@@ -149,7 +154,9 @@ function ShellLayout() {
       <header className="border-b border-split bg-card">
         <div className="flex h-14 w-full items-center justify-between px-4 sm:px-6">
           <Link to={isAuthenticated && capabilities ? capabilities.defaultRoute : '/'} className="flex items-center gap-2">
-            <h1 className="text-lg font-semibold tracking-tight">{t('common:appName')}</h1>
+            <h1 className="text-lg font-semibold tracking-tight">
+              {publicInfoQuery.data?.instanceName || t('common:appName')}
+            </h1>
             <span className="hidden text-xs text-muted-foreground sm:inline">
               {t('common:appTagline')}
             </span>

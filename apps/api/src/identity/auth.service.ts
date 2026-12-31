@@ -139,8 +139,12 @@ export class AuthService {
   async refresh(
     rawRefreshToken: string | undefined,
     meta: RequestClientMeta,
+    rateLimitBucketKey?: string,
   ): Promise<CreatedSessionResult> {
     if (!rawRefreshToken || rawRefreshToken.trim().length === 0) {
+      if (rateLimitBucketKey) {
+        this.rateLimits.recordFailure(rateLimitBucketKey);
+      }
       await this.audit.recordAccessBestEffort({
         eventType: 'auth.refresh',
         outcome: 'denied',
@@ -154,7 +158,18 @@ export class AuthService {
       });
     }
 
-    return this.sessions.refreshSession(rawRefreshToken, meta);
+    try {
+      const result = await this.sessions.refreshSession(rawRefreshToken, meta);
+      if (rateLimitBucketKey) {
+        this.rateLimits.reset(rateLimitBucketKey);
+      }
+      return result;
+    } catch (error) {
+      if (error instanceof UnauthorizedException && rateLimitBucketKey) {
+        this.rateLimits.recordFailure(rateLimitBucketKey);
+      }
+      throw error;
+    }
   }
 
   async logout(
