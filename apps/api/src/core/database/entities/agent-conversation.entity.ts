@@ -24,6 +24,12 @@ export class AgentConversationEntity {
   @Column({ type: 'varchar', length: 16, default: 'active' })
   status!: ConversationStatus;
 
+  @Column({ name: 'context_start_task_id', type: 'uuid', nullable: true })
+  contextStartTaskId!: string | null;
+
+  @Column({ name: 'context_start_at', type: 'timestamptz', nullable: true })
+  contextStartAt!: Date | null;
+
   @Column({ name: 'last_activity_at', type: 'timestamptz', default: () => 'now()' })
   lastActivityAt!: Date;
 

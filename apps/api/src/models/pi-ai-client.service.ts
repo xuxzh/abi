@@ -210,7 +210,7 @@ export class PiAiClientService {
       };
       eventStream = streamAnthropicMessages(piModel, normalizedContext, {
         ...commonOptions,
-        ...(target.authMode === 'api_key' && target.apiKey ? { apiKey: target.apiKey } : {}),
+        apiKey: target.authMode === 'api_key' && target.apiKey ? target.apiKey : 'abi-no-auth',
         claudeCodeToolNames: false,
       });
     } else {
