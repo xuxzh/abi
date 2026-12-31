@@ -8,9 +8,13 @@ import { Body, Controller, Get, Inject, Put, Req, UseGuards } from '@nestjs/comm
 import type { Request } from 'express';
 import { buildMutationMeta } from '../../core/http/mutation-meta.js';
 import { ZodValidationPipe } from '../../core/http/zod-validation.pipe.js';
-import { CurrentAuth, type AuthContext } from '../../identity/auth-context.js';
-import { AuthGuard } from '../../identity/auth.guard.js';
-import { PermissionGuard, RequirePermissions } from '../../identity/permission.guard.js';
+import {
+  AuthGuard,
+  CurrentAuth,
+  PermissionGuard,
+  RequirePermissions,
+  type AuthContext,
+} from '../../identity/index.js';
 import { SystemSettingsService } from './system-settings.service.js';
 
 @Controller('system')

@@ -37,15 +37,59 @@ jobs:
       - run: pnpm check
       - name: Create hardened PostgreSQL test role
         env:
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
           PGPASSWORD: abi_test_password
-        run: |
-          psql -h 127.0.0.1 -U postgres -d abi_test -v ON_ERROR_STOP=1 \
-            -c "CREATE ROLE abi_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD 'abi_app_test_password';" \
-            -c "ALTER DATABASE abi_test OWNER TO abi_app;" \
-            -c "REVOKE ALL ON DATABASE abi_test FROM PUBLIC;" \
-            -c "GRANT ALL PRIVILEGES ON DATABASE abi_test TO abi_app;" \
-            -c "ALTER SCHEMA public OWNER TO abi_app;"
+          POSTGRES_USER: postgres
+          POSTGRES_DB: abi_test
+          ABI_APP_USER: abi_app
+          ABI_APP_DB: abi_test
+          ABI_APP_PASSWORD: abi_app_test_password
+        run: bash deploy/postgres/01-harden-app-role.sh
       - name: Integration tests (PostgreSQL 18)
         env:
           ABI_TEST_DB_URL: postgresql://abi_app:abi_app_test_password@127.0.0.1:5432/abi_test
         run: pnpm test:integration
+
+  e2e:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: abi_e2e
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: abi_e2e_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d abi_e2e"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.18.0
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm --filter @abi/e2e exec playwright install chromium
+      - name: Create hardened PostgreSQL E2E role
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGPASSWORD: abi_e2e_password
+          POSTGRES_USER: postgres
+          POSTGRES_DB: abi_e2e
+          ABI_APP_USER: abi_app
+          ABI_APP_DB: abi_e2e
+          ABI_APP_PASSWORD: abi_app_e2e_password
+        run: bash deploy/postgres/01-harden-app-role.sh
+      - name: Full-stack Playwright E2E (M1 acceptance)
+        env:
+          ABI_E2E_DB_URL: postgresql://abi_app:abi_app_e2e_password@127.0.0.1:5432/abi_e2e
+        run: pnpm --filter @abi/e2e exec playwright test tests/m1-acceptance.spec.ts

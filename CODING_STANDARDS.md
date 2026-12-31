@@ -8,9 +8,14 @@ This document holds judgement-call standards checked during `/code-review`. Mech
 - Redact secrets, tokens, and multi-dialect DB URLs before emitting errors to clients or stderr.
 
 ## Module Ownership Inside `apps/api/src/core`
-- Place cross-cutting helpers in neutral modules (`core/security/`, `core/database/postgres-version.ts`), not inside HTTP filters or the migration runner.
+- Place cross-cutting helpers in neutral modules (`core/security/`, `core/database/postgres-version.ts`, `core/database/pg-helpers.ts`, `core/http/mutation-meta.ts`), not inside HTTP filters, the migration runner, or business modules. Reuse existing helpers (`toIsoString`, `isPgUniqueViolation`, `escapeLikePattern`, `unpackMutationRows`, `buildMutationMeta`) instead of reimplementing them locally.
 - Keep `core/database` and `core/config` independent of `core/http`.
 - Share validation schemas and normalization helpers across sibling entrypoints (`loadAppConfig` / `loadDatabaseConfig`, `loadMigrationFiles` / `diffMigrations`) so rules cannot drift.
+
+## Auth, Rate Limiting & Copy
+- Clear auth/refresh cookies only on explicit auth rejection (`UnauthorizedException`), never on transient DB or server errors.
+- Keep in-memory rate-limit maps bounded against active-key floods (sweep expired entries, then evict oldest).
+- Keep user-facing `i18n` copy aligned with `GLOSSARY.md` (`User`, not `Account`).
 
 ## Tests & Evidence
 - Integration tests must require an explicit isolated test DB env var (`ABI_TEST_DB_URL`) and strip ambient discrete DB env vars (`POSTGRES_*`) when spawning child CLI processes.

@@ -21,9 +21,13 @@ import {
 import type { Request } from 'express';
 import { buildMutationMeta } from '../../core/http/mutation-meta.js';
 import { ZodValidationPipe } from '../../core/http/zod-validation.pipe.js';
-import { CurrentAuth, type AuthContext } from '../../identity/auth-context.js';
-import { AuthGuard } from '../../identity/auth.guard.js';
-import { PermissionGuard, RequirePermissions } from '../../identity/permission.guard.js';
+import {
+  AuthGuard,
+  CurrentAuth,
+  PermissionGuard,
+  RequirePermissions,
+  type AuthContext,
+} from '../../identity/index.js';
 import { AuditQueryService } from './audit-query.service.js';
 import { AuditRetentionService } from './audit-retention.service.js';
 
