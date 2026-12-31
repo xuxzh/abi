@@ -11,7 +11,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { Check, Copy, MessageSquarePlus, Pencil, Play, RotateCw, Send, X } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Alert,
@@ -50,6 +50,7 @@ import {
   fetchConversationMessages,
   fetchConversations,
   fetchSkills,
+  fetchTaskSnapshot,
   lookupTaskReceipt,
   renameConversation,
   sealTaskRequest,
@@ -57,7 +58,7 @@ import {
   submitTask,
   syncConversationIntoCaches,
 } from './conversations-api';
-import { subscribeToTaskEvents } from './task-sse-client';
+import { subscribeToTaskEvents, type TaskSseSubscriptionHandle } from './task-sse-client';
 
 interface ConversationWorkbenchPageProps {
   readonly conversationId?: string;
@@ -266,19 +267,34 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
   const activeTaskId = activeTask?.id ?? null;
   const hasActiveTask = Boolean(activeTask);
 
+  const sseSubscriptionRef = useRef<TaskSseSubscriptionHandle | null>(null);
+  const messagesDataRef = useRef(messagesQuery.data);
+  messagesDataRef.current = messagesQuery.data;
+
   useEffect(() => {
     if (!conversationId || !activeTaskId) {
+      sseSubscriptionRef.current = null;
       setStreamingState(null);
       return;
     }
 
     const expectedGen = useAuthStore.getState().sessionGeneration;
     let disposed = false;
-    setStreamingState({ taskId: activeTaskId, text: '', pollingFallback: false });
+
+    // Seed from any persisted snapshot already loaded (e.g. after refresh or switching back)
+    // so we never discard already-saved text or skip events before coveredEventSeq.
+    const existingAssistant = messagesDataRef.current?.messages.find(
+      (msg) => msg.taskId === activeTaskId && msg.role === 'assistant' && msg.status !== 'hidden',
+    );
+    const initialText = existingAssistant?.content ?? '';
+    const initialLastSeq = existingAssistant?.coveredEventSeq ?? 0;
+
+    setStreamingState({ taskId: activeTaskId, text: initialText, pollingFallback: false });
 
     const sub = subscribeToTaskEvents({
       conversationId,
       taskId: activeTaskId,
+      initialLastSeq,
       onEvent: (event) => {
         if (disposed || useAuthStore.getState().sessionGeneration !== expectedGen) {
           return;
@@ -288,8 +304,42 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
             if (!prev || prev.taskId !== activeTaskId) {
               return { taskId: activeTaskId, text: event.payload.delta, pollingFallback: false };
             }
-            return { ...prev, text: prev.text + event.payload.delta };
+            return { ...prev, text: prev.text + event.payload.delta, pollingFallback: false };
           });
+        }
+      },
+      onSnapshotRequired: async () => {
+        if (disposed || useAuthStore.getState().sessionGeneration !== expectedGen) {
+          return null;
+        }
+        try {
+          const snapshot = await fetchTaskSnapshot(conversationId, activeTaskId);
+          if (disposed || useAuthStore.getState().sessionGeneration !== expectedGen) {
+            return null;
+          }
+          const hiddenBySecurity =
+            snapshot.terminationCategory === 'security' || snapshot.message?.status === 'hidden';
+          if (hiddenBySecurity || isTerminalTaskStatus(snapshot.status)) {
+            setStreamingState(null);
+            void queryClient.invalidateQueries({
+              queryKey: conversationMessagesQueryKey(conversationId),
+            });
+            return {
+              coveredEventSeq: snapshot.coveredEventSeq,
+              terminal: true,
+            };
+          }
+          setStreamingState({
+            taskId: activeTaskId,
+            text: snapshot.message?.content ?? '',
+            pollingFallback: false,
+          });
+          return {
+            coveredEventSeq: snapshot.coveredEventSeq,
+            terminal: false,
+          };
+        } catch {
+          return null;
         }
       },
       onTerminal: () => {
@@ -346,10 +396,14 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
         });
       },
     });
+    sseSubscriptionRef.current = sub;
 
     return () => {
       disposed = true;
       sub.close();
+      if (sseSubscriptionRef.current === sub) {
+        sseSubscriptionRef.current = null;
+      }
     };
   }, [conversationId, activeTaskId, queryClient, sessionGeneration]);
 
@@ -1140,6 +1194,29 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
                               count: task.modelCallsUsed,
                             })}
                           </Badge>
+                        )}
+                        {isStreaming && streamingState?.taskId === msg.taskId && streamingState.pollingFallback && (
+                          <div className="flex items-center gap-2">
+                            <span className="text-muted-foreground">
+                              {t('conversations:pollingFallbackNotice')}
+                            </span>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-6 px-2 text-xs"
+                              onClick={() => {
+                                setStreamingState((prev) =>
+                                  prev && prev.taskId === msg.taskId
+                                    ? { ...prev, pollingFallback: false }
+                                    : prev,
+                                );
+                                sseSubscriptionRef.current?.reconnect();
+                              }}
+                            >
+                              {t('conversations:reconnectStream')}
+                            </Button>
+                          </div>
                         )}
                       </div>
                     )}

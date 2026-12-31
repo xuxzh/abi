@@ -199,4 +199,147 @@ describe('task-sse-client', () => {
     await new Promise((r) => setTimeout(r, 15));
     expect(events).toHaveLength(1);
   });
+
+  it('recovers from snapshot_required by calling onSnapshotRequired and resuming from coveredEventSeq', async () => {
+    const encoder = new TextEncoder();
+    const seenLastEventIds: Array<string | null> = [];
+    let attempt = 0;
+
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      attempt += 1;
+      const headers = new Headers(init?.headers);
+      seenLastEventIds.push(headers.get('Last-Event-ID'));
+      if (attempt === 1) {
+        return new Response(
+          makeByteStream([
+            encoder.encode(
+              'event: stream.control\ndata: {"reason":"snapshot_required"}\n\n',
+            ),
+          ]),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        makeByteStream([
+          encoder.encode(makeDeltaFrame(10, 'duplicate-covered')),
+          encoder.encode(makeDeltaFrame(11, '-after-snapshot')),
+          encoder.encode(makeTerminalFrame(12)),
+        ]),
+        { status: 200 },
+      );
+    }) as unknown as typeof fetch;
+
+    const events: TaskSseEvent[] = [];
+    const onSnapshotRequired = vi.fn(async () => ({
+      coveredEventSeq: 10,
+      terminal: false,
+    }));
+    const onTerminal = vi.fn();
+
+    subscribeToTaskEvents({
+      conversationId: CONV_ID,
+      taskId: TASK_ID,
+      initialLastSeq: 2,
+      fetchImpl,
+      getAccessToken: () => 'tok',
+      getSessionGeneration: () => 1,
+      onEvent: (ev) => events.push(ev),
+      onSnapshotRequired,
+      onTerminal,
+    });
+
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(onSnapshotRequired).toHaveBeenCalledTimes(1);
+    expect(seenLastEventIds).toEqual(['2', '10']);
+    expect(events.map((e) => `${e.event}:${e.seq}`)).toEqual([
+      'message.delta:11',
+      'task.succeeded:12',
+    ]);
+    expect(onTerminal).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops subscribing immediately when onSnapshotRequired reports a terminal snapshot', async () => {
+    const encoder = new TextEncoder();
+    const fetchImpl = vi.fn(async () =>
+      new Response(
+        makeByteStream([
+          encoder.encode(
+            'event: stream.control\ndata: {"reason":"snapshot_required"}\n\n',
+          ),
+        ]),
+        { status: 200 },
+      ),
+    ) as unknown as typeof fetch;
+
+    const onSnapshotRequired = vi.fn(async () => ({
+      coveredEventSeq: 42,
+      terminal: true,
+    }));
+
+    subscribeToTaskEvents({
+      conversationId: CONV_ID,
+      taskId: TASK_ID,
+      fetchImpl,
+      getAccessToken: () => 'tok',
+      getSessionGeneration: () => 1,
+      onEvent: () => undefined,
+      onSnapshotRequired,
+    });
+
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(onSnapshotRequired).toHaveBeenCalledTimes(1);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('backs off 1, 2, 4, 8, 15s then falls back to 5s REST polling, supports manual reconnect and online reconcile', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchImpl = vi.fn(async () => {
+        throw new Error('offline');
+      }) as unknown as typeof fetch;
+      const onPollingFallback = vi.fn();
+      const onReconcile = vi.fn();
+
+      const handle = subscribeToTaskEvents({
+        conversationId: CONV_ID,
+        taskId: TASK_ID,
+        fetchImpl,
+        getAccessToken: () => 'tok',
+        getSessionGeneration: () => 1,
+        jitterMs: () => 0,
+        onEvent: () => undefined,
+        onPollingFallback,
+        onReconcile,
+      });
+
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+      for (const delay of [1_000, 2_000, 4_000, 8_000, 15_000]) {
+        await vi.advanceTimersByTimeAsync(delay);
+      }
+      // Initial + 5 retries = 6 attempts total before polling fallback.
+      expect(fetchImpl).toHaveBeenCalledTimes(6);
+      expect(onPollingFallback).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(onReconcile).toHaveBeenCalledTimes(1);
+
+      // Browser coming back online triggers immediate reconcile + reconnect.
+      window.dispatchEvent(new Event('online'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(onReconcile).toHaveBeenCalledTimes(2);
+      expect(fetchImpl).toHaveBeenCalledTimes(7);
+
+      // Closing clears all timers.
+      handle.close();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(fetchImpl).toHaveBeenCalledTimes(7);
+      expect(onReconcile).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

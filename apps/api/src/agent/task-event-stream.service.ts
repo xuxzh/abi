@@ -8,6 +8,9 @@ import {
   isTerminalTaskSseEventType,
   isTerminalTaskStatus,
   parseTaskSseEvent,
+  type TaskMessageRole,
+  type TaskMessageStatus,
+  type TaskSnapshotResponse,
   type TaskSseControlReason,
   type TaskSseEvent,
   type TaskStatus,
@@ -61,6 +64,7 @@ interface TaskStreamState {
   readonly taskId: string;
   readonly conversationId: string;
   lastSeq: number;
+  evictedUpToSeq: number;
   terminal: boolean;
   securityTerminated: boolean;
   buffer: BufferedEvent[];
@@ -90,6 +94,31 @@ interface TaskOwnershipRow {
   owner_user_id: string;
   status: TaskStatus;
   termination_category: TaskTerminationCategory | null;
+  covered_event_seq: number | string | null;
+}
+
+interface TaskSnapshotRow {
+  id: string;
+  conversation_id: string;
+  owner_user_id: string;
+  status: TaskStatus;
+  reason_code: string | null;
+  termination_category: TaskTerminationCategory | null;
+  next_event_seq: number | string;
+  model_calls_used: number | string;
+  tool_calls_used: number | string;
+  last_error_code: string | null;
+  last_error_message_key: string | null;
+  accepted_at: Date | string;
+  started_at: Date | string | null;
+  finished_at: Date | string | null;
+  message_id: string | null;
+  message_role: TaskMessageRole | null;
+  message_status: TaskMessageStatus | null;
+  message_content: string | null;
+  covered_event_seq: number | string | null;
+  message_created_at: Date | string | null;
+  message_updated_at: Date | string | null;
 }
 
 interface PersistedTaskEventRow {
@@ -204,6 +233,7 @@ export class TaskEventStreamService implements OnModuleInit, OnModuleDestroy {
         taskId,
         conversationId,
         lastSeq: 0,
+        evictedUpToSeq: 0,
         terminal: false,
         securityTerminated: false,
         buffer: [],
@@ -358,6 +388,9 @@ export class TaskEventStreamService implements OnModuleInit, OnModuleDestroy {
       const removed = state.buffer.shift();
       if (removed) {
         state.bufferBytes -= removed.byteLength;
+        if (removed.seq > state.evictedUpToSeq) {
+          state.evictedUpToSeq = removed.seq;
+        }
       }
     }
 
@@ -384,6 +417,125 @@ export class TaskEventStreamService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Returns an authorized snapshot of a task's current state, assistant message,
+   * coveredEventSeq, and progress. Security-terminated tasks NEVER expose partial text.
+   */
+  async getTaskSnapshot(input: {
+    readonly auth: AuthContext;
+    readonly conversationId: string;
+    readonly taskId: string;
+    readonly meta: MutationAuditMeta;
+  }): Promise<TaskSnapshotResponse> {
+    const rows = (await this.db.query(
+      `SELECT
+         t.id,
+         t.conversation_id,
+         c.owner_user_id,
+         t.status,
+         t.reason_code,
+         t.termination_category,
+         t.next_event_seq,
+         t.model_calls_used,
+         t.tool_calls_used,
+         t.last_error_code,
+         t.last_error_message_key,
+         t.accepted_at,
+         t.started_at,
+         t.finished_at,
+         m.id AS message_id,
+         m.role AS message_role,
+         m.status AS message_status,
+         m.content AS message_content,
+         m.covered_event_seq,
+         m.created_at AS message_created_at,
+         m.updated_at AS message_updated_at
+       FROM abi_agent_task t
+       INNER JOIN abi_agent_conversation c ON c.id = t.conversation_id
+       LEFT JOIN abi_agent_message m ON m.id = t.assistant_message_id
+       WHERE t.id = $1 AND t.conversation_id = $2
+       LIMIT 1`,
+      [input.taskId, input.conversationId],
+    )) as TaskSnapshotRow[];
+
+    const row = rows[0];
+    if (!row) {
+      throw new NotFoundException({
+        errorCode: 'NOT_FOUND',
+        messageKey: 'task.notFound',
+      });
+    }
+
+    if (row.owner_user_id !== input.auth.userId) {
+      await this.audit.recordOperationBestEffort({
+        actorUserId: input.auth.userId,
+        actorUsername: input.auth.username,
+        action: 'conversation.cross_user_access_denied',
+        resourceKind: 'conversation',
+        resourceId: input.conversationId,
+        outcome: 'denied',
+        httpMethod: input.meta.httpMethod,
+        httpPath: input.meta.httpPath,
+        ipAddress: input.meta.ipAddress,
+        userAgent: input.meta.userAgent,
+        detail: {
+          attemptedAction: 'task.snapshot.read',
+          taskId: input.taskId,
+          reasonCode: 'NOT_OWNER',
+        },
+      });
+      throw new NotFoundException({
+        errorCode: 'NOT_FOUND',
+        messageKey: 'task.notFound',
+      });
+    }
+
+    const state = this.tasks.get(input.taskId);
+    const hiddenBySecurity =
+      row.termination_category === 'security' ||
+      row.message_status === 'hidden' ||
+      state?.securityTerminated === true;
+    const rawCoveredSeq = Math.max(0, Number(row.covered_event_seq ?? 0) || 0);
+    const coveredEventSeq = hiddenBySecurity ? 0 : rawCoveredSeq;
+    const nextSeq = Math.max(1, Number(row.next_event_seq ?? 1) || 1);
+    const lastSeq = hiddenBySecurity
+      ? Math.max(0, nextSeq - 1)
+      : Math.max(0, nextSeq - 1, state?.lastSeq ?? 0, coveredEventSeq);
+
+    const message =
+      row.message_id && row.message_role && row.message_status && row.message_created_at && row.message_updated_at
+        ? {
+            id: row.message_id,
+            role: row.message_role,
+            status: hiddenBySecurity ? ('hidden' as const) : row.message_status,
+            content: hiddenBySecurity ? '' : (row.message_content ?? ''),
+            coveredEventSeq: hiddenBySecurity ? 0 : rawCoveredSeq,
+            createdAt: toIsoString(row.message_created_at),
+            updatedAt: toIsoString(row.message_updated_at),
+          }
+        : null;
+
+    return {
+      conversationId: row.conversation_id,
+      taskId: row.id,
+      status: row.status,
+      reasonCode: row.reason_code ?? null,
+      terminationCategory: row.termination_category ?? null,
+      coveredEventSeq,
+      lastSeq,
+      message,
+      progress: {
+        modelCallsUsed: Math.max(0, Number(row.model_calls_used ?? 0) || 0),
+        toolCallsUsed: Math.max(0, Number(row.tool_calls_used ?? 0) || 0),
+        lastErrorCode: row.last_error_code ?? null,
+        lastErrorMessageKey: row.last_error_message_key ?? null,
+      },
+      acceptedAt: toIsoString(row.accepted_at),
+      startedAt: row.started_at ? toIsoString(row.started_at) : null,
+      finishedAt: row.finished_at ? toIsoString(row.finished_at) : null,
+    };
+  }
+
+  /**
    * Opens a task-level SSE subscription after verifying ownership, task association,
    * and zero credentials in URL query parameters.
    */
@@ -406,9 +558,11 @@ export class TaskEventStreamService implements OnModuleInit, OnModuleDestroy {
          t.conversation_id,
          c.owner_user_id,
          t.status,
-         t.termination_category
+         t.termination_category,
+         m.covered_event_seq
        FROM abi_agent_task t
        INNER JOIN abi_agent_conversation c ON c.id = t.conversation_id
+       LEFT JOIN abi_agent_message m ON m.id = t.assistant_message_id
        WHERE t.id = $1 AND t.conversation_id = $2
        LIMIT 1`,
       [input.taskId, input.conversationId],
@@ -464,6 +618,21 @@ export class TaskEventStreamService implements OnModuleInit, OnModuleDestroy {
       state.terminal = true;
       state.buffer = [];
       state.bufferBytes = 0;
+    }
+
+    // Detect gaps where in-memory deltas were evicted (512 items / 512 KiB) or lost on restart
+    // so the client replaces local state with the authoritative PG snapshot before resuming.
+    const coveredEventSeq = Math.max(0, Number(row.covered_event_seq ?? 0) || 0);
+    const hasBufferGap =
+      !isSecurityTerminated &&
+      (state.evictedUpToSeq > lastEventId ||
+        (state.buffer.length === 0 && coveredEventSeq > lastEventId));
+    if (hasBufferGap) {
+      if (!res.writableEnded && !res.destroyed) {
+        res.write(formatSseFrame(TASK_SSE_CONTROL_EVENT, { reason: 'snapshot_required' }));
+        res.end();
+      }
+      return;
     }
 
     // Load persisted events after Last-Event-ID and merge with bounded in-memory buffer.

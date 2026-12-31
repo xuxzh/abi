@@ -203,6 +203,7 @@ export const TaskMessageItemSchema = z
     role: TaskMessageRoleSchema,
     status: TaskMessageStatusSchema,
     content: z.string(),
+    coveredEventSeq: z.number().int().nonnegative().optional(),
     createdAt: z.string(),
     updatedAt: z.string(),
   })
@@ -343,6 +344,7 @@ export const TASK_SSE_CONTROL_REASONS = [
   'auth_expired',
   'forbidden',
   'security_terminated',
+  'snapshot_required',
   'closing',
   'not_found',
 ] as const;
@@ -355,6 +357,47 @@ export const TaskSseControlEventSchema = z
   })
   .strict();
 export type TaskSseControlEvent = z.infer<typeof TaskSseControlEventSchema>;
+
+export const TaskSnapshotMessageSchema = z
+  .object({
+    id: z.string().uuid(),
+    role: TaskMessageRoleSchema,
+    status: TaskMessageStatusSchema,
+    content: z.string(),
+    coveredEventSeq: z.number().int().nonnegative(),
+    createdAt: z.string(),
+    updatedAt: z.string(),
+  })
+  .strict();
+export type TaskSnapshotMessage = z.infer<typeof TaskSnapshotMessageSchema>;
+
+export const TaskSnapshotProgressSchema = z
+  .object({
+    modelCallsUsed: z.number().int().nonnegative(),
+    toolCallsUsed: z.number().int().nonnegative(),
+    lastErrorCode: z.string().nullable(),
+    lastErrorMessageKey: z.string().nullable(),
+  })
+  .strict();
+export type TaskSnapshotProgress = z.infer<typeof TaskSnapshotProgressSchema>;
+
+export const TaskSnapshotResponseSchema = z
+  .object({
+    conversationId: z.string().uuid(),
+    taskId: z.string().uuid(),
+    status: TaskStatusSchema,
+    reasonCode: z.string().nullable(),
+    terminationCategory: TaskTerminationCategorySchema.nullable(),
+    coveredEventSeq: z.number().int().nonnegative(),
+    lastSeq: z.number().int().nonnegative(),
+    message: TaskSnapshotMessageSchema.nullable(),
+    progress: TaskSnapshotProgressSchema,
+    acceptedAt: z.string(),
+    startedAt: z.string().nullable(),
+    finishedAt: z.string().nullable(),
+  })
+  .strict();
+export type TaskSnapshotResponse = z.infer<typeof TaskSnapshotResponseSchema>;
 
 export const TaskAcceptedPayloadSchema = z
   .object({

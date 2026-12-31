@@ -20,6 +20,7 @@ import {
   PendingSubmissionRecordSchema,
   SealRequestResponseSchema,
   TaskReceiptSchema,
+  TaskSnapshotResponseSchema,
   TaskSseControlEventSchema,
   canTransitionTaskStatus,
   isActiveTaskStatus,
@@ -401,5 +402,72 @@ describe('tasks shared contract', () => {
     });
     expect(ctrl.reason).toBe('security_terminated');
     expect(TaskSseControlEventSchema.safeParse({ reason: 'unknown' }).success).toBe(false);
+    expect(TaskSseControlEventSchema.parse({ reason: 'snapshot_required' }).reason).toBe(
+      'snapshot_required',
+    );
+  });
+
+  it('validates TaskSnapshotResponseSchema strictly including coveredEventSeq and progress', () => {
+    const valid = TaskSnapshotResponseSchema.parse({
+      conversationId: UUID_1,
+      taskId: UUID_2,
+      status: 'running',
+      reasonCode: null,
+      terminationCategory: null,
+      coveredEventSeq: 12,
+      lastSeq: 15,
+      message: {
+        id: UUID_3,
+        role: 'assistant',
+        status: 'streaming',
+        content: 'partial text',
+        coveredEventSeq: 12,
+        createdAt: '2026-12-31T15:00:00.000Z',
+        updatedAt: '2026-12-31T15:00:01.000Z',
+      },
+      progress: {
+        modelCallsUsed: 1,
+        toolCallsUsed: 0,
+        lastErrorCode: null,
+        lastErrorMessageKey: null,
+      },
+      acceptedAt: '2026-12-31T15:00:00.000Z',
+      startedAt: '2026-12-31T15:00:00.100Z',
+      finishedAt: null,
+    });
+    expect(valid.coveredEventSeq).toBe(12);
+    expect(valid.message?.content).toBe('partial text');
+
+    expect(
+      TaskSnapshotResponseSchema.safeParse({
+        ...valid,
+        coveredEventSeq: -1,
+      }).success,
+    ).toBe(false);
+
+    expect(
+      TaskSnapshotResponseSchema.safeParse({
+        ...valid,
+        extra: 'rejected',
+      }).success,
+    ).toBe(false);
+
+    const messagesPayload = ConversationMessagesResponseSchema.parse({
+      conversationId: UUID_1,
+      messages: [
+        {
+          id: UUID_3,
+          taskId: UUID_2,
+          role: 'assistant',
+          status: 'streaming',
+          content: 'partial text',
+          coveredEventSeq: 12,
+          createdAt: '2026-12-31T15:00:00.000Z',
+          updatedAt: '2026-12-31T15:00:01.000Z',
+        },
+      ],
+      tasks: [],
+    });
+    expect(messagesPayload.messages[0]?.coveredEventSeq).toBe(12);
   });
 });

@@ -5,6 +5,7 @@ import {
   type SubmitTaskRequest,
   type SubmitTaskResponse,
   type TaskReceipt,
+  type TaskSnapshotResponse,
 } from '@abi/shared';
 import {
   Body,
@@ -131,6 +132,23 @@ export class TasksController {
       taskId,
       buildMutationMeta(request),
     );
+  }
+
+  @Get('tasks/:taskId/snapshot')
+  async getTaskSnapshot(
+    @Param('conversationId', new ZodValidationPipe(UuidParamSchema))
+    conversationId: string,
+    @Param('taskId', new ZodValidationPipe(UuidParamSchema))
+    taskId: string,
+    @CurrentAuth() auth: AuthContext,
+    @Req() request: Request,
+  ): Promise<TaskSnapshotResponse> {
+    return this.streams.getTaskSnapshot({
+      auth,
+      conversationId,
+      taskId,
+      meta: buildMutationMeta(request),
+    });
   }
 
   @Get('tasks/:taskId/events')

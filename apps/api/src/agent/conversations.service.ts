@@ -88,6 +88,7 @@ interface ConversationMessageRow {
   role: TaskMessageRole;
   status: TaskMessageStatus;
   content: string;
+  covered_event_seq: number | string;
   termination_category: TaskTerminationCategory | null;
   created_at: Date | string;
   updated_at: Date | string;
@@ -669,6 +670,7 @@ export class ConversationsService {
          m.role,
          m.status,
          m.content,
+         m.covered_event_seq,
          t.termination_category,
          m.created_at,
          m.updated_at
@@ -728,6 +730,7 @@ export class ConversationsService {
         role: row.role,
         status: hiddenBySecurity ? 'hidden' : row.status,
         content: hiddenBySecurity ? '' : row.content,
+        coveredEventSeq: hiddenBySecurity ? 0 : Math.max(0, Number(row.covered_event_seq ?? 0) || 0),
         createdAt: toIsoString(row.created_at),
         updatedAt: toIsoString(row.updated_at),
       };

@@ -7,6 +7,7 @@ import {
   SkillListResponseSchema,
   SubmitTaskResponseSchema,
   TaskReceiptSchema,
+  TaskSnapshotResponseSchema,
   type ConversationDetail,
   type ConversationListQuery,
   type ConversationListResponse,
@@ -19,6 +20,7 @@ import {
   type SubmitTaskRequest,
   type SubmitTaskResponse,
   type TaskReceipt,
+  type TaskSnapshotResponse,
 } from '@abi/shared';
 import type { QueryClient } from '@tanstack/react-query';
 import { ApiClientError, StaleSessionError, fetchApiData } from '@/lib/http';
@@ -111,6 +113,21 @@ export async function fetchConversationMessages(
   return fetchApiData(
     `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages`,
     ConversationMessagesResponseSchema,
+    {
+      method: 'GET',
+      signal,
+    },
+  );
+}
+
+export async function fetchTaskSnapshot(
+  conversationId: string,
+  taskId: string,
+  signal?: AbortSignal,
+): Promise<TaskSnapshotResponse> {
+  return fetchApiData(
+    `/api/v1/conversations/${encodeURIComponent(conversationId)}/tasks/${encodeURIComponent(taskId)}/snapshot`,
+    TaskSnapshotResponseSchema,
     {
       method: 'GET',
       signal,

@@ -121,6 +121,10 @@ export interface TaskSseSubscriptionOptions {
   readonly onForbidden?: () => void;
   readonly onNotFound?: () => void;
   readonly onSecurityTerminated?: () => void;
+  readonly onSnapshotRequired?: () => Promise<{
+    readonly coveredEventSeq: number;
+    readonly terminal: boolean;
+  } | null>;
   readonly onPollingFallback?: () => void;
   readonly onReconcile?: () => void;
   readonly fetchImpl?: typeof fetch;
@@ -160,6 +164,7 @@ export function subscribeToTaskEvents(
   let closed = false;
   let completed = false;
   let failedAttempts = 0;
+  let snapshotRetries = 0;
   let authRetriedOnce = false;
   let activeController: AbortController | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -280,6 +285,34 @@ export function subscribeToTaskEvents(
           close();
           options.onSecurityTerminated?.();
           return false;
+        case 'snapshot_required': {
+          if (!options.onSnapshotRequired || snapshotRetries >= 3) {
+            scheduleReconnect();
+            return false;
+          }
+          snapshotRetries += 1;
+          void options
+            .onSnapshotRequired()
+            .then((result) => {
+              if (!isAlive()) return;
+              if (!result) {
+                scheduleReconnect();
+                return;
+              }
+              if (result.terminal) {
+                completed = true;
+                close();
+                return;
+              }
+              lastSeq = Math.max(0, result.coveredEventSeq);
+              void connect();
+            })
+            .catch(() => {
+              if (!isAlive()) return;
+              scheduleReconnect();
+            });
+          return false;
+        }
         case 'closing':
           scheduleReconnect();
           return false;
@@ -307,6 +340,7 @@ export function subscribeToTaskEvents(
       return true;
     }
     lastSeq = event.seq;
+    snapshotRetries = 0;
     options.onEvent(event);
 
     if (isTerminalTaskSseEventType(event.event)) {

@@ -482,6 +482,7 @@ export class AgentRunnerService
     let taskTimeoutHit = false;
     let activeEntry: ActiveTaskEntry | null = null;
     let taskTimeoutTimer: NodeJS.Timeout | undefined;
+    let snapshotTimer: NodeJS.Timeout | undefined;
 
     try {
       const taskRows = (await this.db.query(
@@ -623,9 +624,18 @@ export class AgentRunnerService
       let lastSnapshotAtMs = this.clock.now().getTime();
       let bytesSinceSnapshot = 0;
       let lastDeltaSeq = startedMeta.msgStartedSeq;
+      let lastFlushedSeq = startedMeta.msgStartedSeq;
       let snapshotInFlight = false;
+      let pendingSnapshot = false;
       const flushSnapshot = (force: boolean) => {
-        if (!assistantMessageId || activeEntry?.securityFailure || snapshotInFlight) {
+        if (!assistantMessageId || activeEntry?.securityFailure || activeEntry?.settled) {
+          return;
+        }
+        if (lastDeltaSeq <= lastFlushedSeq && !force) {
+          return;
+        }
+        if (snapshotInFlight) {
+          pendingSnapshot = true;
           return;
         }
         const nowMs = this.clock.now().getTime();
@@ -637,10 +647,12 @@ export class AgentRunnerService
           return;
         }
         snapshotInFlight = true;
+        pendingSnapshot = false;
         lastSnapshotAtMs = nowMs;
         bytesSinceSnapshot = 0;
         const snapshotContent = accumulatedText;
         const coveredSeq = lastDeltaSeq;
+        lastFlushedSeq = coveredSeq;
         const msgId = assistantMessageId;
         void this.db
           .query(
@@ -658,8 +670,18 @@ export class AgentRunnerService
           })
           .finally(() => {
             snapshotInFlight = false;
+            if (pendingSnapshot && !activeEntry?.securityFailure && !activeEntry?.settled) {
+              flushSnapshot(true);
+            }
           });
       };
+      // Ensure time-based snapshot flush fires within 1s even when upstream pauses after a small delta.
+      snapshotTimer = setInterval(() => {
+        if (lastDeltaSeq > lastFlushedSeq) {
+          flushSnapshot(false);
+        }
+      }, TASK_SSE_SNAPSHOT_INTERVAL_MS);
+      snapshotTimer.unref?.();
 
       // On-demand skill loading with strict SHA-256 & path containment re-verification.
       let systemPrompt = PLAIN_CHAT_SYSTEM_PROMPT;
@@ -1405,6 +1427,7 @@ export class AgentRunnerService
         }
         this.activeEntries.delete(taskId);
       }
+      if (snapshotTimer) clearInterval(snapshotTimer);
       if (taskTimeoutTimer) clearTimeout(taskTimeoutTimer);
       options?.signal?.removeEventListener('abort', onExternalAbort);
       this.activeAbortControllers.delete(taskId);
