@@ -35,6 +35,7 @@ function ensureDevEnv() {
       `DEMO_RO_PASSWORD=${DEFAULT_DEMO_ENV.DEMO_RO_PASSWORD}`,
       `JWT_SECRET=${randomBytes(32).toString('hex')}`,
       `DATA_SOURCE_SECRET_KEY=${randomBytes(32).toString('base64')}`,
+      `MODEL_SECRET_KEY=${randomBytes(32).toString('base64')}`,
       `BOOTSTRAP_ADMIN_TOKEN=${randomBytes(32).toString('hex')}`,
       `STORAGE_PATH=${resolve(ROOT, 'storage')}`,
       '',
@@ -44,12 +45,22 @@ function ensureDevEnv() {
   }
 
   const parsed = {};
-  for (const line of readFileSync(ENV_FILE, 'utf8').split('\n')) {
+  const rawContent = readFileSync(ENV_FILE, 'utf8');
+  for (const line of rawContent.split('\n')) {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
     const eq = trimmed.indexOf('=');
     if (eq === -1) continue;
     parsed[trimmed.slice(0, eq)] = trimmed.slice(eq + 1);
+  }
+  if (!parsed.MODEL_SECRET_KEY) {
+    const generated = randomBytes(32).toString('base64');
+    const suffix = rawContent.endsWith('\n') ? '' : '\n';
+    writeFileSync(ENV_FILE, `${rawContent}${suffix}MODEL_SECRET_KEY=${generated}\n`, {
+      mode: 0o600,
+    });
+    parsed.MODEL_SECRET_KEY = generated;
+    process.stdout.write('[dev] added missing MODEL_SECRET_KEY to local .env.development\n');
   }
   return parsed;
 }

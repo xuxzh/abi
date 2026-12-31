@@ -11,3 +11,4 @@ export * from './data-sources.js';
 export * from './data-source-schema.js';
 export * from './controlled-query.js';
 export * from './conversations.js';
+export * from './models.js';

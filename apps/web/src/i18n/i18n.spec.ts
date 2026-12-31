@@ -35,6 +35,7 @@ describe('web i18n resources parity', () => {
       'shell',
       'users',
       'settings',
+      'models',
       'dataSources',
       'sqlWorkbench',
       'conversations',

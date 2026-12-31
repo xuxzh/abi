@@ -25,6 +25,7 @@ import {
 import { AuditLogsPage } from '@/features/audit';
 import { ConversationWorkbenchPage, RecentChatsPage } from '@/features/conversations';
 import { DataSourcesPage } from '@/features/data-sources';
+import { ModelsManagementPage } from '@/features/models';
 import { SqlWorkbenchPage } from '@/features/sql-workbench';
 import { AcceptInvitePage } from '@/features/auth/AcceptInvitePage';
 import { LoginPage } from '@/features/auth/LoginPage';
@@ -459,6 +460,15 @@ function ResourceGrantsSettingsRoutePage() {
   );
 }
 
+function ModelsSettingsRoutePage() {
+  const allowed = useAuthStore((state) => Boolean(state.capabilities?.settings.models));
+  return (
+    <CapabilityGate allowed={allowed}>
+      <ModelsManagementPage />
+    </CapabilityGate>
+  );
+}
+
 function SystemSettingsRoutePage() {
   const allowed = useAuthStore((state) => Boolean(state.capabilities?.settings.systemSettings));
   return (
@@ -596,6 +606,12 @@ const resourceGrantsSettingsRoute = createRoute({
   component: ResourceGrantsSettingsRoutePage,
 });
 
+const modelsSettingsRoute = createRoute({
+  getParentRoute: () => settingsRoute,
+  path: '/models',
+  component: ModelsSettingsRoutePage,
+});
+
 const systemSettingsRoute = createRoute({
   getParentRoute: () => settingsRoute,
   path: '/system',
@@ -614,6 +630,7 @@ const settingsRouteTree = settingsRoute.addChildren([
   usersSettingsRoute,
   rolesSettingsRoute,
   resourceGrantsSettingsRoute,
+  modelsSettingsRoute,
   systemSettingsRoute,
   auditSettingsRoute,
 ]);

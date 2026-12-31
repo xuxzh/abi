@@ -16,6 +16,7 @@ const SETTINGS_TABS: readonly SettingsTabEntry[] = [
   { key: 'users', to: '/settings/users', labelKey: 'settings:usersTab' },
   { key: 'roles', to: '/settings/roles', labelKey: 'settings:rolesTab' },
   { key: 'resourceGrants', to: '/settings/resource-grants', labelKey: 'settings:grantsTab' },
+  { key: 'models', to: '/settings/models', labelKey: 'settings:modelsTab' },
   { key: 'systemSettings', to: '/settings/system', labelKey: 'settings:systemTab' },
   { key: 'audit', to: '/settings/audit', labelKey: 'settings:auditTab' },
 ];

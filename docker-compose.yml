@@ -95,6 +95,7 @@ services:
       DEMO_RO_PASSWORD_FILE: /run/abi/secrets/db/demo_ro_password
       JWT_SECRET_FILE: /run/abi/secrets/app/jwt_secret
       DATA_SOURCE_SECRET_KEY_FILE: /run/abi/secrets/app/data_source_secret_key
+      MODEL_SECRET_KEY_FILE: /run/abi/secrets/app/model_secret_key
       BOOTSTRAP_ADMIN_TOKEN_FILE: /run/abi/secrets/app/bootstrap_admin_token
       STORAGE_PATH: /var/lib/abi/storage
       SANDBOX_STATUS: placeholder

@@ -9,6 +9,7 @@ import { ApiResponseInterceptor } from './core/http/api-response.interceptor.js'
 import { AgentModule } from './agent/agent.module.js';
 import { DataModule } from './data/data.module.js';
 import { IdentityModule } from './identity/identity.module.js';
+import { ModelsModule } from './models/models.module.js';
 import { AuditModule } from './system/audit/audit.module.js';
 import { SystemModule } from './system/system.module.js';
 
@@ -23,6 +24,7 @@ import { SystemModule } from './system/system.module.js';
     SystemModule,
     DataModule,
     AgentModule,
+    ModelsModule,
   ],
   providers: [
     { provide: APP_FILTER, useClass: ApiExceptionFilter },

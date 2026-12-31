@@ -62,6 +62,10 @@
     "./conversations": {
       "types": "./dist/conversations.d.ts",
       "default": "./dist/conversations.js"
+    },
+    "./models": {
+      "types": "./dist/models.d.ts",
+      "default": "./dist/models.js"
     }
   },
   "scripts": {
