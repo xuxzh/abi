@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { DatabaseModule } from '../core/database/database.module.js';
+import { DataModule } from '../data/data.module.js';
 import { IdentityModule } from '../identity/identity.module.js';
 import { ModelsModule } from '../models/models.module.js';
 import { AuditModule } from '../system/audit/audit.module.js';
@@ -9,6 +10,8 @@ import { ConversationsService } from './conversations.service.js';
 import { DataRetentionController } from './data-retention.controller.js';
 import { DataRetentionService } from './data-retention.service.js';
 import { EXECUTION_LOCK_EXIT_HANDLER, ExecutionLockService } from './execution-lock.service.js';
+import { ExplorationController } from './exploration.controller.js';
+import { ExplorationPersistenceService } from './exploration-persistence.service.js';
 import { SkillCatalogService } from './skill-catalog.service.js';
 import { SkillsController } from './skills.controller.js';
 import { TASK_DISPATCHER, TaskAdmissionService } from './task-admission.service.js';
@@ -18,8 +21,14 @@ import { TasksController } from './tasks.controller.js';
 import { ToolRegistry } from './tool-runtime.js';
 
 @Module({
-  imports: [DatabaseModule, IdentityModule, AuditModule, ModelsModule],
-  controllers: [ConversationsController, TasksController, DataRetentionController, SkillsController],
+  imports: [DatabaseModule, IdentityModule, AuditModule, ModelsModule, DataModule],
+  controllers: [
+    ConversationsController,
+    TasksController,
+    DataRetentionController,
+    SkillsController,
+    ExplorationController,
+  ],
   providers: [
     TaskRecoveryService,
     ExecutionLockService,
@@ -28,6 +37,7 @@ import { ToolRegistry } from './tool-runtime.js';
     TaskEventStreamService,
     AgentRunnerService,
     DataRetentionService,
+    ExplorationPersistenceService,
     SkillCatalogService,
     ToolRegistry,
     {
@@ -45,6 +55,7 @@ import { ToolRegistry } from './tool-runtime.js';
     TaskEventStreamService,
     AgentRunnerService,
     DataRetentionService,
+    ExplorationPersistenceService,
     ExecutionLockService,
     TaskRecoveryService,
     SkillCatalogService,

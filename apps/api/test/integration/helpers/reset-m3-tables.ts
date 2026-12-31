@@ -29,6 +29,9 @@ export async function resetPlatformTables(
   }
 
   // Child / leaf tables first (strict FK order)
+  await pool.query('DELETE FROM abi_exploration_clarification');
+  await pool.query('DELETE FROM abi_exploration_presentation');
+  await pool.query('DELETE FROM abi_exploration_query_result');
   await pool.query('DELETE FROM abi_agent_task_event');
   await pool.query('DELETE FROM abi_agent_message');
   await pool.query('DELETE FROM abi_model_usage');

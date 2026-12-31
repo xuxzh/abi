@@ -16,3 +16,4 @@ export * from './models.js';
 export * from './skills.js';
 export * from './semantics.js';
 export * from './egress-gate.js';
+export * from './exploration.js';
