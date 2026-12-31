@@ -1,4 +1,4 @@
-export { DataSourcesPage, type DataSourcesPageProps } from './DataSourcesPage';
+export { DataSourcesPage } from './DataSourcesPage';
 export { DataSourceForm, type DataSourceFormProps } from './DataSourceForm';
 export {
   DataSourceAccessGrantsTab,

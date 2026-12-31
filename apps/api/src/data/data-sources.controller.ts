@@ -58,6 +58,27 @@ import { DialectRegistryService } from './dialects/dialect-registry.service.js';
 
 const UuidParamSchema = z.string().uuid('Invalid data source UUID');
 
+async function withRequestAbort<T>(
+  request: Request,
+  response: Response,
+  fn: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const abortController = new AbortController();
+  const onClose = () => {
+    if (!response.writableEnded) {
+      abortController.abort();
+    }
+  };
+  request.on('aborted', onClose);
+  response.on('close', onClose);
+  try {
+    return await fn(abortController.signal);
+  } finally {
+    request.off('aborted', onClose);
+    response.off('close', onClose);
+  }
+}
+
 @Controller('data-sources')
 @UseGuards(AuthGuard, AnyPermissionGuard)
 export class DataSourcesController {
@@ -86,30 +107,21 @@ export class DataSourcesController {
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ): Promise<TestDataSourceConnectionResponse> {
-    const abortController = new AbortController();
-    const onClose = () => {
-      if (!response.writableEnded) {
-        abortController.abort();
+    return withRequestAbort(request, response, async (signal) => {
+      try {
+        return await this.dataSources.testConnection(
+          body,
+          auth,
+          buildMutationMeta(request),
+          signal,
+        );
+      } catch (error) {
+        if (error instanceof DataSourceRateLimitException) {
+          response.setHeader('Retry-After', String(error.retryAfterSeconds));
+        }
+        throw error;
       }
-    };
-    request.on('aborted', onClose);
-    response.on('close', onClose);
-    try {
-      return await this.dataSources.testConnection(
-        body,
-        auth,
-        buildMutationMeta(request),
-        abortController.signal,
-      );
-    } catch (error) {
-      if (error instanceof DataSourceRateLimitException) {
-        response.setHeader('Retry-After', String(error.retryAfterSeconds));
-      }
-      throw error;
-    } finally {
-      request.off('aborted', onClose);
-      response.off('close', onClose);
-    }
+    });
   }
 
   @Post('demo/provision')
@@ -120,24 +132,9 @@ export class DataSourcesController {
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ): Promise<DemoSourceProvisionResponse> {
-    const abortController = new AbortController();
-    const onClose = () => {
-      if (!response.writableEnded) {
-        abortController.abort();
-      }
-    };
-    request.on('aborted', onClose);
-    response.on('close', onClose);
-    try {
-      return await this.demoSources.provision(
-        auth,
-        buildMutationMeta(request),
-        abortController.signal,
-      );
-    } finally {
-      request.off('aborted', onClose);
-      response.off('close', onClose);
-    }
+    return withRequestAbort(request, response, (signal) =>
+      this.demoSources.provision(auth, buildMutationMeta(request), signal),
+    );
   }
 
   @Delete('demo')
@@ -221,25 +218,9 @@ export class DataSourcesController {
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ): Promise<SchemaSnapshot> {
-    const abortController = new AbortController();
-    const onClose = () => {
-      if (!response.writableEnded) {
-        abortController.abort();
-      }
-    };
-    request.on('aborted', onClose);
-    response.on('close', onClose);
-    try {
-      return await this.dataSourceSchema.syncSchema(
-        id,
-        auth,
-        buildMutationMeta(request),
-        abortController.signal,
-      );
-    } finally {
-      request.off('aborted', onClose);
-      response.off('close', onClose);
-    }
+    return withRequestAbort(request, response, (signal) =>
+      this.dataSourceSchema.syncSchema(id, auth, buildMutationMeta(request), signal),
+    );
   }
 
   @Get(':id/schema/raw')
@@ -295,26 +276,9 @@ export class DataSourcesController {
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ): Promise<ControlledQueryResponse> {
-    const abortController = new AbortController();
-    const onClose = () => {
-      if (!response.writableEnded) {
-        abortController.abort();
-      }
-    };
-    request.on('aborted', onClose);
-    response.on('close', onClose);
-    try {
-      return await this.controlledQuery.executeQuery(
-        id,
-        body,
-        auth,
-        buildMutationMeta(request),
-        abortController.signal,
-      );
-    } finally {
-      request.off('aborted', onClose);
-      response.off('close', onClose);
-    }
+    return withRequestAbort(request, response, (signal) =>
+      this.controlledQuery.executeQuery(id, body, auth, buildMutationMeta(request), signal),
+    );
   }
 
   @Delete(':id')

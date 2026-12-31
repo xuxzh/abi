@@ -570,6 +570,13 @@ export type DataSourceSummary = z.infer<typeof DataSourceSummarySchema>;
 export const DataSourceListQuerySchema = PaginationQuerySchema.extend({
   dialect: DataSourceDialectSchema.optional(),
   status: DataSourceStatusSchema.optional(),
+  isDemo: z
+    .preprocess((value) => {
+      if (value === 'true') return true;
+      if (value === 'false') return false;
+      return value;
+    }, z.boolean())
+    .optional(),
   search: z.string().trim().max(128).optional(),
 }).strict();
 export type DataSourceListQuery = z.infer<typeof DataSourceListQuerySchema>;

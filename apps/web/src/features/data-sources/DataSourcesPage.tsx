@@ -7,7 +7,7 @@ import {
 } from '@abi/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Database, Plus, Power, PowerOff, RefreshCw, Trash2 } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Alert,
@@ -56,12 +56,7 @@ function extractErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export interface DataSourcesPageProps {
-  /** Extension slot for M2-7 Demo Source provision/rebuild controls. */
-  readonly headerActions?: ReactNode;
-}
-
-export function DataSourcesPage({ headerActions }: DataSourcesPageProps = {}) {
+export function DataSourcesPage() {
   const { t } = useTranslation(['dataSources', 'common']);
   const locale = useUiStore((state) => state.locale);
   const queryClient = useQueryClient();
@@ -99,9 +94,18 @@ export function DataSourcesPage({ headerActions }: DataSourcesPageProps = {}) {
     queryFn: ({ signal }) => fetchDataSources(listFilters, signal),
   });
 
+  const demoExistenceQuery = useQuery({
+    queryKey: dataSourcesListQueryKey({ isDemo: true, page: 1, pageSize: 1 }),
+    queryFn: ({ signal }) => fetchDataSources({ isDemo: true, page: 1, pageSize: 1 }, signal),
+    enabled: hasManagePermission,
+  });
+
   const items = listQuery.data?.items ?? [];
   const dialects = dialectsQuery.data ?? [];
-  const demoSource = items.find((item) => item.isDemo) ?? null;
+  const hasDemoSource =
+    (demoExistenceQuery.data?.total ?? 0) > 0 ||
+    (demoExistenceQuery.data?.items.some((item) => item.isDemo) ?? false) ||
+    items.some((item) => item.isDemo);
 
   const demoMutations = useDemoSourceMutations({
     onProvisionSuccess: (res) => {
@@ -141,8 +145,8 @@ export function DataSourcesPage({ headerActions }: DataSourcesPageProps = {}) {
   });
 
   const effectiveSelected =
-    !isCreating && selectedId
-      ? (items.find((item) => item.id === selectedId) ?? items[0] ?? null)
+    !isCreating && selectedId !== null
+      ? (items.find((item) => item.id === selectedId) ?? null)
       : !isCreating
         ? (items[0] ?? null)
         : null;
@@ -227,10 +231,9 @@ export function DataSourcesPage({ headerActions }: DataSourcesPageProps = {}) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {headerActions}
           {hasManagePermission && (
             <DemoSourceButtons
-              hasDemoSource={demoSource !== null}
+              hasDemoSource={hasDemoSource}
               isPending={demoMutations.isPending}
               onEnable={() => {
                 setActionError(null);

@@ -17,6 +17,7 @@ import { redactSensitiveText } from '../core/security/redact.js';
 import { AuthorizationService, type AuthContext } from '../identity/index.js';
 import { AuditWriteService } from '../system/audit/audit-write.service.js';
 import { ConnectionSecurityGuardService } from './connection-security-guard.service.js';
+import { deleteDataSourceCascadeInTx } from './data-source-cascade.js';
 import { computeSchemaFingerprint } from './data-source-schema.service.js';
 import { DataSourceSecretService } from './data-source-secret.service.js';
 import { toDataSourceSummary } from './data-source-summary.projection.js';
@@ -390,31 +391,6 @@ export class DemoSourceService {
   ): Promise<DemoSourceRemoveResponse> {
     const demoDb = this.requireDemoDb();
 
-    let tablesDropped = 0;
-    try {
-      tablesDropped = await this.dropDemoDatabaseTables(demoDb);
-    } catch (error) {
-      await this.audit.recordOperationBestEffort({
-        actorUserId: actor.userId,
-        actorUsername: actor.username,
-        action: 'data_source.demo_remove',
-        resourceKind: 'data_source',
-        resourceId: 'demo',
-        outcome: 'failed',
-        httpMethod: meta.httpMethod,
-        httpPath: meta.httpPath,
-        ipAddress: meta.ipAddress,
-        userAgent: meta.userAgent,
-        detail: {
-          errorMessage: error instanceof Error ? redactSensitiveText(error.message) : 'Demo DB cleanup failed',
-        },
-      });
-      throw new ServiceUnavailableException({
-        errorCode: 'DATABASE_UNAVAILABLE',
-        messageKey: 'dataSource.connectionFailed',
-      });
-    }
-
     const now = this.clock.now();
     const removedResult = await this.db.runInTransaction(async (manager) => {
       const lockedRows = await this.db.query<{ id: string }>(
@@ -439,7 +415,6 @@ export class DemoSourceService {
             userAgent: meta.userAgent,
             detail: {
               removed: false,
-              tablesDropped,
             },
           },
           manager,
@@ -447,32 +422,14 @@ export class DemoSourceService {
         return { removed: false, dataSourceId: null, revokedGrantCount: 0 };
       }
 
-      await this.db.query(
-        'DELETE FROM abi_data_source_approved_column WHERE data_source_id = $1',
-        [demoId],
+      const { revokedGrantCount } = await deleteDataSourceCascadeInTx({
+        db: this.db,
         manager,
-      );
-      await this.db.query(
-        'DELETE FROM abi_data_source_schema_snapshot WHERE data_source_id = $1',
-        [demoId],
-        manager,
-      );
-      await this.db.query(
-        'DELETE FROM abi_data_source_secret WHERE data_source_id = $1',
-        [demoId],
-        manager,
-      );
-      const revokedRows = await this.db.query<{ id: string }>(
-        `UPDATE abi_resource_grant
-         SET revoked_at = $1, revoked_by = $2, revoke_reason = $3
-         WHERE resource_kind = 'data_source'
-           AND resource_id = $4
-           AND revoked_at IS NULL
-         RETURNING id`,
-        [now, actor.userId, 'demo_source_removed', demoId],
-        manager,
-      );
-      await this.db.query('DELETE FROM abi_data_source WHERE id = $1', [demoId], manager);
+        dataSourceId: demoId,
+        revokedBy: actor.userId,
+        revokedAt: now,
+        revokeReason: 'demo_source_removed',
+      });
 
       await this.audit.recordOperation(
         {
@@ -488,8 +445,7 @@ export class DemoSourceService {
           userAgent: meta.userAgent,
           detail: {
             removed: true,
-            revokedGrantCount: revokedRows.length,
-            tablesDropped,
+            revokedGrantCount,
           },
         },
         manager,
@@ -498,12 +454,38 @@ export class DemoSourceService {
       return {
         removed: true,
         dataSourceId: demoId,
-        revokedGrantCount: revokedRows.length,
+        revokedGrantCount,
       };
     });
 
     if (removedResult.dataSourceId) {
       await this.poolManager.invalidateDataSource(removedResult.dataSourceId);
+    }
+
+    let tablesDropped = 0;
+    try {
+      tablesDropped = await this.dropDemoDatabaseTables(demoDb);
+    } catch (error) {
+      await this.audit.recordOperationBestEffort({
+        actorUserId: actor.userId,
+        actorUsername: actor.username,
+        action: 'data_source.demo_remove',
+        resourceKind: 'data_source',
+        resourceId: removedResult.dataSourceId ?? 'demo',
+        outcome: 'failed',
+        httpMethod: meta.httpMethod,
+        httpPath: meta.httpPath,
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+        detail: {
+          platformRemoved: removedResult.removed,
+          errorMessage: error instanceof Error ? redactSensitiveText(error.message) : 'Demo DB cleanup failed',
+        },
+      });
+      throw new ServiceUnavailableException({
+        errorCode: 'DATABASE_UNAVAILABLE',
+        messageKey: 'dataSource.connectionFailed',
+      });
     }
 
     return {

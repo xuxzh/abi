@@ -432,7 +432,7 @@ export class DataSourceSchemaService {
       });
     }
 
-    const password = await this.loadDecryptedPassword(dataSourceId);
+    const password = await this.secrets.loadDecryptedPassword(dataSourceId);
     const connConfig: DialectConnectionConfig = {
       host: ds.host,
       port: ds.port,
@@ -996,37 +996,6 @@ export class DataSourceSchemaService {
        ORDER BY database_name ASC, schema_name ASC, table_name ASC, column_name ASC`,
       [dataSourceId],
       manager,
-    );
-  }
-
-  private async loadDecryptedPassword(dataSourceId: string): Promise<string | null> {
-    const rows = await this.db.query<{
-      secret_kind: 'database_password' | 'tls_private_key';
-      key_version: string;
-      algorithm: 'aes-256-gcm';
-      iv: string;
-      auth_tag: string;
-      ciphertext: string;
-    }>(
-      `SELECT secret_kind, key_version, algorithm, iv, auth_tag, ciphertext
-       FROM abi_data_source_secret
-       WHERE data_source_id = $1`,
-      [dataSourceId],
-    );
-    const row = rows[0];
-    if (!row) {
-      return null;
-    }
-    return this.secrets.decrypt(
-      dataSourceId,
-      {
-        keyVersion: row.key_version as 'v1',
-        algorithm: row.algorithm,
-        iv: row.iv,
-        authTag: row.auth_tag,
-        ciphertext: row.ciphertext,
-      },
-      row.secret_kind,
     );
   }
 }

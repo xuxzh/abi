@@ -335,7 +335,7 @@ export class ControlledQueryService {
         defaultSchema: ds.default_schema,
         username: ds.username,
       });
-      const password = await this.loadDecryptedPassword(dataSourceId);
+      const password = await this.secrets.loadDecryptedPassword(dataSourceId);
       connConfig = {
         host: ds.host,
         port: ds.port,
@@ -572,36 +572,5 @@ export class ControlledQueryService {
       });
     }
     return row;
-  }
-
-  private async loadDecryptedPassword(dataSourceId: string): Promise<string | null> {
-    const rows = await this.db.query<{
-      secret_kind: 'database_password' | 'tls_private_key';
-      key_version: string;
-      algorithm: 'aes-256-gcm';
-      iv: string;
-      auth_tag: string;
-      ciphertext: string;
-    }>(
-      `SELECT secret_kind, key_version, algorithm, iv, auth_tag, ciphertext
-       FROM abi_data_source_secret
-       WHERE data_source_id = $1`,
-      [dataSourceId],
-    );
-    const row = rows[0];
-    if (!row) {
-      return null;
-    }
-    return this.secrets.decrypt(
-      dataSourceId,
-      {
-        keyVersion: row.key_version as 'v1',
-        algorithm: row.algorithm,
-        iv: row.iv,
-        authTag: row.auth_tag,
-        ciphertext: row.ciphertext,
-      },
-      row.secret_kind,
-    );
   }
 }

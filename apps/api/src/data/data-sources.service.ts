@@ -39,6 +39,7 @@ import {
 } from '../identity/index.js';
 import { AuditWriteService } from '../system/audit/audit-write.service.js';
 import { ConnectionSecurityGuardService } from './connection-security-guard.service.js';
+import { deleteDataSourceCascadeInTx } from './data-source-cascade.js';
 import { DataSourceSecretService } from './data-source-secret.service.js';
 import {
   toDataSourceSummary,
@@ -336,6 +337,10 @@ export class DataSourcesService {
     if (query.status) {
       params.push(query.status);
       conditions.push(`ds.status = $${params.length}`);
+    }
+    if (query.isDemo !== undefined) {
+      params.push(query.isDemo);
+      conditions.push(`ds.is_demo = $${params.length}`);
     }
     if (query.search && query.search.trim().length > 0) {
       params.push(`%${escapeLikePattern(query.search.trim())}%`);
@@ -826,35 +831,14 @@ export class DataSourcesService {
     const deleted = await this.db.runInTransaction(async (manager) => {
       const existing = await this.loadRowForUpdateOrThrow(id, manager);
 
-      await this.db.query(
-        'DELETE FROM abi_data_source_approved_column WHERE data_source_id = $1',
-        [id],
+      const { revokedGrantCount } = await deleteDataSourceCascadeInTx({
+        db: this.db,
         manager,
-      );
-      await this.db.query(
-        'DELETE FROM abi_data_source_schema_snapshot WHERE data_source_id = $1',
-        [id],
-        manager,
-      );
-      await this.db.query(
-        'DELETE FROM abi_data_source_secret WHERE data_source_id = $1',
-        [id],
-        manager,
-      );
-
-      const revokedRows = await this.db.query<{ id: string }>(
-        `UPDATE abi_resource_grant
-         SET revoked_at = $1, revoked_by = $2, revoke_reason = $3
-         WHERE resource_kind = 'data_source'
-           AND resource_id = $4
-           AND revoked_at IS NULL
-         RETURNING id`,
-        [now, actor.userId, 'data_source_deleted', id],
-        manager,
-      );
-      const revokedGrantCount = revokedRows.length;
-
-      await this.db.query('DELETE FROM abi_data_source WHERE id = $1', [id], manager);
+        dataSourceId: id,
+        revokedBy: actor.userId,
+        revokedAt: now,
+        revokeReason: 'data_source_deleted',
+      });
 
       await this.audit.recordOperation(
         {
@@ -933,7 +917,18 @@ export class DataSourcesService {
         });
       }
       if (input.password === undefined) {
-        resolvedPassword = await this.loadDecryptedPassword(input.dataSourceId);
+        const hostMatches =
+          existing.host.trim().toLowerCase() === input.connectionConfig.host.trim().toLowerCase();
+        const portMatches = existing.port === input.connectionConfig.port;
+        const usernameMatches = existing.username === input.connectionConfig.username;
+        const tlsDowngraded = existing.tls_enabled === true && input.connectionConfig.tlsEnabled === false;
+        if (!hostMatches || !portMatches || !usernameMatches || tlsDowngraded) {
+          throw new BadRequestException({
+            errorCode: 'VALIDATION_ERROR',
+            messageKey: 'dataSource.reenterPasswordOnTargetChange',
+          });
+        }
+        resolvedPassword = await this.secrets.loadDecryptedPassword(input.dataSourceId);
       }
     }
 
@@ -1075,17 +1070,6 @@ export class DataSourcesService {
     userId: string,
     auditAction: string,
   ): Promise<void> {
-    const existsRows = await this.db.query<{ id: string }>(
-      'SELECT id FROM abi_data_source WHERE id = $1',
-      [id],
-    );
-    if (existsRows.length === 0) {
-      throw new NotFoundException({
-        errorCode: 'NOT_FOUND',
-        messageKey: 'dataSource.notFound',
-      });
-    }
-
     const canManage = await this.authz.hasResourceAccess({
       userId,
       requiredPermission: 'data_source.manage',
@@ -1102,6 +1086,17 @@ export class DataSourcesService {
           resourceKind: 'data_source',
           resourceId: id,
         },
+      });
+    }
+
+    const existsRows = await this.db.query<{ id: string }>(
+      'SELECT id FROM abi_data_source WHERE id = $1',
+      [id],
+    );
+    if (existsRows.length === 0) {
+      throw new NotFoundException({
+        errorCode: 'NOT_FOUND',
+        messageKey: 'dataSource.notFound',
       });
     }
   }
@@ -1142,36 +1137,5 @@ export class DataSourcesService {
       });
     }
     return row;
-  }
-
-  private async loadDecryptedPassword(dataSourceId: string): Promise<string | null> {
-    const rows = await this.db.query<{
-      secret_kind: 'database_password' | 'tls_private_key';
-      key_version: string;
-      algorithm: 'aes-256-gcm';
-      iv: string;
-      auth_tag: string;
-      ciphertext: string;
-    }>(
-      `SELECT secret_kind, key_version, algorithm, iv, auth_tag, ciphertext
-       FROM abi_data_source_secret
-       WHERE data_source_id = $1`,
-      [dataSourceId],
-    );
-    const row = rows[0];
-    if (!row) {
-      return null;
-    }
-    return this.secrets.decrypt(
-      dataSourceId,
-      {
-        keyVersion: row.key_version as 'v1',
-        algorithm: row.algorithm,
-        iv: row.iv,
-        authTag: row.auth_tag,
-        ciphertext: row.ciphertext,
-      },
-      row.secret_kind,
-    );
   }
 }

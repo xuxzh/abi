@@ -280,7 +280,7 @@ export class MssqlAdapter implements DialectAdapter {
         schemaIntrospection: true,
         controlledQuery: true,
         namedParameters: true,
-        transactionReadOnly: true,
+        transactionReadOnly: false,
         serverSideCancel: true,
         exactDecimals: true,
       },
