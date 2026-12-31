@@ -8,6 +8,7 @@ export const SYSTEM_SETTING_KEYS = [
   'security.passwordPolicy',
   'security.sessionTtlHours',
   'audit.retentionDays',
+  'model.defaultModelId',
 ] as const;
 
 export const SystemSettingKeySchema = z.enum(SYSTEM_SETTING_KEYS);
@@ -28,6 +29,7 @@ export const SystemSettingValueSchemas = {
   'security.passwordPolicy': PasswordPolicySchema,
   'security.sessionTtlHours': z.number().int().min(1).max(720),
   'audit.retentionDays': z.number().int().min(7).max(365),
+  'model.defaultModelId': z.string().uuid().nullable(),
 } as const;
 
 export interface SystemSettingsMap {
@@ -36,6 +38,7 @@ export interface SystemSettingsMap {
   'security.passwordPolicy': PasswordPolicy;
   'security.sessionTtlHours': number;
   'audit.retentionDays': number;
+  'model.defaultModelId': string | null;
 }
 
 export const DEFAULT_SYSTEM_SETTINGS: Readonly<SystemSettingsMap> = {
@@ -48,6 +51,7 @@ export const DEFAULT_SYSTEM_SETTINGS: Readonly<SystemSettingsMap> = {
   },
   'security.sessionTtlHours': 168,
   'audit.retentionDays': 90,
+  'model.defaultModelId': null,
 };
 
 const settingMetaShape = {
@@ -89,6 +93,13 @@ export const SystemSettingItemSchema = z.discriminatedUnion('key', [
     .object({
       key: z.literal('audit.retentionDays'),
       value: SystemSettingValueSchemas['audit.retentionDays'],
+      ...settingMetaShape,
+    })
+    .strict(),
+  z
+    .object({
+      key: z.literal('model.defaultModelId'),
+      value: SystemSettingValueSchemas['model.defaultModelId'],
       ...settingMetaShape,
     })
     .strict(),
@@ -135,6 +146,13 @@ export const UpdateSystemSettingItemSchema = z.discriminatedUnion('key', [
     .object({
       key: z.literal('audit.retentionDays'),
       value: SystemSettingValueSchemas['audit.retentionDays'],
+      version: z.number().int().min(1),
+    })
+    .strict(),
+  z
+    .object({
+      key: z.literal('model.defaultModelId'),
+      value: SystemSettingValueSchemas['model.defaultModelId'],
       version: z.number().int().min(1),
     })
     .strict(),

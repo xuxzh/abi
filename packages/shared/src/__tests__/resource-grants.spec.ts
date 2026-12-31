@@ -218,6 +218,58 @@ describe('@abi/shared resource-grants contracts', () => {
     ).toBe(true);
   });
 
+  it('restricts model resource grants to role subjects, concrete UUID resourceId, and use action', () => {
+    const MODEL_ID = '33333333-3333-4333-8333-333333333333';
+    expect(getResourceActionsForKind('model')).toEqual(['use']);
+
+    expect(
+      CreateResourceGrantRequestSchema.safeParse({
+        subjectType: 'role',
+        subjectId: ROLE_ID,
+        resourceKind: 'model',
+        resourceId: MODEL_ID,
+        action: 'use',
+      }).success,
+    ).toBe(true);
+
+    // Reject user subject
+    expect(
+      CreateResourceGrantRequestSchema.safeParse({
+        subjectType: 'user',
+        subjectId: USER_ID,
+        resourceKind: 'model',
+        resourceId: MODEL_ID,
+        action: 'use',
+      }).success,
+    ).toBe(false);
+
+    // Reject null / omitted / wildcard / non-UUID resourceId
+    for (const invalidId of [null, undefined, '*', 'not-a-uuid', '   ']) {
+      expect(
+        CreateResourceGrantRequestSchema.safeParse({
+          subjectType: 'role',
+          subjectId: ROLE_ID,
+          resourceKind: 'model',
+          resourceId: invalidId,
+          action: 'use',
+        }).success,
+      ).toBe(false);
+    }
+
+    // Reject non-use actions
+    for (const invalidAction of ['manage', 'view', 'edit', 'publish', 'delete']) {
+      expect(
+        CreateResourceGrantRequestSchema.safeParse({
+          subjectType: 'role',
+          subjectId: ROLE_ID,
+          resourceKind: 'model',
+          resourceId: MODEL_ID,
+          action: invalidAction,
+        }).success,
+      ).toBe(false);
+    }
+  });
+
   it('defines bilingual shared error and resource action messages', () => {
     const keys = [
       'authz.resourceGrantExists',

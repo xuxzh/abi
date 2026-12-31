@@ -10,6 +10,7 @@ import {
   hasProviderTargetChanged,
   isModelChatReady,
   normalizeProviderBaseUrl,
+  resolveSelectedModel,
 } from '../models.js';
 
 describe('@abi/shared model provider & model contracts', () => {
@@ -257,5 +258,84 @@ describe('@abi/shared model provider & model contracts', () => {
         streamingReady: true,
       }),
     ).toBe(false);
+  });
+
+  it('resolves selected model strictly by Q15 priority and forces reconfirmation on invalid previous model', () => {
+    const m1 = '11111111-1111-4111-8111-111111111111';
+    const m2 = '22222222-2222-4222-8222-222222222222';
+    const revoked = '99999999-9999-4999-8999-999999999999';
+
+    // 1. Explicit selection wins
+    expect(
+      resolveSelectedModel({
+        availableModelIds: [m1, m2],
+        explicitModelId: m2,
+        conversationLastModelId: m1,
+        defaultModelId: m1,
+      }),
+    ).toEqual({ status: 'selected', modelId: m2, source: 'explicit' });
+
+    // Invalid explicit selection forces reconfirmation (does not fall back)
+    expect(
+      resolveSelectedModel({
+        availableModelIds: [m1, m2],
+        explicitModelId: revoked,
+        conversationLastModelId: m1,
+        defaultModelId: m1,
+      }),
+    ).toEqual({ status: 'reconfirmation_required', invalidModelId: revoked, source: 'explicit' });
+
+    // 2. Conversation last model wins over default
+    expect(
+      resolveSelectedModel({
+        availableModelIds: [m1, m2],
+        conversationLastModelId: m2,
+        defaultModelId: m1,
+      }),
+    ).toEqual({ status: 'selected', modelId: m2, source: 'conversation' });
+
+    // Invalid conversation last model forces reconfirmation even with default or single candidate
+    expect(
+      resolveSelectedModel({
+        availableModelIds: [m1],
+        conversationLastModelId: revoked,
+        defaultModelId: m1,
+      }),
+    ).toEqual({
+      status: 'reconfirmation_required',
+      invalidModelId: revoked,
+      source: 'conversation',
+    });
+
+    // 3. Instance default model
+    expect(
+      resolveSelectedModel({
+        availableModelIds: [m1, m2],
+        defaultModelId: m2,
+      }),
+    ).toEqual({ status: 'selected', modelId: m2, source: 'default' });
+
+    // Unauthorized/unavailable default falls through to candidate rules
+    expect(
+      resolveSelectedModel({
+        availableModelIds: [m1],
+        defaultModelId: revoked,
+      }),
+    ).toEqual({ status: 'selected', modelId: m1, source: 'single_candidate' });
+
+    // 4. Multiple candidates without default require selection
+    expect(
+      resolveSelectedModel({
+        availableModelIds: [m1, m2],
+        defaultModelId: revoked,
+      }),
+    ).toEqual({ status: 'selection_required', candidateCount: 2 });
+
+    // 5. No candidates reports unavailable
+    expect(
+      resolveSelectedModel({
+        availableModelIds: [],
+      }),
+    ).toEqual({ status: 'unavailable', candidateCount: 0 });
   });
 });

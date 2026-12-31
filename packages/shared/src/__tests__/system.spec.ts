@@ -21,15 +21,17 @@ import {
 } from '../system.js';
 
 describe('@abi/shared system settings and audit contracts', () => {
-  it('defines the 5 canonical M1 system settings and valid defaults', () => {
+  it('defines the canonical system settings including model.defaultModelId and valid defaults', () => {
     expect(SYSTEM_SETTING_KEYS).toEqual([
       'instance.name',
       'instance.defaultLocale',
       'security.passwordPolicy',
       'security.sessionTtlHours',
       'audit.retentionDays',
+      'model.defaultModelId',
     ]);
     expect(SystemSettingKeySchema.safeParse('instance.name').success).toBe(true);
+    expect(SystemSettingKeySchema.safeParse('model.defaultModelId').success).toBe(true);
     expect(SystemSettingKeySchema.safeParse('legacy.notification.enabled').success).toBe(false);
 
     expect(DEFAULT_SYSTEM_SETTINGS['instance.name']).toBe('ABI');
@@ -41,6 +43,7 @@ describe('@abi/shared system settings and audit contracts', () => {
     });
     expect(DEFAULT_SYSTEM_SETTINGS['security.sessionTtlHours']).toBe(168);
     expect(DEFAULT_SYSTEM_SETTINGS['audit.retentionDays']).toBe(90);
+    expect(DEFAULT_SYSTEM_SETTINGS['model.defaultModelId']).toBeNull();
   });
 
   it('enforces password policy bounds and audit outcome enums', () => {
