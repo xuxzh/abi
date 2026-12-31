@@ -29,7 +29,15 @@ function extractPlaceholders(text: string): string[] {
 
 describe('web i18n resources parity', () => {
   it('uses only canonical M1 namespaces with zero legacy namespaces', () => {
-    expect(WEB_I18N_NAMESPACES).toEqual(['common', 'auth', 'shell', 'users', 'settings']);
+    expect(WEB_I18N_NAMESPACES).toEqual([
+      'common',
+      'auth',
+      'shell',
+      'users',
+      'settings',
+      'dataSources',
+      'sqlWorkbench',
+    ]);
 
     for (const locale of SUPPORTED_LOCALES) {
       const namespaces = Object.keys(WEB_I18N_RESOURCES[locale]).sort();

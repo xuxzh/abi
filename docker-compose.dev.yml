@@ -11,11 +11,17 @@ services:
       ABI_APP_USER: abi_dev
       ABI_APP_DB: abi_dev
       ABI_APP_PASSWORD: abi_dev_local_password
+      ABI_DEMO_DB: abi_demo
+      ABI_DEMO_OWNER_USER: abi_demo_owner
+      ABI_DEMO_OWNER_PASSWORD: abi_demo_owner_local_only
+      ABI_DEMO_RO_USER: abi_demo_ro
+      ABI_DEMO_RO_PASSWORD: abi_demo_ro_local_only
     ports:
       - "127.0.0.1:55400:5432"
     volumes:
       - abi_dev_postgres:/var/lib/postgresql
       - ./deploy/postgres/01-harden-app-role.sh:/docker-entrypoint-initdb.d/01-harden-app-role.sh:ro
+      - ./deploy/postgres/02-init-demo-db.sh:/docker-entrypoint-initdb.d/02-init-demo-db.sh:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U abi_dev -d abi_dev"]
       interval: 2s

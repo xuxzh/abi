@@ -23,6 +23,8 @@ import {
   CardTitle,
 } from '@/components/ui';
 import { AuditLogsPage } from '@/features/audit';
+import { DataSourcesPage } from '@/features/data-sources';
+import { SqlWorkbenchPage } from '@/features/sql-workbench';
 import { AcceptInvitePage } from '@/features/auth/AcceptInvitePage';
 import { LoginPage } from '@/features/auth/LoginPage';
 import { SetupPage } from '@/features/auth/SetupPage';
@@ -46,10 +48,8 @@ import { UsersManagementPage } from '@/features/users/UsersManagementPage';
 import { AppSidebar } from '@/features/shell/AppSidebar';
 import { ForbiddenPage } from '@/features/shell/ForbiddenPage';
 import {
-  DataSourcesPlaceholderPage,
   PagesPlaceholderPage,
   RecentChatsPlaceholderPage,
-  SqlWorkbenchPlaceholderPage,
   WorkspacePlaceholderPage,
 } from '@/features/shell/MilestonePlaceholders';
 import { SettingsLayout } from '@/features/shell/SettingsLayout';
@@ -358,7 +358,7 @@ function DataSourcesRoutePage() {
   const allowed = useAuthStore((state) => Boolean(state.capabilities?.nav.dataSources));
   return (
     <CapabilityGate allowed={allowed}>
-      <DataSourcesPlaceholderPage />
+      <DataSourcesPage />
     </CapabilityGate>
   );
 }
@@ -367,7 +367,7 @@ function SqlWorkbenchRoutePage() {
   const allowed = useAuthStore((state) => Boolean(state.capabilities?.nav.sqlWorkbench));
   return (
     <CapabilityGate allowed={allowed}>
-      <SqlWorkbenchPlaceholderPage />
+      <SqlWorkbenchPage />
     </CapabilityGate>
   );
 }

@@ -6,6 +6,7 @@ import {
   type AuthTokenResponse,
   type FieldError,
   type HealthResponse,
+  type SqlErrorLocation,
 } from '@abi/shared';
 import type { QueryClient } from '@tanstack/react-query';
 import type { z } from 'zod';
@@ -20,6 +21,7 @@ export class ApiClientError extends Error {
     readonly traceId?: string,
     readonly messageKey?: string,
     readonly errors?: FieldError[],
+    readonly sqlLocation?: SqlErrorLocation,
   ) {
     super(message);
     this.name = 'ApiClientError';
@@ -79,6 +81,7 @@ function buildApiError(response: Response, body: unknown): ApiClientError {
       err.data.traceId,
       err.data.messageKey,
       err.data.errors,
+      err.data.sqlLocation,
     );
   }
   return new ApiClientError(`Request failed with status ${response.status}`, response.status);

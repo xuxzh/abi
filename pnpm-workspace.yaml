@@ -1,5 +1,12 @@
 packages:
   - "apps/*"
   - "packages/*"
+overrides:
+  # Pin exact tedious version to match the X05 high-precision token patch.
+  tedious: 20.0.0
 allowBuilds:
   esbuild: true
+# MSSQL precision contract (X05): upgrading tedious requires re-reviewing and
+# regenerating this raw numeric/money token patch against the new parser.
+patchedDependencies:
+  tedious@20.0.0: patches/tedious@20.0.0.patch

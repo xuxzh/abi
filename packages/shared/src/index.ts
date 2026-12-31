@@ -6,3 +6,7 @@ export * from './resource-grants.js';
 export * from './system.js';
 export * from './auth.js';
 export * from './users.js';
+export * from './sensitive-column-rules.js';
+export * from './data-sources.js';
+export * from './data-source-schema.js';
+export * from './controlled-query.js';

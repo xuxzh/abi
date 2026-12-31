@@ -22,6 +22,15 @@ export const FieldErrorSchema = z
   .strict();
 export type FieldError = z.infer<typeof FieldErrorSchema>;
 
+export const SqlErrorLocationSchema = z
+  .object({
+    line: z.number().int().min(1).optional(),
+    column: z.number().int().min(1).optional(),
+    position: z.number().int().min(1).optional(),
+  })
+  .strict();
+export type SqlErrorLocation = z.infer<typeof SqlErrorLocationSchema>;
+
 export const ApiErrorEnvelopeSchema = z
   .object({
     success: z.literal(false),
@@ -29,6 +38,7 @@ export const ApiErrorEnvelopeSchema = z
     messageKey: z.string().min(1).optional(),
     message: z.string(),
     errors: z.array(FieldErrorSchema).optional(),
+    sqlLocation: SqlErrorLocationSchema.optional(),
     traceId: z.string().optional(),
     timestamp: z.string(),
   })

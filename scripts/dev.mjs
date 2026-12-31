@@ -9,6 +9,15 @@ const ENV_FILE = resolve(ROOT, '.env.development');
 const DEV_COMPOSE = resolve(ROOT, 'docker-compose.dev.yml');
 
 const DEFAULT_DB_URL = 'postgresql://abi_dev:abi_dev_local_password@127.0.0.1:55400/abi_dev';
+const DEFAULT_DEMO_ENV = {
+  DEMO_DB_HOST: '127.0.0.1',
+  DEMO_DB_PORT: '55400',
+  DEMO_DB_NAME: 'abi_demo',
+  DEMO_OWNER_USER: 'abi_demo_owner',
+  DEMO_OWNER_PASSWORD: 'abi_demo_owner_local_only',
+  DEMO_RO_USER: 'abi_demo_ro',
+  DEMO_RO_PASSWORD: 'abi_demo_ro_local_only',
+};
 
 function ensureDevEnv() {
   if (!existsSync(ENV_FILE)) {
@@ -17,6 +26,13 @@ function ensureDevEnv() {
       `PORT=3400`,
       `HOST=127.0.0.1`,
       `PLATFORM_DB_URL=${DEFAULT_DB_URL}`,
+      `DEMO_DB_HOST=${DEFAULT_DEMO_ENV.DEMO_DB_HOST}`,
+      `DEMO_DB_PORT=${DEFAULT_DEMO_ENV.DEMO_DB_PORT}`,
+      `DEMO_DB_NAME=${DEFAULT_DEMO_ENV.DEMO_DB_NAME}`,
+      `DEMO_OWNER_USER=${DEFAULT_DEMO_ENV.DEMO_OWNER_USER}`,
+      `DEMO_OWNER_PASSWORD=${DEFAULT_DEMO_ENV.DEMO_OWNER_PASSWORD}`,
+      `DEMO_RO_USER=${DEFAULT_DEMO_ENV.DEMO_RO_USER}`,
+      `DEMO_RO_PASSWORD=${DEFAULT_DEMO_ENV.DEMO_RO_PASSWORD}`,
       `JWT_SECRET=${randomBytes(32).toString('hex')}`,
       `DATA_SOURCE_SECRET_KEY=${randomBytes(32).toString('base64')}`,
       `BOOTSTRAP_ADMIN_TOKEN=${randomBytes(32).toString('hex')}`,
@@ -47,10 +63,17 @@ function runSync(cmd, args, env = process.env) {
 
 function main() {
   const devEnv = ensureDevEnv();
-  const childEnv = { ...process.env, ...devEnv };
+  const childEnv = { ...DEFAULT_DEMO_ENV, ...process.env, ...devEnv };
 
   process.stdout.write('[dev] starting isolated PostgreSQL 18 (abi-dev)...\n');
   runSync('docker', ['compose', '-f', DEV_COMPOSE, 'up', '-d', '--wait', 'postgres'], childEnv);
+
+  process.stdout.write('[dev] ensuring isolated Demo Source DB & dual roles (idempotent)...\n');
+  runSync(
+    'docker',
+    ['compose', '-f', DEV_COMPOSE, 'exec', '-T', 'postgres', 'bash', '/docker-entrypoint-initdb.d/02-init-demo-db.sh'],
+    childEnv,
+  );
 
   process.stdout.write('[dev] building @abi/shared...\n');
   runSync('pnpm', ['--filter', '@abi/shared', 'build'], childEnv);

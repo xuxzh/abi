@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(SCRIPT_DIR, '..');
 const HARDEN_SCRIPT = resolve(REPO_ROOT, 'deploy/postgres/01-harden-app-role.sh');
+const DEMO_INIT_SCRIPT = resolve(REPO_ROOT, 'deploy/postgres/02-init-demo-db.sh');
 
 const sepIndex = process.argv.indexOf('--');
 const commandArgs = sepIndex >= 0 ? process.argv.slice(sepIndex + 1) : [];
@@ -22,6 +23,11 @@ const superPassword = randomBytes(16).toString('hex');
 const appPassword = randomBytes(16).toString('hex');
 const appUser = 'abi_app';
 const appDb = 'abi_test';
+const demoDb = 'abi_demo';
+const demoOwnerUser = 'abi_demo_owner';
+const demoOwnerPassword = randomBytes(16).toString('hex');
+const demoRoUser = 'abi_demo_ro';
+const demoRoPassword = randomBytes(16).toString('hex');
 
 let containerStarted = false;
 let cleanedUp = false;
@@ -35,7 +41,7 @@ function cleanup() {
 function waitForHardenedRole(timeoutMs = 30_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    const check = spawnSync(
+    const appCheck = spawnSync(
       'docker',
       [
         'exec',
@@ -56,7 +62,31 @@ function waitForHardenedRole(timeoutMs = 30_000) {
       ],
       { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
     );
-    if (check.status === 0 && check.stdout.trim() === '1') {
+    const demoCheck =
+      appCheck.status === 0 && appCheck.stdout.trim() === '1'
+        ? spawnSync(
+            'docker',
+            [
+              'exec',
+              '-e',
+              `PGPASSWORD=${demoRoPassword}`,
+              containerName,
+              'psql',
+              '-h',
+              '127.0.0.1',
+              '-U',
+              demoRoUser,
+              '-d',
+              demoDb,
+              '-v',
+              'ON_ERROR_STOP=1',
+              '-tAc',
+              'SELECT 1',
+            ],
+            { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+          )
+        : null;
+    if (demoCheck && demoCheck.status === 0 && demoCheck.stdout.trim() === '1') {
       return;
     }
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
@@ -79,7 +109,7 @@ function resolvePublishedPort() {
   return match[1];
 }
 
-function buildChildEnv(dbUrl) {
+function buildChildEnv(dbUrl, port) {
   const env = { ...process.env };
   delete env.POSTGRES_HOST;
   delete env.POSTGRES_PORT;
@@ -89,8 +119,17 @@ function buildChildEnv(dbUrl) {
   delete env.POSTGRES_PASSWORD_FILE;
   delete env.PLATFORM_DB_URL;
   delete env.PLATFORM_DB_URL_FILE;
+  delete env.DEMO_OWNER_PASSWORD_FILE;
+  delete env.DEMO_RO_PASSWORD_FILE;
   env.ABI_TEST_DB_URL = dbUrl;
   env.ABI_E2E_DB_URL = dbUrl;
+  env.DEMO_DB_HOST = '127.0.0.1';
+  env.DEMO_DB_PORT = String(port);
+  env.DEMO_DB_NAME = demoDb;
+  env.DEMO_OWNER_USER = demoOwnerUser;
+  env.DEMO_OWNER_PASSWORD = demoOwnerPassword;
+  env.DEMO_RO_USER = demoRoUser;
+  env.DEMO_RO_PASSWORD = demoRoPassword;
   return env;
 }
 
@@ -122,8 +161,20 @@ try {
       `ABI_APP_DB=${appDb}`,
       '-e',
       `ABI_APP_PASSWORD=${appPassword}`,
+      '-e',
+      `ABI_DEMO_DB=${demoDb}`,
+      '-e',
+      `ABI_DEMO_OWNER_USER=${demoOwnerUser}`,
+      '-e',
+      `ABI_DEMO_OWNER_PASSWORD=${demoOwnerPassword}`,
+      '-e',
+      `ABI_DEMO_RO_USER=${demoRoUser}`,
+      '-e',
+      `ABI_DEMO_RO_PASSWORD=${demoRoPassword}`,
       '-v',
       `${HARDEN_SCRIPT}:/docker-entrypoint-initdb.d/01-harden-app-role.sh:ro`,
+      '-v',
+      `${DEMO_INIT_SCRIPT}:/docker-entrypoint-initdb.d/02-init-demo-db.sh:ro`,
       '-p',
       '127.0.0.1::5432',
       'postgres:18',
@@ -142,7 +193,7 @@ try {
   exitCode = await new Promise((resolvePromise, rejectPromise) => {
     const child = spawn(cmd, args, {
       cwd: REPO_ROOT,
-      env: buildChildEnv(dbUrl),
+      env: buildChildEnv(dbUrl, port),
       stdio: 'inherit',
     });
     child.on('error', rejectPromise);
