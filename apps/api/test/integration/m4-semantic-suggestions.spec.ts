@@ -503,7 +503,7 @@ describe('M4-3 AI semantic suggestions workflow (real PG 18 + dual-protocol mock
     const dataset = buildDemoDataset();
     const sensitiveValues = new Set<string>();
     for (const c of dataset.customers) {
-      sensitiveValues.add(c.name);
+      sensitiveValues.add(c.fullName);
       sensitiveValues.add(c.phone);
       sensitiveValues.add(c.email);
       sensitiveValues.add(c.address);

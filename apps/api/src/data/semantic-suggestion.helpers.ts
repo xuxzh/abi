@@ -90,7 +90,7 @@ export function projectApprovedTableMetadata(
       if (approvedSet.has(cKey)) {
         columns.push({
           column: col.name,
-          logicalType: col.logicalType,
+          logicalType: col.logicalType ?? 'unknown',
         });
       }
     }
