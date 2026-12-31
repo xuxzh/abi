@@ -1,5 +1,6 @@
-import { DEFAULT_LOCALE, resolveLocale } from '@abi/shared';
+import { resolveLocale } from '@abi/shared';
 import type { NextFunction, Request, Response } from 'express';
+import { resolveInstanceDefaultLocale } from './default-locale.hook.js';
 import {
   newTraceId,
   runWithLocale,
@@ -17,7 +18,7 @@ export function requestContextMiddleware(req: Request, res: Response, next: Next
 
   const locale = resolveLocale({
     acceptLanguage: req.header('accept-language'),
-    instanceDefaultLocale: DEFAULT_LOCALE,
+    instanceDefaultLocale: resolveInstanceDefaultLocale(),
   });
 
   runWithRequest(req, () => {

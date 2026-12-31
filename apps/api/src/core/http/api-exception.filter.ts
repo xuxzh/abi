@@ -1,6 +1,5 @@
 import {
   ApiErrorCodeSchema,
-  DEFAULT_LOCALE,
   FieldErrorSchema,
   getDefaultErrorMessage,
   resolveLocale,
@@ -22,6 +21,7 @@ import {
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { redactSensitiveText } from '../security/redact.js';
+import { resolveInstanceDefaultLocale } from './default-locale.hook.js';
 import {
   FORBIDDEN_AUDIT_HOOK,
   type ForbiddenAuditEvent,
@@ -76,7 +76,7 @@ function resolveRequestLocale(request: Request | undefined): Locale {
         : undefined;
   return resolveLocale({
     acceptLanguage,
-    instanceDefaultLocale: DEFAULT_LOCALE,
+    instanceDefaultLocale: resolveInstanceDefaultLocale(),
   });
 }
 

@@ -1,11 +1,23 @@
 import { describe, expect, it } from 'vitest';
 import {
+  AccessAuditItemSchema,
+  AccessAuditListResponseSchema,
   AccessAuditOutcomeSchema,
+  AccessAuditQuerySchema,
+  AuditRetentionPurgeResponseSchema,
   DEFAULT_SYSTEM_SETTINGS,
+  OperationAuditItemSchema,
+  OperationAuditListResponseSchema,
   OperationAuditOutcomeSchema,
+  OperationAuditQuerySchema,
   PasswordPolicySchema,
+  PublicSystemInfoSchema,
   SYSTEM_SETTING_KEYS,
+  SystemSettingItemSchema,
   SystemSettingKeySchema,
+  SystemSettingsResponseSchema,
+  UpdateSystemSettingItemSchema,
+  UpdateSystemSettingsRequestSchema,
 } from '../system.js';
 
 describe('@abi/shared system settings and audit contracts', () => {
@@ -38,5 +50,173 @@ describe('@abi/shared system settings and audit contracts', () => {
 
     expect(OperationAuditOutcomeSchema.options).toEqual(['allowed', 'denied', 'failed']);
     expect(AccessAuditOutcomeSchema.options).toEqual(['allowed', 'denied']);
+  });
+
+  it('validates discriminated system setting items and optimistic-lock update requests', () => {
+    const validItem = SystemSettingItemSchema.parse({
+      key: 'security.sessionTtlHours',
+      value: 24,
+      version: 2,
+      updatedBy: '11111111-1111-4111-8111-111111111111',
+      updatedAt: '2026-12-31T10:00:00.000Z',
+    });
+    expect(validItem.value).toBe(24);
+    expect(validItem.version).toBe(2);
+
+    // Rejects mismatched value types for a given key
+    expect(
+      SystemSettingItemSchema.safeParse({
+        key: 'security.sessionTtlHours',
+        value: '24',
+        version: 1,
+        updatedBy: null,
+        updatedAt: '2026-12-31T10:00:00.000Z',
+      }).success,
+    ).toBe(false);
+
+    // Rejects out-of-range values
+    expect(
+      UpdateSystemSettingItemSchema.safeParse({
+        key: 'audit.retentionDays',
+        value: 3,
+        version: 1,
+      }).success,
+    ).toBe(false);
+
+    // Rejects missing or zero version
+    expect(
+      UpdateSystemSettingItemSchema.safeParse({
+        key: 'instance.name',
+        value: 'ABI Corp',
+        version: 0,
+      }).success,
+    ).toBe(false);
+
+    // Rejects duplicate keys in a single batch update
+    expect(
+      UpdateSystemSettingsRequestSchema.safeParse({
+        items: [
+          { key: 'instance.name', value: 'A', version: 1 },
+          { key: 'instance.name', value: 'B', version: 1 },
+        ],
+      }).success,
+    ).toBe(false);
+
+    // Accepts valid batch update & response
+    const update = UpdateSystemSettingsRequestSchema.parse({
+      items: [
+        { key: 'instance.name', value: 'ABI Analytics', version: 1 },
+        { key: 'instance.defaultLocale', value: 'en', version: 1 },
+      ],
+    });
+    expect(update.items).toHaveLength(2);
+
+    expect(
+      SystemSettingsResponseSchema.safeParse({
+        items: [validItem],
+      }).success,
+    ).toBe(true);
+
+    expect(
+      PublicSystemInfoSchema.parse({
+        instanceName: 'ABI Analytics',
+        defaultLocale: 'en',
+      }),
+    ).toEqual({
+      instanceName: 'ABI Analytics',
+      defaultLocale: 'en',
+    });
+  });
+
+  it('validates operation audit, access audit, and retention purge contracts', () => {
+    const opQuery = OperationAuditQuerySchema.parse({
+      from: '2026-12-01T00:00:00.000Z',
+      to: '2026-12-31T23:59:59.000Z',
+      actor: 'admin',
+      action: 'system.settings.update',
+      outcome: 'allowed',
+      traceId: 'trace-123',
+      page: '2',
+      pageSize: '25',
+    });
+    expect(opQuery.page).toBe(2);
+    expect(opQuery.pageSize).toBe(25);
+
+    expect(
+      OperationAuditQuerySchema.safeParse({
+        from: '2026-12-31T00:00:00.000Z',
+        to: '2026-12-01T00:00:00.000Z',
+      }).success,
+    ).toBe(false);
+
+    const opItem = OperationAuditItemSchema.parse({
+      id: '22222222-2222-4222-8222-222222222222',
+      occurredAt: '2026-12-31T10:00:00.000Z',
+      traceId: 'trace-123',
+      actorUserId: '11111111-1111-4111-8111-111111111111',
+      actorUsername: 'admin',
+      action: 'system.settings.update',
+      resourceKind: 'system_setting',
+      resourceId: 'instance.name',
+      outcome: 'allowed',
+      httpMethod: 'PUT',
+      httpPath: '/api/v1/system/settings',
+      ipAddress: '127.0.0.1',
+      userAgent: 'Vitest',
+      detail: { before: 'ABI', after: 'ABI Analytics' },
+    });
+    expect(
+      OperationAuditListResponseSchema.parse({
+        items: [opItem],
+        total: 1,
+        page: 1,
+        pageSize: 20,
+      }).total,
+    ).toBe(1);
+
+    const accessQuery = AccessAuditQuerySchema.parse({
+      username: 'alice',
+      eventType: 'auth.login',
+      outcome: 'denied',
+      traceId: 'trace-456',
+    });
+    expect(accessQuery.page).toBe(1);
+    expect(accessQuery.pageSize).toBe(20);
+
+    const accessItem = AccessAuditItemSchema.parse({
+      id: '33333333-3333-4333-8333-333333333333',
+      occurredAt: '2026-12-31T10:00:00.000Z',
+      traceId: 'trace-456',
+      eventType: 'auth.login',
+      userId: null,
+      usernameAttempted: 'alice',
+      sessionId: null,
+      outcome: 'denied',
+      reasonCode: 'INVALID_CREDENTIALS',
+      ipAddress: '127.0.0.1',
+      userAgent: 'Vitest',
+    });
+    expect(
+      AccessAuditListResponseSchema.parse({
+        items: [accessItem],
+        total: 1,
+        page: 1,
+        pageSize: 20,
+      }).items[0]?.eventType,
+    ).toBe('auth.login');
+
+    expect(
+      AuditRetentionPurgeResponseSchema.parse({
+        retentionDays: 90,
+        cutoff: '2026-10-02T10:00:00.000Z',
+        deletedOperations: 4,
+        deletedAccess: 7,
+      }),
+    ).toEqual({
+      retentionDays: 90,
+      cutoff: '2026-10-02T10:00:00.000Z',
+      deletedOperations: 4,
+      deletedAccess: 7,
+    });
   });
 });

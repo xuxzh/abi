@@ -153,6 +153,10 @@ export const SHARED_MESSAGES: Record<Locale, Record<string, string>> = {
     'permission.sql_workbench.use.description': '在受控只读 SQL 工作台中编写并执行查询',
     'permission.model.manage.label': '管理模型供应商',
     'permission.model.manage.description': '配置大语言模型供应商与调用策略',
+    'system.settingVersionConflict': '系统设置已被其他会话修改，请刷新最新配置后重试',
+    'system.settingNotFound': '系统设置项不存在',
+    'system.duplicateSettingKey': '单次更新中存在重复的系统设置项',
+    'system.invalidTimeRange': '开始时间不能晚于结束时间',
   },
   en: {
     'error.INTERNAL_ERROR': 'Internal server error',
@@ -238,6 +242,11 @@ export const SHARED_MESSAGES: Record<Locale, Record<string, string>> = {
       'Author and run read-only queries in the SQL Workbench',
     'permission.model.manage.label': 'Manage Model Providers',
     'permission.model.manage.description': 'Configure LLM providers and model routing policies',
+    'system.settingVersionConflict':
+      'System setting was modified by another session; please reload and retry',
+    'system.settingNotFound': 'System setting not found',
+    'system.duplicateSettingKey': 'Duplicate system setting key in update request',
+    'system.invalidTimeRange': 'Start time must not be after end time',
   },
 };
 

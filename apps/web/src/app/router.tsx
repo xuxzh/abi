@@ -22,6 +22,7 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui';
+import { AuditLogsPage } from '@/features/audit';
 import { LoginPage } from '@/features/auth/LoginPage';
 import { SetupPage } from '@/features/auth/SetupPage';
 import {
@@ -33,6 +34,12 @@ import {
 } from '@/features/auth/auth-api';
 import { ProfileSettingsPage } from '@/features/profile';
 import { RolesManagementPage } from '@/features/roles/RolesManagementPage';
+import {
+  PUBLIC_SYSTEM_INFO_QUERY_KEY,
+  SystemSettingsPage,
+  applyInstanceTitle,
+  fetchPublicSystemInfo,
+} from '@/features/settings';
 import { AppSidebar } from '@/features/shell/AppSidebar';
 import { ForbiddenPage } from '@/features/shell/ForbiddenPage';
 import {
@@ -80,6 +87,19 @@ function ShellLayout() {
       void initializeAuthSession(queryClient);
     }
   }, [queryClient]);
+
+  const publicInfoQuery = useQuery({
+    queryKey: PUBLIC_SYSTEM_INFO_QUERY_KEY,
+    queryFn: ({ signal }) => fetchPublicSystemInfo(signal),
+    retry: false,
+    staleTime: 60_000,
+  });
+
+  useEffect(() => {
+    if (publicInfoQuery.data) {
+      applyInstanceTitle(publicInfoQuery.data.instanceName);
+    }
+  }, [publicInfoQuery.data]);
 
   const capabilitiesQuery = useQuery({
     queryKey: NAV_CAPABILITIES_QUERY_KEY,
@@ -397,10 +417,7 @@ function SystemSettingsRoutePage() {
   const allowed = useAuthStore((state) => Boolean(state.capabilities?.settings.systemSettings));
   return (
     <CapabilityGate allowed={allowed}>
-      <SettingsSlotPlaceholder
-        titleKey="settings:systemTab"
-        descriptionKey="settings:systemSlotDescription"
-      />
+      <SystemSettingsPage />
     </CapabilityGate>
   );
 }
@@ -409,10 +426,7 @@ function AuditSettingsRoutePage() {
   const allowed = useAuthStore((state) => Boolean(state.capabilities?.settings.audit));
   return (
     <CapabilityGate allowed={allowed}>
-      <SettingsSlotPlaceholder
-        titleKey="settings:auditTab"
-        descriptionKey="settings:auditSlotDescription"
-      />
+      <AuditLogsPage />
     </CapabilityGate>
   );
 }
