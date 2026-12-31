@@ -27,9 +27,11 @@ import { MssqlAdapter } from './dialects/mssql/mssql.adapter.js';
 import { MysqlAdapter } from './dialects/mysql/mysql.adapter.js';
 import { PostgresqlAdapter } from './dialects/postgresql/postgresql.adapter.js';
 import { ExternalPoolManagerService } from './pool-manager/external-pool-manager.service.js';
+import { SemanticCatalogController } from './semantic-catalog.controller.js';
+import { SemanticCatalogService } from './semantic-catalog.service.js';
 
 @Module({
-  controllers: [DataSourcesController],
+  controllers: [DataSourcesController, SemanticCatalogController],
   providers: [
     AnyPermissionGuard,
     DataSourceSecretService,
@@ -55,6 +57,7 @@ import { ExternalPoolManagerService } from './pool-manager/external-pool-manager
     ExternalPoolManagerService,
     DataSourcesService,
     DataSourceSchemaService,
+    SemanticCatalogService,
     DemoSourceService,
     {
       provide: ControlledQueryConcurrencyService,
@@ -69,6 +72,7 @@ import { ExternalPoolManagerService } from './pool-manager/external-pool-manager
     ExternalPoolManagerService,
     DataSourcesService,
     DataSourceSchemaService,
+    SemanticCatalogService,
     DemoSourceService,
     ControlledQueryConcurrencyService,
     ControlledQueryService,

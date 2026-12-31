@@ -28,6 +28,7 @@ import { useUiStore } from '@/stores/ui-store';
 import { DataSourceAccessGrantsTab } from './DataSourceAccessGrantsTab';
 import { DataSourceForm } from './DataSourceForm';
 import { DataSourceSchemaScopeTab } from './DataSourceSchemaScopeTab';
+import { DataSourceSemanticsTab } from './DataSourceSemanticsTab';
 import {
   DemoSourceButtons,
   DemoSourceConfirmBanner,
@@ -48,7 +49,7 @@ import {
 const SELECT_CLASS_NAME =
   'flex h-9 w-full rounded-sm border border-input bg-card px-3 py-1 text-sm text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50';
 
-type DetailTabId = 'connection' | 'scope' | 'grants';
+type DetailTabId = 'connection' | 'scope' | 'semantics' | 'grants';
 
 function extractErrorMessage(error: unknown): string {
   if (error instanceof ApiClientError) {
@@ -224,6 +225,7 @@ export function DataSourcesPage() {
     ...(effectiveSelected?.canManage
       ? [
           { id: 'scope' as const, label: t('dataSources:tabScope') },
+          { id: 'semantics' as const, label: t('dataSources:tabSemantics') },
           { id: 'grants' as const, label: t('dataSources:tabGrants') },
         ]
       : []),
@@ -630,6 +632,8 @@ export function DataSourcesPage() {
                   )
                 ) : effectiveTab === 'scope' ? (
                   <DataSourceSchemaScopeTab dataSource={effectiveSelected} />
+                ) : effectiveTab === 'semantics' ? (
+                  <DataSourceSemanticsTab dataSource={effectiveSelected} />
                 ) : (
                   <DataSourceAccessGrantsTab
                     dataSourceId={effectiveSelected.id}
