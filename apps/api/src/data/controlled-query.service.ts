@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
 import {
   CONNECTION_LIMITS,
+  type ApprovedScopeColumnRef,
   type ControlledQueryRequest,
   type ControlledQueryResponse,
   type DataSourceDialect,
+  type DataSourceEgressPolicy,
   type DataSourceStatus,
   type SchemaSnapshot,
 } from '@abi/shared';
@@ -37,7 +39,7 @@ import {
   stripSingleTrailingSemicolon,
 } from './dialects/sql-read-only-policy.js';
 import { ExternalPoolManagerService } from './pool-manager/external-pool-manager.service.js';
-import { validateSqlApprovedScope } from './sql-scope-gate.js';
+import { validateSqlApprovedScopeWithRefs } from './sql-scope-gate.js';
 
 export const MAX_AUDIT_SQL_SNIPPET_LENGTH = 500;
 
@@ -58,8 +60,19 @@ interface DataSourceQueryRow {
 
 export type ControlledQueryChannel = 'sql_workbench' | 'agent_explore';
 
+export interface ControlledQueryExecutionMetadata {
+  readonly dataSourceName: string;
+  readonly dialect: DataSourceDialect;
+  readonly database: string;
+  readonly egressPolicy: DataSourceEgressPolicy;
+  readonly sqlFingerprint: string;
+  readonly paramNames: readonly string[];
+  readonly referencedColumns: readonly ApprovedScopeColumnRef[];
+}
+
 export interface ExecuteControlledQueryOptions {
   readonly channel?: ControlledQueryChannel;
+  readonly onExecutionMetadata?: (meta: ControlledQueryExecutionMetadata) => void;
 }
 
 export type ControlledQueryAuditExecutionStatus =
@@ -260,7 +273,7 @@ export class ControlledQueryService {
       this.schemaService.loadApprovedActiveCatalog(dataSourceId),
       this.schemaService.loadRawSchemaSnapshot(dataSourceId),
     ]);
-    const scopeCheck = validateSqlApprovedScope({
+    const scopeCheck = validateSqlApprovedScopeWithRefs({
       dialect: ds.dialect,
       database: ds.database_name,
       sql: input.sql,
@@ -319,6 +332,16 @@ export class ControlledQueryService {
       dialect: ds.dialect,
       ...(paramNames.length > 0 ? { paramNames } : {}),
     };
+
+    options?.onExecutionMetadata?.({
+      dataSourceName: approvedCatalog.name,
+      dialect: ds.dialect,
+      database: ds.database_name,
+      egressPolicy: approvedCatalog.egressPolicy,
+      sqlFingerprint,
+      paramNames,
+      referencedColumns: scopeCheck.referencedColumns,
+    });
 
     // 6. Verify dialect driver availability before building connections.
     const adapter = this.dialectRegistry.getAdapter(ds.dialect);

@@ -328,4 +328,219 @@ describe('ToolRegistry & guarded execution in real Pi loop', () => {
     expect(capped.isError).toBe(true);
     expect(callCount).toBe(2); // zero additional execution!
   });
+
+  it('filters exploration tools strictly by dataSourceScope mode (none -> 0, single -> no list, authorized_all -> all)', () => {
+    const registry = new ToolRegistry();
+    const noop = async () => ({ summary: 'ok' });
+    const makeScoped = (name: string, modes: Array<'none' | 'single' | 'authorized_all'>) =>
+      makeEchoTool(noop, {
+        name,
+        isTestOnly: false,
+        requiredPermissions: ['chat.use', 'data_source.use'],
+        allowedScopeModes: modes,
+      });
+
+    registry.register(makeScoped('list_data_sources', ['authorized_all']));
+    registry.register(makeScoped('inspect_catalog_semantics', ['single', 'authorized_all']));
+    registry.register(makeScoped('run_readonly_query', ['single', 'authorized_all']));
+
+    expect(
+      registry.filterForTask({
+        permissions: ['chat.use', 'data_source.use'],
+        resourceScopes: [],
+        dataSourceScope: { mode: 'none' },
+      }),
+    ).toEqual([]);
+
+    expect(
+      registry
+        .filterForTask({
+          permissions: ['chat.use', 'data_source.use'],
+          resourceScopes: [],
+          dataSourceScope: { mode: 'single', dataSourceId: '11111111-1111-4111-8111-111111111111' },
+        })
+        .map((t) => t.name),
+    ).toEqual(['inspect_catalog_semantics', 'run_readonly_query']);
+
+    expect(
+      registry
+        .filterForTask({
+          permissions: ['chat.use', 'data_source.use'],
+          resourceScopes: [],
+          dataSourceScope: { mode: 'authorized_all' },
+        })
+        .map((t) => t.name),
+    ).toEqual(['list_data_sources', 'inspect_catalog_semantics', 'run_readonly_query']);
+
+    // Missing data_source.use yields zero tools even in authorized_all mode.
+    expect(
+      registry.filterForTask({
+        permissions: ['chat.use'],
+        resourceScopes: [],
+        dataSourceScope: { mode: 'authorized_all' },
+      }),
+    ).toEqual([]);
+  });
+
+  it('caps parallel read-only tools at 2 concurrent, runs sequential tools exclusively, and terminates loop cleanly', async () => {
+    let activeParallel = 0;
+    let maxObservedParallel = 0;
+    let activeAny = 0;
+    let serialViolated = false;
+
+    const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const parallelSpec = makeEchoTool(
+      async (args) => {
+        activeParallel += 1;
+        activeAny += 1;
+        maxObservedParallel = Math.max(maxObservedParallel, activeParallel);
+        await delay(30);
+        activeParallel -= 1;
+        activeAny -= 1;
+        return {
+          summary: `done:${args.message}`,
+          modelPayload: { ok: true, id: args.message },
+        };
+      },
+      { name: 'ro_tool', isTestOnly: true, executionMode: 'parallel' },
+    );
+
+    const clarifySpec = makeEchoTool(
+      async () => {
+        if (activeAny > 0) serialViolated = true;
+        activeAny += 1;
+        await delay(15);
+        activeAny -= 1;
+        return {
+          summary: 'clarification created',
+          modelPayload: { clarificationId: 'c-1', status: 'open' },
+          terminate: true,
+        };
+      },
+      { name: 'clarify_tool', isTestOnly: true, executionMode: 'sequential' },
+    );
+
+    let clarified = false;
+    const events: SanitizedToolEvent[] = [];
+    let budgetUsed = 0;
+    const { tools, beforeToolCall } = createGuardedAgentTools({
+      specs: [parallelSpec, clarifySpec],
+      permissions: async () => ['chat.use'],
+      resourceScopes: async () => [],
+      maxReadOnlyConcurrency: 2,
+      maxToolCalls: 15,
+      reserveBudget: async (max) => {
+        if (budgetUsed >= max) return null;
+        budgetUsed += 1;
+        return budgetUsed;
+      },
+      recordEvent: async (evt) => {
+        events.push(evt);
+      },
+      liveCheck: async (spec) => {
+        if (clarified && spec.name !== 'clarify_tool') {
+          return { ok: false, code: 'CLARIFICATION_PENDING', reason: 'Stopped for clarification', terminate: true };
+        }
+        return { ok: true };
+      },
+      shouldTerminateAfterCall: () => clarified,
+    });
+
+    // Run 4 parallel tool calls directly -> max concurrency must be <= 2.
+    const roTool = tools.find((t) => t.name === 'ro_tool')!;
+    const results = await Promise.all([
+      roTool.execute('p1', { message: '1' }),
+      roTool.execute('p2', { message: '2' }),
+      roTool.execute('p3', { message: '3' }),
+      roTool.execute('p4', { message: '4' }),
+    ]);
+    expect(maxObservedParallel).toBe(2);
+    expect(results[0]!.content[0]).toMatchObject({ type: 'text' });
+    expect(JSON.parse((results[0]!.content[0] as { text: string }).text)).toEqual({
+      ok: true,
+      id: '1',
+    });
+    // Raw modelPayload must not leak into persisted tool events.
+    expect(JSON.stringify(events)).not.toContain('"id":"1"');
+
+    // Now test termination inside real Pi loop: turn 1 calls clarify_tool + ro_tool;
+    // turn 2 must never execute because terminate: true stops the loop.
+    let turns = 0;
+    const streamFn: StreamFn = (model) => {
+      turns += 1;
+      const out = createAssistantMessageEventStream();
+      const message: AssistantMessage = {
+        role: 'assistant',
+        content: [
+          { type: 'toolCall', id: 'tc-clarify', name: 'clarify_tool', arguments: { message: 'q' } },
+          { type: 'toolCall', id: 'tc-after', name: 'ro_tool', arguments: { message: 'after' } },
+        ],
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: emptyUsage(),
+        stopReason: 'toolUse',
+        timestamp: Date.now(),
+      };
+      queueMicrotask(() => {
+        out.push({ type: 'done', reason: 'toolUse', message });
+        out.end(message);
+      });
+      return out;
+    };
+
+    const origExecute = clarifySpec.execute;
+    clarifySpec.execute = async (args, ctx) => {
+      const res = await origExecute(args, ctx);
+      clarified = true;
+      return res;
+    };
+
+    const bundled = createGuardedAgentTools({
+      specs: [parallelSpec, clarifySpec],
+      permissions: async () => ['chat.use'],
+      resourceScopes: async () => [],
+      maxReadOnlyConcurrency: 2,
+      maxToolCalls: 15,
+      reserveBudget: async (max) => {
+        if (budgetUsed >= max) return null;
+        budgetUsed += 1;
+        return budgetUsed;
+      },
+      recordEvent: async (evt) => {
+        events.push(evt);
+      },
+      liveCheck: async () => {
+        if (clarified) {
+          return {
+            ok: false,
+            code: 'CLARIFICATION_PENDING',
+            reason: 'Stopped for clarification',
+            terminate: true,
+          };
+        }
+        return { ok: true };
+      },
+      shouldTerminateAfterCall: () => clarified,
+    });
+
+    await runAgentLoop(
+      [{ role: 'user', content: 'Analyze ambiguous metric', timestamp: Date.now() }],
+      { messages: [{ role: 'system', content: 'sys', timestamp: Date.now() }], tools: bundled.tools },
+      {
+        model: TEST_MODEL,
+        maxTokens: 256,
+        convertToLlm: (msgs) => msgs,
+        beforeToolCall: bundled.beforeToolCall,
+        toolExecution: 'parallel',
+      },
+      () => {},
+      undefined,
+      streamFn,
+    );
+
+    expect(serialViolated).toBe(false);
+    expect(turns).toBe(1);
+    expect(beforeToolCall).toBeDefined();
+  });
 });

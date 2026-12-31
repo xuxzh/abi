@@ -105,6 +105,7 @@ export interface ApprovedScopeDiff {
 
 export interface ApprovedActiveCatalogProjection {
   readonly dataSourceId: string;
+  readonly name: string;
   readonly dialect: DataSourceDialect;
   readonly database: string;
   readonly status: DataSourceStatus;
@@ -1153,6 +1154,7 @@ export class DataSourceSchemaService {
 
     return {
       dataSourceId,
+      name: ds.name,
       dialect: ds.dialect,
       database: ds.database_name,
       status: ds.status,
