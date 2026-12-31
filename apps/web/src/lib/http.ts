@@ -26,6 +26,7 @@ export class ApiClientError extends Error {
     readonly messageKey?: string,
     readonly errors?: FieldError[],
     readonly sqlLocation?: SqlErrorLocation,
+    readonly retryAfterSeconds?: number,
   ) {
     super(message);
     this.name = 'ApiClientError';
@@ -75,7 +76,15 @@ async function readJsonBody(response: Response): Promise<unknown> {
   }
 }
 
+function parseRetryAfterSeconds(response: Response): number | undefined {
+  const raw = response.headers.get('Retry-After');
+  if (!raw) return undefined;
+  const parsed = Number.parseInt(raw.trim(), 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+}
+
 function buildApiError(response: Response, body: unknown): ApiClientError {
+  const retryAfterSeconds = parseRetryAfterSeconds(response);
   const err = ApiErrorEnvelopeSchema.safeParse(body);
   if (err.success) {
     return new ApiClientError(
@@ -86,9 +95,19 @@ function buildApiError(response: Response, body: unknown): ApiClientError {
       err.data.messageKey,
       err.data.errors,
       err.data.sqlLocation,
+      retryAfterSeconds,
     );
   }
-  return new ApiClientError(`Request failed with status ${response.status}`, response.status);
+  return new ApiClientError(
+    `Request failed with status ${response.status}`,
+    response.status,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    retryAfterSeconds,
+  );
 }
 
 export async function refreshSessionSingleFlight(options?: {
@@ -204,12 +223,11 @@ export function jsonRequestInit(
   };
 }
 
-export async function fetchApiData<T extends z.ZodTypeAny>(
+async function fetchWithAuthRefresh(
   path: string,
-  dataSchema: T,
-  init?: RequestInit,
-  options?: FetchApiOptions,
-): Promise<z.infer<T>> {
+  init: RequestInit | undefined,
+  options: FetchApiOptions | undefined,
+): Promise<{ readonly response: Response; readonly requestGeneration: number }> {
   const requestGeneration = useAuthStore.getState().sessionGeneration;
   const initialToken = options?.skipAuth ? null : useAuthStore.getState().accessToken;
 
@@ -251,6 +269,17 @@ export async function fetchApiData<T extends z.ZodTypeAny>(
     }
   }
 
+  return { response, requestGeneration };
+}
+
+export async function fetchApiData<T extends z.ZodTypeAny>(
+  path: string,
+  dataSchema: T,
+  init?: RequestInit,
+  options?: FetchApiOptions,
+): Promise<z.infer<T>> {
+  const { response, requestGeneration } = await fetchWithAuthRefresh(path, init, options);
+
   const body = await readJsonBody(response);
 
   if (useAuthStore.getState().sessionGeneration !== requestGeneration) {
@@ -270,4 +299,89 @@ export async function fetchApiData<T extends z.ZodTypeAny>(
     throw new ApiClientError('Invalid API response envelope', response.status);
   }
   return (envelope.data as { data: z.infer<T> }).data;
+}
+
+export interface ExportDownloadMeta {
+  readonly rowCount: number | null;
+  readonly byteSize: number | null;
+  readonly truncated: boolean;
+  readonly formulaGuardCount: number | null;
+}
+
+export interface ApiDownloadResult {
+  readonly blob: Blob;
+  readonly filename: string;
+  readonly contentType: string;
+  readonly exportMeta: ExportDownloadMeta;
+}
+
+function parseContentDispositionFilename(header: string | null): string {
+  if (!header) return 'download';
+  const utf8Match = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(header);
+  if (utf8Match?.[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1].trim().replace(/^"|"$/g, ''));
+    } catch {
+      // fall through to plain filename
+    }
+  }
+  const plainMatch = /filename\s*=\s*"?([^";]+)"?/i.exec(header);
+  return plainMatch?.[1]?.trim() || 'download';
+}
+
+function parseOptionalIntHeader(header: string | null): number | null {
+  if (!header) return null;
+  const parsed = Number.parseInt(header.trim(), 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+}
+
+/**
+ * Downloads a binary or text attachment response while preserving 401 token refresh,
+ * `sessionGeneration` staleness checks, and structured JSON error parsing.
+ */
+export async function fetchApiDownload(
+  path: string,
+  init?: RequestInit,
+  options?: FetchApiOptions,
+): Promise<ApiDownloadResult> {
+  const headers = new Headers(init?.headers);
+  if (!headers.has('Accept')) {
+    headers.set('Accept', '*/*');
+  }
+  const { response, requestGeneration } = await fetchWithAuthRefresh(
+    path,
+    { ...init, headers },
+    options,
+  );
+
+  if (!response.ok) {
+    const body = await readJsonBody(response).catch(() => null);
+    if (useAuthStore.getState().sessionGeneration !== requestGeneration) {
+      throw new StaleSessionError();
+    }
+    const apiErr = buildApiError(response, body);
+    if (response.status === 403 && !options?.skipForbiddenHandler) {
+      authHandlers.onForbidden?.(apiErr);
+    }
+    throw apiErr;
+  }
+
+  const blob = await response.blob();
+  if (useAuthStore.getState().sessionGeneration !== requestGeneration) {
+    throw new StaleSessionError();
+  }
+
+  return {
+    blob,
+    filename: parseContentDispositionFilename(response.headers.get('Content-Disposition')),
+    contentType: response.headers.get('Content-Type') ?? 'application/octet-stream',
+    exportMeta: {
+      rowCount: parseOptionalIntHeader(response.headers.get('X-ABI-Export-Row-Count')),
+      byteSize: parseOptionalIntHeader(response.headers.get('X-ABI-Export-Byte-Size')),
+      truncated: response.headers.get('X-ABI-Export-Truncated') === 'true',
+      formulaGuardCount: parseOptionalIntHeader(
+        response.headers.get('X-ABI-Export-Formula-Guard-Count'),
+      ),
+    },
+  };
 }

@@ -9,6 +9,7 @@ export const ApiErrorCodeSchema = z.enum([
   'CONFLICT',
   'TASK_ALREADY_ACTIVE',
   'RATE_LIMITED',
+  'EXPORT_LIMIT_EXCEEDED',
   'DATABASE_UNAVAILABLE',
   'SERVICE_UNAVAILABLE',
 ]);
