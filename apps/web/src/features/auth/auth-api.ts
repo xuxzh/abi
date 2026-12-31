@@ -2,17 +2,21 @@ import {
   AuthMeResponseSchema,
   AuthTokenResponseSchema,
   LogoutResponseSchema,
+  NavigationCapabilitiesSchema,
   SetupStatusResponseSchema,
   type AuthMeResponse,
   type AuthTokenResponse,
   type BootstrapRequest,
   type LoginRequest,
   type LogoutResponse,
+  type NavigationCapabilities,
   type SetupStatusResponse,
 } from '@abi/shared';
 import type { QueryClient } from '@tanstack/react-query';
 import { fetchApiData, refreshSessionSingleFlight } from '@/lib/http';
 import { clearSessionAndCaches, useAuthStore } from '@/stores/auth-store';
+
+export const NAV_CAPABILITIES_QUERY_KEY = ['nav', 'capabilities'] as const;
 
 export async function fetchSetupStatus(signal?: AbortSignal): Promise<SetupStatusResponse> {
   return fetchApiData(
@@ -59,12 +63,54 @@ export async function submitLogout(): Promise<LogoutResponse> {
 }
 
 export async function fetchCurrentAuth(signal?: AbortSignal): Promise<AuthMeResponse> {
-  const result = await fetchApiData('/api/v1/auth/me', AuthMeResponseSchema, {
-    method: 'GET',
-    signal,
-  });
-  useAuthStore.getState().updateUser(result.user);
+  const startGeneration = useAuthStore.getState().sessionGeneration;
+  const result = await fetchApiData(
+    '/api/v1/auth/me',
+    AuthMeResponseSchema,
+    { method: 'GET', signal },
+    { skipForbiddenHandler: true },
+  );
+  if (useAuthStore.getState().sessionGeneration === startGeneration) {
+    useAuthStore.getState().updateUser(result.user);
+  }
   return result;
+}
+
+export async function fetchNavigationCapabilities(
+  signal?: AbortSignal,
+): Promise<NavigationCapabilities> {
+  return fetchApiData(
+    '/api/v1/nav/capabilities',
+    NavigationCapabilitiesSchema,
+    { method: 'GET', signal },
+    { skipForbiddenHandler: true },
+  );
+}
+
+export async function syncAuthAndCapabilities(queryClient?: QueryClient): Promise<void> {
+  const startGeneration = useAuthStore.getState().sessionGeneration;
+  if (useAuthStore.getState().status !== 'authenticated') {
+    return;
+  }
+
+  void queryClient?.invalidateQueries({ queryKey: NAV_CAPABILITIES_QUERY_KEY });
+
+  const [capsResult, meResult] = await Promise.allSettled([
+    fetchNavigationCapabilities(),
+    fetchCurrentAuth(),
+  ]);
+
+  if (useAuthStore.getState().sessionGeneration !== startGeneration) {
+    return;
+  }
+
+  if (capsResult.status === 'fulfilled') {
+    useAuthStore.getState().setCapabilities(capsResult.value);
+    queryClient?.setQueryData(NAV_CAPABILITIES_QUERY_KEY, capsResult.value);
+  }
+  if (meResult.status === 'fulfilled') {
+    useAuthStore.getState().updateUser(meResult.value.user);
+  }
 }
 
 export async function initializeAuthSession(queryClient?: QueryClient): Promise<void> {

@@ -1,4 +1,4 @@
-import type { AuthTokenResponse, AuthUser } from '@abi/shared';
+import type { AuthTokenResponse, AuthUser, NavigationCapabilities } from '@abi/shared';
 import type { QueryClient } from '@tanstack/react-query';
 import { create } from 'zustand';
 import { registerFeatureStoreResetter, resetFeatureStores } from './session-reset';
@@ -13,6 +13,9 @@ export interface AuthState {
   readonly accessToken: string | null;
   readonly user: AuthUser | null;
   readonly sessionId: string | null;
+  readonly capabilities: NavigationCapabilities | null;
+  readonly capabilitiesLoaded: boolean;
+  readonly forbiddenNotice: string | null;
   readonly sessionGeneration: number;
   readonly sessionExpiredNotice: boolean;
   setBooting: () => void;
@@ -20,6 +23,9 @@ export interface AuthState {
   setUnauthenticated: (options?: { readonly expiredNotice?: boolean }) => void;
   applyAuthSession: (payload: AuthTokenResponse, queryClient?: QueryClient) => void;
   updateUser: (user: AuthUser) => void;
+  setCapabilities: (capabilities: NavigationCapabilities | null) => void;
+  setForbiddenNotice: (message: string | null) => void;
+  dismissForbiddenNotice: () => void;
   clearSession: (options?: {
     readonly nextStatus?: 'unauthenticated' | 'needs_setup';
     readonly expiredNotice?: boolean;
@@ -31,6 +37,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   accessToken: null,
   user: null,
   sessionId: null,
+  capabilities: null,
+  capabilitiesLoaded: false,
+  forbiddenNotice: null,
   sessionGeneration: 0,
   sessionExpiredNotice: false,
 
@@ -44,6 +53,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       accessToken: null,
       user: null,
       sessionId: null,
+      capabilities: null,
+      capabilitiesLoaded: false,
+      forbiddenNotice: null,
       sessionExpiredNotice: false,
       sessionGeneration: state.user ? state.sessionGeneration + 1 : state.sessionGeneration,
     }));
@@ -55,6 +67,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       accessToken: null,
       user: null,
       sessionId: null,
+      capabilities: null,
+      capabilitiesLoaded: false,
+      forbiddenNotice: null,
       sessionExpiredNotice: Boolean(options?.expiredNotice),
       sessionGeneration: state.user ? state.sessionGeneration + 1 : state.sessionGeneration,
     }));
@@ -63,6 +78,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   applyAuthSession: (payload, queryClient) => {
     const previous = get();
     const isUserSwitch = previous.user !== null && previous.user.id !== payload.user.id;
+    const isNewAuth = previous.user === null;
 
     if (isUserSwitch) {
       void queryClient?.cancelQueries();
@@ -75,6 +91,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       accessToken: payload.accessToken,
       user: payload.user,
       sessionId: payload.sessionId,
+      capabilities: isUserSwitch || isNewAuth ? null : state.capabilities,
+      capabilitiesLoaded: isUserSwitch || isNewAuth ? false : state.capabilitiesLoaded,
+      forbiddenNotice: isUserSwitch || isNewAuth ? null : state.forbiddenNotice,
       sessionExpiredNotice: false,
       sessionGeneration: isUserSwitch ? state.sessionGeneration + 1 : state.sessionGeneration,
     }));
@@ -94,12 +113,30 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     }
   },
 
+  setCapabilities: (capabilities) => {
+    set({
+      capabilities,
+      capabilitiesLoaded: true,
+    });
+  },
+
+  setForbiddenNotice: (message) => {
+    set({ forbiddenNotice: message });
+  },
+
+  dismissForbiddenNotice: () => {
+    set({ forbiddenNotice: null });
+  },
+
   clearSession: (options) => {
     set((state) => ({
       status: options?.nextStatus ?? 'unauthenticated',
       accessToken: null,
       user: null,
       sessionId: null,
+      capabilities: null,
+      capabilitiesLoaded: false,
+      forbiddenNotice: null,
       sessionExpiredNotice: Boolean(options?.expiredNotice),
       sessionGeneration: state.sessionGeneration + 1,
     }));

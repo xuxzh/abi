@@ -36,12 +36,13 @@ export class StaleSessionError extends Error {
 export interface HttpAuthHandlers {
   readonly queryClient?: QueryClient;
   readonly onSessionExpired?: () => void;
-  readonly onForbidden?: () => void;
+  readonly onForbidden?: (error: ApiClientError) => void;
 }
 
 export interface FetchApiOptions {
   readonly skipAuth?: boolean;
   readonly skipAuthRefresh?: boolean;
+  readonly skipForbiddenHandler?: boolean;
 }
 
 const NO_REFRESH_PATHS = new Set([
@@ -224,10 +225,11 @@ export async function fetchApiData<T extends z.ZodTypeAny>(
   }
 
   if (!response.ok) {
-    if (response.status === 403) {
-      authHandlers.onForbidden?.();
+    const apiErr = buildApiError(response, body);
+    if (response.status === 403 && !options?.skipForbiddenHandler) {
+      authHandlers.onForbidden?.(apiErr);
     }
-    throw buildApiError(response, body);
+    throw apiErr;
   }
 
   const envelope = apiSuccessEnvelopeSchema(dataSchema).safeParse(body);

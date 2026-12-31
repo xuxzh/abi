@@ -1,4 +1,3 @@
-import type { HealthCheckStatus } from '@abi/shared';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Link,
@@ -11,25 +10,40 @@ import {
   useNavigate,
   useRouterState,
 } from '@tanstack/react-router';
-import { Globe, LogOut, Moon, Sun } from 'lucide-react';
-import { useEffect } from 'react';
+import { Globe, LogOut, Moon, Sun, X } from 'lucide-react';
+import { useEffect, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Alert,
-  Badge,
   Button,
   Card,
   CardContent,
   CardDescription,
   CardHeader,
   CardTitle,
-  Separator,
 } from '@/components/ui';
 import { LoginPage } from '@/features/auth/LoginPage';
 import { SetupPage } from '@/features/auth/SetupPage';
-import { initializeAuthSession, performLogout } from '@/features/auth/auth-api';
+import {
+  NAV_CAPABILITIES_QUERY_KEY,
+  fetchNavigationCapabilities,
+  initializeAuthSession,
+  performLogout,
+  syncAuthAndCapabilities,
+} from '@/features/auth/auth-api';
 import { ProfileSettingsPage } from '@/features/profile';
-import { configureHttpAuthHandlers, fetchHealth } from '@/lib/http';
+import { RolesManagementPage } from '@/features/roles/RolesManagementPage';
+import { AppSidebar } from '@/features/shell/AppSidebar';
+import { ForbiddenPage } from '@/features/shell/ForbiddenPage';
+import {
+  DataSourcesPlaceholderPage,
+  PagesPlaceholderPage,
+  RecentChatsPlaceholderPage,
+  SqlWorkbenchPlaceholderPage,
+  WorkspacePlaceholderPage,
+} from '@/features/shell/MilestonePlaceholders';
+import { SettingsLayout, SettingsSlotPlaceholder } from '@/features/shell/SettingsLayout';
+import { configureHttpAuthHandlers } from '@/lib/http';
 import { clearSessionAndCaches, useAuthStore } from '@/stores/auth-store';
 import { useUiStore } from '@/stores/ui-store';
 import { useTheme } from './theme-provider';
@@ -41,6 +55,9 @@ function ShellLayout() {
   const setLocale = useUiStore((state) => state.setLocale);
   const authStatus = useAuthStore((state) => state.status);
   const authUser = useAuthStore((state) => state.user);
+  const capabilities = useAuthStore((state) => state.capabilities);
+  const forbiddenNotice = useAuthStore((state) => state.forbiddenNotice);
+  const dismissForbiddenNotice = useAuthStore((state) => state.dismissForbiddenNotice);
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const pathname = useRouterState({ select: (state) => state.location.pathname });
@@ -54,11 +71,28 @@ function ShellLayout() {
           expiredNotice: true,
         });
       },
+      onForbidden: (error) => {
+        useAuthStore.getState().setForbiddenNotice(error.message);
+        void syncAuthAndCapabilities(queryClient);
+      },
     });
     if (useAuthStore.getState().status === 'booting') {
       void initializeAuthSession(queryClient);
     }
   }, [queryClient]);
+
+  const capabilitiesQuery = useQuery({
+    queryKey: NAV_CAPABILITIES_QUERY_KEY,
+    queryFn: ({ signal }) => fetchNavigationCapabilities(signal),
+    enabled: authStatus === 'authenticated',
+    retry: false,
+  });
+
+  useEffect(() => {
+    if (capabilitiesQuery.isSuccess && useAuthStore.getState().status === 'authenticated') {
+      useAuthStore.getState().setCapabilities(capabilitiesQuery.data);
+    }
+  }, [capabilitiesQuery.isSuccess, capabilitiesQuery.data]);
 
   useEffect(() => {
     if (authStatus === 'booting') {
@@ -73,12 +107,14 @@ function ShellLayout() {
       return;
     }
     if (authStatus === 'authenticated' && (pathname === '/login' || pathname === '/setup')) {
-      void navigate({ to: '/', replace: true });
+      const target = capabilities?.defaultRoute ?? '/';
+      void navigate({ to: target, replace: true });
     }
-  }, [authStatus, pathname, navigate]);
+  }, [authStatus, capabilities, pathname, navigate]);
 
   const nextTheme = resolvedTheme === 'dark' ? 'light' : 'dark';
   const nextLocale = locale === 'zh-CN' ? 'en' : 'zh-CN';
+  const isAuthenticated = authStatus === 'authenticated';
 
   async function handleLogout(): Promise<void> {
     await performLogout(queryClient);
@@ -86,10 +122,10 @@ function ShellLayout() {
   }
 
   return (
-    <div className="min-h-screen bg-background text-foreground flex flex-col">
+    <div className="flex min-h-screen flex-col bg-background text-foreground">
       <header className="border-b border-split bg-card">
-        <div className="mx-auto flex h-14 w-full max-w-4xl items-center justify-between px-6">
-          <Link to="/" className="flex items-center gap-2">
+        <div className="flex h-14 w-full items-center justify-between px-4 sm:px-6">
+          <Link to={isAuthenticated && capabilities ? capabilities.defaultRoute : '/'} className="flex items-center gap-2">
             <h1 className="text-lg font-semibold tracking-tight">{t('common:appName')}</h1>
             <span className="hidden text-xs text-muted-foreground sm:inline">
               {t('common:appTagline')}
@@ -97,7 +133,7 @@ function ShellLayout() {
           </Link>
 
           <div className="flex items-center gap-2">
-            {authStatus === 'authenticated' && authUser && (
+            {isAuthenticated && authUser && (
               <>
                 <Link
                   to="/settings/profile"
@@ -141,141 +177,261 @@ function ShellLayout() {
         </div>
       </header>
 
-      <main className="mx-auto flex w-full max-w-4xl flex-1 items-center justify-center p-6">
-        {authStatus === 'booting' ? (
-          <p className="text-sm text-muted-foreground">{t('auth:checkingSession')}</p>
-        ) : (
-          <Outlet />
-        )}
-      </main>
+      <div className="flex flex-1 min-h-0">
+        {isAuthenticated && <AppSidebar />}
+
+        <main className="flex flex-1 flex-col p-6 overflow-y-auto">
+          {isAuthenticated && forbiddenNotice && (
+            <div className="mx-auto mb-4 w-full max-w-5xl">
+              <Alert variant="destructive" className="flex items-center justify-between gap-3">
+                <span>{t('shell:forbiddenBanner', { message: forbiddenNotice })}</span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  aria-label={t('common:dismiss')}
+                  onClick={dismissForbiddenNotice}
+                  className="h-7 w-7 shrink-0 p-0"
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </Button>
+              </Alert>
+            </div>
+          )}
+
+          {authStatus === 'booting' ? (
+            <div className="flex flex-1 items-center justify-center">
+              <p className="text-sm text-muted-foreground">{t('auth:checkingSession')}</p>
+            </div>
+          ) : isAuthenticated && !capabilities && capabilitiesQuery.isError ? (
+            <div className="flex flex-1 items-center justify-center">
+              <Card className="w-full max-w-md">
+                <CardHeader>
+                  <CardTitle>{t('shell:forbiddenTitle')}</CardTitle>
+                  <CardDescription>
+                    {capabilitiesQuery.error instanceof Error
+                      ? capabilitiesQuery.error.message
+                      : String(capabilitiesQuery.error)}
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => {
+                      void capabilitiesQuery.refetch();
+                    }}
+                  >
+                    {t('common:retry')}
+                  </Button>
+                </CardContent>
+              </Card>
+            </div>
+          ) : isAuthenticated ? (
+            <div className="flex-1 w-full">
+              <Outlet />
+            </div>
+          ) : (
+            <div className="flex flex-1 items-center justify-center">
+              <Outlet />
+            </div>
+          )}
+        </main>
+      </div>
     </div>
   );
 }
 
-function HealthOverviewPage() {
-  const { t } = useTranslation(['common', 'shell']);
+function LandingRedirectPage() {
+  const { t } = useTranslation(['shell']);
   const authStatus = useAuthStore((state) => state.status);
+  const capabilities = useAuthStore((state) => state.capabilities);
+  const navigate = useNavigate();
 
-  const healthQuery = useQuery({
-    queryKey: ['platform', 'health'],
-    queryFn: ({ signal }) => fetchHealth(signal),
-    enabled: authStatus === 'authenticated',
-    retry: false,
-  });
+  useEffect(() => {
+    if (authStatus === 'authenticated' && capabilities) {
+      void navigate({ to: capabilities.defaultRoute, replace: true });
+    }
+  }, [authStatus, capabilities, navigate]);
 
   if (authStatus !== 'authenticated') {
     return null;
   }
 
-  const formatStatus = (status: HealthCheckStatus): string => {
-    switch (status) {
-      case 'ok':
-        return t('common:checkOk');
-      case 'failed':
-        return t('common:checkFailed');
-      case 'not_configured':
-        return t('common:checkNotConfigured');
-      case 'placeholder':
-        return t('common:checkPlaceholder');
-    }
-  };
-
   return (
-    <Card className="w-full max-w-xl">
-      <CardHeader className="pb-4">
-        <CardTitle>{t('common:appName')}</CardTitle>
-        <CardDescription>{t('shell:subtitle')}</CardDescription>
-      </CardHeader>
+    <div className="flex items-center justify-center py-12">
+      <p className="text-sm text-muted-foreground">{t('shell:loadingCapabilities')}</p>
+    </div>
+  );
+}
 
-      <Separator />
+function SettingsIndexRedirect() {
+  const navigate = useNavigate();
 
-      <CardContent className="space-y-4 pt-4">
-        {healthQuery.isPending && (
-          <p className="text-sm text-muted-foreground">{t('shell:healthLoading')}</p>
-        )}
+  useEffect(() => {
+    void navigate({ to: '/settings/profile', replace: true });
+  }, [navigate]);
 
-        {healthQuery.isError && (
-          <Alert variant="destructive">
-            {t('shell:healthFailed', {
-              message:
-                healthQuery.error instanceof Error
-                  ? healthQuery.error.message
-                  : String(healthQuery.error),
-            })}
-          </Alert>
-        )}
+  return null;
+}
 
-        {healthQuery.isSuccess && (
-          <>
-            <div className="flex items-center justify-between text-sm">
-              <span className="text-muted-foreground">{t('shell:overallStatus')}</span>
-              <Badge variant={healthQuery.data.status === 'ok' ? 'success' : 'destructive'}>
-                {healthQuery.data.status === 'ok'
-                  ? t('common:statusOk')
-                  : t('common:statusDegraded')}
-              </Badge>
-            </div>
+function CapabilityGate({
+  allowed,
+  children,
+}: {
+  readonly allowed: boolean;
+  readonly children: ReactNode;
+}) {
+  const { t } = useTranslation(['shell']);
+  const authStatus = useAuthStore((state) => state.status);
+  const capabilitiesLoaded = useAuthStore((state) => state.capabilitiesLoaded);
 
-            <dl className="divide-y divide-split rounded-sm border border-border">
-              <StatusRow
-                label={t('shell:apiService')}
-                value={formatStatus(healthQuery.data.checks.api.status)}
-              />
-              <StatusRow
-                label={t('shell:platformDatabase')}
-                value={
-                  healthQuery.data.checks.database.status === 'ok'
-                    ? t('common:databaseReadyVersion', {
-                        version: healthQuery.data.checks.database.majorVersion ?? 'unknown',
-                      })
-                    : formatStatus(healthQuery.data.checks.database.status)
-                }
-              />
-              <StatusRow
-                label={t('shell:localStorage')}
-                value={formatStatus(healthQuery.data.checks.storage.status)}
-              />
-              <StatusRow
-                label={t('shell:modelConfig')}
-                value={formatStatus(healthQuery.data.checks.model.status)}
-              />
-              <StatusRow
-                label={t('shell:isolatedSandbox')}
-                value={formatStatus(healthQuery.data.checks.sandbox.status)}
-              />
-            </dl>
+  if (authStatus !== 'authenticated') {
+    return null;
+  }
 
-            <p className="text-xs text-muted-foreground">{t('shell:foundationHint')}</p>
-          </>
-        )}
-      </CardContent>
-    </Card>
+  // Strictly fail-closed until server capabilities are fetched.
+  if (!capabilitiesLoaded) {
+    return (
+      <div className="flex items-center justify-center py-12">
+        <p className="text-sm text-muted-foreground">{t('shell:loadingCapabilities')}</p>
+      </div>
+    );
+  }
+
+  if (!allowed) {
+    return <ForbiddenPage />;
+  }
+
+  return <>{children}</>;
+}
+
+function WorkspaceRoutePage() {
+  const allowed = useAuthStore((state) => Boolean(state.capabilities?.nav.chat));
+  return (
+    <CapabilityGate allowed={allowed}>
+      <WorkspacePlaceholderPage />
+    </CapabilityGate>
+  );
+}
+
+function PagesRoutePage() {
+  const allowed = useAuthStore((state) => Boolean(state.capabilities?.nav.pages));
+  return (
+    <CapabilityGate allowed={allowed}>
+      <PagesPlaceholderPage />
+    </CapabilityGate>
+  );
+}
+
+function DataSourcesRoutePage() {
+  const allowed = useAuthStore((state) => Boolean(state.capabilities?.nav.dataSources));
+  return (
+    <CapabilityGate allowed={allowed}>
+      <DataSourcesPlaceholderPage />
+    </CapabilityGate>
+  );
+}
+
+function SqlWorkbenchRoutePage() {
+  const allowed = useAuthStore((state) => Boolean(state.capabilities?.nav.sqlWorkbench));
+  return (
+    <CapabilityGate allowed={allowed}>
+      <SqlWorkbenchPlaceholderPage />
+    </CapabilityGate>
+  );
+}
+
+function RecentChatsRoutePage() {
+  const allowed = useAuthStore((state) => Boolean(state.capabilities?.nav.recentChats));
+  return (
+    <CapabilityGate allowed={allowed}>
+      <RecentChatsPlaceholderPage />
+    </CapabilityGate>
+  );
+}
+
+function ProfileSettingsRoutePage() {
+  const allowed = useAuthStore((state) => Boolean(state.capabilities?.settings.profile));
+  return (
+    <CapabilityGate allowed={allowed}>
+      <ProfileSettingsPage />
+    </CapabilityGate>
+  );
+}
+
+function UsersSettingsRoutePage() {
+  const allowed = useAuthStore((state) => Boolean(state.capabilities?.settings.users));
+  return (
+    <CapabilityGate allowed={allowed}>
+      <SettingsSlotPlaceholder
+        titleKey="settings:usersTab"
+        descriptionKey="settings:usersSlotDescription"
+      />
+    </CapabilityGate>
+  );
+}
+
+function RolesSettingsRoutePage() {
+  const allowed = useAuthStore((state) => Boolean(state.capabilities?.settings.roles));
+  return (
+    <CapabilityGate allowed={allowed}>
+      <RolesManagementPage />
+    </CapabilityGate>
+  );
+}
+
+function ResourceGrantsSettingsRoutePage() {
+  const allowed = useAuthStore((state) => Boolean(state.capabilities?.settings.resourceGrants));
+  return (
+    <CapabilityGate allowed={allowed}>
+      <SettingsSlotPlaceholder
+        titleKey="settings:grantsTab"
+        descriptionKey="settings:grantsSlotDescription"
+      />
+    </CapabilityGate>
+  );
+}
+
+function SystemSettingsRoutePage() {
+  const allowed = useAuthStore((state) => Boolean(state.capabilities?.settings.systemSettings));
+  return (
+    <CapabilityGate allowed={allowed}>
+      <SettingsSlotPlaceholder
+        titleKey="settings:systemTab"
+        descriptionKey="settings:systemSlotDescription"
+      />
+    </CapabilityGate>
+  );
+}
+
+function AuditSettingsRoutePage() {
+  const allowed = useAuthStore((state) => Boolean(state.capabilities?.settings.audit));
+  return (
+    <CapabilityGate allowed={allowed}>
+      <SettingsSlotPlaceholder
+        titleKey="settings:auditTab"
+        descriptionKey="settings:auditSlotDescription"
+      />
+    </CapabilityGate>
   );
 }
 
 function NotFoundPage() {
   const { t } = useTranslation('common');
+  const defaultRoute = useAuthStore((state) => state.capabilities?.defaultRoute ?? '/');
   return (
-    <Card className="w-full max-w-md">
+    <Card className="mx-auto w-full max-w-md">
       <CardHeader>
         <CardTitle>{t('notFoundTitle')}</CardTitle>
         <CardDescription>{t('notFoundDescription')}</CardDescription>
       </CardHeader>
       <CardContent>
         <Button asChild variant="secondary" size="sm">
-          <Link to="/">{t('backHome')}</Link>
+          <Link to={defaultRoute}>{t('backHome')}</Link>
         </Button>
       </CardContent>
     </Card>
-  );
-}
-
-function StatusRow({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="flex items-center justify-between px-3 py-2 text-sm">
-      <dt className="text-muted-foreground">{label}</dt>
-      <dd className="font-medium">{value}</dd>
-    </div>
   );
 }
 
@@ -287,7 +443,7 @@ const rootRoute = createRootRoute({
 const indexRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/',
-  component: HealthOverviewPage,
+  component: LandingRedirectPage,
 });
 
 const setupRoute = createRoute({
@@ -302,17 +458,104 @@ const loginRoute = createRoute({
   component: LoginPage,
 });
 
-const profileSettingsRoute = createRoute({
+const workspaceRoute = createRoute({
   getParentRoute: () => rootRoute,
-  path: '/settings/profile',
-  component: ProfileSettingsPage,
+  path: '/workspace',
+  component: WorkspaceRoutePage,
 });
+
+const pagesRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/pages',
+  component: PagesRoutePage,
+});
+
+const dataSourcesRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/data-sources',
+  component: DataSourcesRoutePage,
+});
+
+const sqlWorkbenchRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/sql-workbench',
+  component: SqlWorkbenchRoutePage,
+});
+
+const recentChatsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/recent-chats',
+  component: RecentChatsRoutePage,
+});
+
+const settingsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/settings',
+  component: SettingsLayout,
+});
+
+const settingsIndexRoute = createRoute({
+  getParentRoute: () => settingsRoute,
+  path: '/',
+  component: SettingsIndexRedirect,
+});
+
+const profileSettingsRoute = createRoute({
+  getParentRoute: () => settingsRoute,
+  path: '/profile',
+  component: ProfileSettingsRoutePage,
+});
+
+const usersSettingsRoute = createRoute({
+  getParentRoute: () => settingsRoute,
+  path: '/users',
+  component: UsersSettingsRoutePage,
+});
+
+const rolesSettingsRoute = createRoute({
+  getParentRoute: () => settingsRoute,
+  path: '/roles',
+  component: RolesSettingsRoutePage,
+});
+
+const resourceGrantsSettingsRoute = createRoute({
+  getParentRoute: () => settingsRoute,
+  path: '/resource-grants',
+  component: ResourceGrantsSettingsRoutePage,
+});
+
+const systemSettingsRoute = createRoute({
+  getParentRoute: () => settingsRoute,
+  path: '/system',
+  component: SystemSettingsRoutePage,
+});
+
+const auditSettingsRoute = createRoute({
+  getParentRoute: () => settingsRoute,
+  path: '/audit',
+  component: AuditSettingsRoutePage,
+});
+
+const settingsRouteTree = settingsRoute.addChildren([
+  settingsIndexRoute,
+  profileSettingsRoute,
+  usersSettingsRoute,
+  rolesSettingsRoute,
+  resourceGrantsSettingsRoute,
+  systemSettingsRoute,
+  auditSettingsRoute,
+]);
 
 const routeTree = rootRoute.addChildren([
   indexRoute,
   setupRoute,
   loginRoute,
-  profileSettingsRoute,
+  workspaceRoute,
+  pagesRoute,
+  dataSourcesRoute,
+  sqlWorkbenchRoute,
+  recentChatsRoute,
+  settingsRouteTree,
 ]);
 
 export function createAppRouter(initialPath?: string) {

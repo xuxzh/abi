@@ -1,3 +1,4 @@
+import { projectNavigationCapabilities } from '@abi/shared';
 import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -31,7 +32,7 @@ const AUTH_ENVELOPE = {
           isBuiltin: true,
         },
       ],
-      permissions: ['user.manage'] as const,
+      permissions: ['user.manage', 'chat.use'] as const,
     },
   },
   timestamp: '2026-12-31T00:00:00.000Z',
@@ -70,6 +71,9 @@ describe('App M1-1 bilingual shell', () => {
         permissions: [...AUTH_ENVELOPE.data.user.permissions],
       },
       sessionId: AUTH_ENVELOPE.data.sessionId,
+      capabilities: null,
+      capabilitiesLoaded: false,
+      forbiddenNotice: null,
       sessionGeneration: 0,
       sessionExpiredNotice: false,
     });
@@ -81,7 +85,21 @@ describe('App M1-1 bilingual shell', () => {
   });
 
   it('renders health checks in zh-CN, switches live to English and back, and toggles theme', async () => {
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => okHealthResponse());
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/api/v1/nav/capabilities')) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            code: 0,
+            data: projectNavigationCapabilities(AUTH_ENVELOPE.data.user.permissions),
+            timestamp: '2026-12-31T00:00:00.000Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return okHealthResponse();
+    });
 
     const user = userEvent.setup();
     render(
@@ -120,9 +138,21 @@ describe('App M1-1 bilingual shell', () => {
     const getItemSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
       throw new Error('storage blocked');
     });
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response('<html>502 Bad Gateway</html>', { status: 502 }),
-    );
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/api/v1/nav/capabilities')) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            code: 0,
+            data: projectNavigationCapabilities(AUTH_ENVELOPE.data.user.permissions),
+            timestamp: '2026-12-31T00:00:00.000Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('<html>502 Bad Gateway</html>', { status: 502 });
+    });
 
     try {
       const user = userEvent.setup();

@@ -1,4 +1,8 @@
-import type { AuthTokenResponse, AuthUser } from '@abi/shared';
+import {
+  projectNavigationCapabilities,
+  type AuthTokenResponse,
+  type AuthUser,
+} from '@abi/shared';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -114,6 +118,9 @@ describe('M1-2 Frontend Auth, Bootstrap, Single-Flight 401 Refresh & Cache Isola
       accessToken: null,
       user: null,
       sessionId: null,
+      capabilities: null,
+      capabilitiesLoaded: false,
+      forbiddenNotice: null,
       sessionGeneration: 0,
       sessionExpiredNotice: false,
     });
@@ -133,6 +140,9 @@ describe('M1-2 Frontend Auth, Bootstrap, Single-Flight 401 Refresh & Cache Isola
       }
       if (url.endsWith('/api/v1/setup/bootstrap')) {
         return jsonEnvelope(makeAuthPayload(ADMIN_USER, 'mem-only-bootstrap-jwt'), 201);
+      }
+      if (url.endsWith('/api/v1/nav/capabilities')) {
+        return jsonEnvelope(projectNavigationCapabilities(ADMIN_USER.permissions));
       }
       if (url.endsWith('/health')) {
         return okHealthResponse();
@@ -186,6 +196,9 @@ describe('M1-2 Frontend Auth, Bootstrap, Single-Flight 401 Refresh & Cache Isola
         loggedIn = false;
         return jsonEnvelope({ loggedOut: true });
       }
+      if (url.endsWith('/api/v1/nav/capabilities')) {
+        return jsonEnvelope(projectNavigationCapabilities(ADMIN_USER.permissions));
+      }
       if (url.endsWith('/health')) {
         return okHealthResponse();
       }
@@ -225,6 +238,9 @@ describe('M1-2 Frontend Auth, Bootstrap, Single-Flight 401 Refresh & Cache Isola
       }
       if (url.endsWith('/api/v1/auth/refresh')) {
         return jsonEnvelope(makeAuthPayload(ADMIN_USER, 'restored-jwt-1'));
+      }
+      if (url.endsWith('/api/v1/nav/capabilities')) {
+        return jsonEnvelope(projectNavigationCapabilities(ADMIN_USER.permissions));
       }
       if (url.endsWith('/health')) {
         return okHealthResponse();

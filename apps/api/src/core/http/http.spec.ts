@@ -10,6 +10,7 @@ import {
   type ArgumentsHost,
 } from '@nestjs/common';
 import { ApiExceptionFilter, redactSensitiveText } from './api-exception.filter.js';
+import type { ForbiddenAuditEvent, ForbiddenAuditHook } from './forbidden-audit.hook.js';
 import {
   currentLocale,
   currentTraceId,
@@ -197,6 +198,73 @@ describe('core http utilities', () => {
       errorCode: 'VALIDATION_ERROR',
       messageKey: 'error.VALIDATION_ERROR',
       message: '请求参数校验失败',
+    });
+  });
+
+  it('invokes optional ForbiddenAuditHook on 403 without leaking auditContext or breaking on hook failure', async () => {
+    const events: ForbiddenAuditEvent[] = [];
+    const hook: ForbiddenAuditHook = {
+      onForbidden: async (event) => {
+        events.push(event);
+      },
+    };
+    const filter = new ApiExceptionFilter(hook);
+
+    // Non-403 does not trigger hook
+    const notFoundMock = createMockHost();
+    await filter.catch(new NotFoundException(), notFoundMock.host);
+    expect(events).toHaveLength(0);
+
+    // 403 triggers hook and strips auditContext from HTTP payload
+    const forbiddenMock = createMockHost({ 'accept-language': 'en' });
+    await filter.catch(
+      new ForbiddenException({
+        errorCode: 'FORBIDDEN',
+        messageKey: 'error.FORBIDDEN',
+        auditContext: {
+          action: 'authz.permission_denied',
+          requiredPermissions: ['role.manage'],
+          missingPermissions: ['role.manage'],
+        },
+      }),
+      forbiddenMock.host,
+    );
+
+    expect(forbiddenMock.getStatus()).toBe(HttpStatus.FORBIDDEN);
+    const body = forbiddenMock.getBody() as Record<string, unknown>;
+    expect(body).toMatchObject({
+      success: false,
+      errorCode: 'FORBIDDEN',
+      messageKey: 'error.FORBIDDEN',
+      message: 'Permission denied',
+    });
+    expect(body.auditContext).toBeUndefined();
+    expect(events).toHaveLength(1);
+    expect(events[0]?.errorCode).toBe('FORBIDDEN');
+    expect(events[0]?.detail).toEqual({
+      action: 'authz.permission_denied',
+      requiredPermissions: ['role.manage'],
+      missingPermissions: ['role.manage'],
+    });
+
+    // Failing hook is best-effort and still sends 403 response
+    const brokenHook: ForbiddenAuditHook = {
+      onForbidden: async () => {
+        throw new Error('audit DB unavailable');
+      },
+    };
+    const resilientFilter = new ApiExceptionFilter(brokenHook);
+    const resilientMock = createMockHost({ 'accept-language': 'en' });
+    const logSpy = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    try {
+      await resilientFilter.catch(new ForbiddenException(), resilientMock.host);
+    } finally {
+      logSpy.mockRestore();
+    }
+    expect(resilientMock.getStatus()).toBe(HttpStatus.FORBIDDEN);
+    expect(resilientMock.getBody()).toMatchObject({
+      success: false,
+      errorCode: 'FORBIDDEN',
     });
   });
 });

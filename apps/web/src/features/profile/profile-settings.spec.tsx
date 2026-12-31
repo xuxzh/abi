@@ -1,4 +1,9 @@
-import type { AuthTokenResponse, AuthUser, UserSessionSummary } from '@abi/shared';
+import {
+  projectNavigationCapabilities,
+  type AuthTokenResponse,
+  type AuthUser,
+  type UserSessionSummary,
+} from '@abi/shared';
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -115,6 +120,9 @@ describe('M1-3 ProfileSettingsPage, locale preference sync & self-service sessio
       accessToken: null,
       user: null,
       sessionId: null,
+      capabilities: null,
+      capabilitiesLoaded: false,
+      forbiddenNotice: null,
       sessionGeneration: 0,
       sessionExpiredNotice: false,
     });
@@ -156,6 +164,9 @@ describe('M1-3 ProfileSettingsPage, locale preference sync & self-service sessio
       }
       if (url.endsWith('/api/v1/auth/sessions') && method === 'GET') {
         return jsonEnvelope({ sessions: INITIAL_SESSIONS });
+      }
+      if (url.endsWith('/api/v1/nav/capabilities') && method === 'GET') {
+        return jsonEnvelope(projectNavigationCapabilities(serverUser.permissions));
       }
       return errorEnvelope(404, 'NOT_FOUND', 'Not found');
     });
@@ -221,6 +232,9 @@ describe('M1-3 ProfileSettingsPage, locale preference sync & self-service sessio
       }
       if (url.endsWith('/api/v1/auth/sessions') && method === 'GET') {
         return jsonEnvelope({ sessions: activeSessions });
+      }
+      if (url.endsWith('/api/v1/nav/capabilities') && method === 'GET') {
+        return jsonEnvelope(projectNavigationCapabilities(serverUser.permissions));
       }
       if (url.endsWith('/api/v1/auth/password') && method === 'POST') {
         const body = JSON.parse(String(init?.body)) as {
@@ -343,6 +357,9 @@ describe('M1-3 ProfileSettingsPage, locale preference sync & self-service sessio
       }
       if (url.endsWith('/api/v1/auth/sessions') && method === 'GET') {
         return jsonEnvelope({ sessions: activeSessions });
+      }
+      if (url.endsWith('/api/v1/nav/capabilities') && method === 'GET') {
+        return jsonEnvelope(projectNavigationCapabilities(serverUser.permissions));
       }
       if (url.endsWith(`/api/v1/auth/sessions/${SESSION_OTHER_ID}`) && method === 'DELETE') {
         activeSessions = activeSessions.filter((s) => s.id !== SESSION_OTHER_ID);

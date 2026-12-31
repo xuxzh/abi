@@ -7,8 +7,20 @@ export {
 } from './auth-context.js';
 export { AuthGuard, extractBearerToken } from './auth.guard.js';
 export { AuthService } from './auth.service.js';
+export {
+  AuthorizationService,
+  type AssertLastActiveAdminOptions,
+  type PermissionCheckResult,
+} from './authorization.service.js';
+export { ForbiddenAuditListener } from './forbidden-audit.listener.js';
 export { IdentityModule } from './identity.module.js';
 export { PasswordService } from './password.service.js';
+export {
+  PermissionGuard,
+  REQUIRED_PERMISSIONS_META_KEY,
+  RequirePermissions,
+} from './permission.guard.js';
+export { RolesService, type RoleMutationAuditMeta } from './roles.service.js';
 export {
   RATE_LIMIT_META_KEY,
   RateLimit,

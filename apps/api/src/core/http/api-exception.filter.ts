@@ -15,11 +15,18 @@ import {
   Catch,
   HttpException,
   HttpStatus,
+  Inject,
   Logger,
+  Optional,
   type ExceptionFilter,
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { redactSensitiveText } from '../security/redact.js';
+import {
+  FORBIDDEN_AUDIT_HOOK,
+  type ForbiddenAuditEvent,
+  type ForbiddenAuditHook,
+} from './forbidden-audit.hook.js';
 import { currentLocale, currentTraceId } from './request-context.js';
 
 export { redactSensitiveText };
@@ -81,7 +88,13 @@ function isDefaultNestRouteNotFound(status: number, message: string): boolean {
 export class ApiExceptionFilter implements ExceptionFilter {
   private readonly logger = new Logger(ApiExceptionFilter.name);
 
-  catch(exception: unknown, host: ArgumentsHost): void {
+  constructor(
+    @Optional()
+    @Inject(FORBIDDEN_AUDIT_HOOK)
+    private readonly forbiddenAuditHook?: ForbiddenAuditHook,
+  ) {}
+
+  catch(exception: unknown, host: ArgumentsHost): void | Promise<void> {
     const http = host.switchToHttp();
     const request = typeof http.getRequest === 'function' ? http.getRequest<Request>() : undefined;
     const response = http.getResponse<Response>();
@@ -94,6 +107,7 @@ export class ApiExceptionFilter implements ExceptionFilter {
     let messageKey: string | undefined = 'error.INTERNAL_ERROR';
     let message = getDefaultErrorMessage(locale, 'INTERNAL_ERROR');
     let errors: FieldError[] | undefined;
+    let auditDetail: Record<string, unknown> | undefined;
 
     if (exception instanceof HttpException) {
       status = exception.getStatus();
@@ -158,6 +172,14 @@ export class ApiExceptionFilter implements ExceptionFilter {
             message: redactSensitiveText(err.message),
           }));
         }
+
+        if (
+          record.auditContext &&
+          typeof record.auditContext === 'object' &&
+          !Array.isArray(record.auditContext)
+        ) {
+          auditDetail = record.auditContext as Record<string, unknown>;
+        }
       }
     } else if (exception instanceof Error) {
       // Never leak raw unexpected error messages (which may hold connection details) to clients.
@@ -176,6 +198,31 @@ export class ApiExceptionFilter implements ExceptionFilter {
       timestamp,
     };
 
+    if (status === HttpStatus.FORBIDDEN && request && this.forbiddenAuditHook) {
+      const event: ForbiddenAuditEvent = {
+        request,
+        errorCode,
+        ...(messageKey ? { messageKey } : {}),
+        ...(auditDetail ? { detail: auditDetail } : {}),
+      };
+      return this.dispatchForbiddenHookAndReply(event, response, status, payload);
+    }
+
+    response.status(status).json(payload);
+  }
+
+  private async dispatchForbiddenHookAndReply(
+    event: ForbiddenAuditEvent,
+    response: Response,
+    status: number,
+    payload: ApiErrorEnvelope,
+  ): Promise<void> {
+    try {
+      await this.forbiddenAuditHook?.onForbidden(event);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown forbidden audit hook error';
+      this.logger.error(`Forbidden audit hook failed: ${redactSensitiveText(message)}`);
+    }
     response.status(status).json(payload);
   }
 }
