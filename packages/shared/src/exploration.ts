@@ -362,6 +362,23 @@ export const ConversationExplorationSummarySchema = z
   .strict();
 export type ConversationExplorationSummary = z.infer<typeof ConversationExplorationSummarySchema>;
 
+export const ConfirmedContextResponseSchema = z
+  .object({
+    conversationId: z.string().uuid(),
+    confirmedContext: ExplorationConfirmedContextSchema,
+  })
+  .strict();
+export type ConfirmedContextResponse = z.infer<typeof ConfirmedContextResponseSchema>;
+
+export const ClearConfirmedContextResponseSchema = z
+  .object({
+    conversationId: z.string().uuid(),
+    confirmedContext: ExplorationConfirmedContextSchema,
+    cleared: z.literal(true),
+  })
+  .strict();
+export type ClearConfirmedContextResponse = z.infer<typeof ClearConfirmedContextResponseSchema>;
+
 export interface BoundedExplorationRows {
   readonly rows: ControlledQueryCellValue[][];
   readonly rowCount: number;

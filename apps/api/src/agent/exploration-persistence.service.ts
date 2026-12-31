@@ -7,6 +7,8 @@ import {
   validateAnalysisBlocks,
   type AnalysisPresentation,
   type ApprovedScopeColumnRef,
+  type ClearConfirmedContextResponse,
+  type ConfirmedContextResponse,
   type ControlledQueryCellValue,
   type ControlledQueryColumn,
   type ConversationExplorationSummary,
@@ -743,6 +745,145 @@ export class ExplorationPersistenceService {
       results: resultRows.map(toRedactedMeta),
       presentations: presentationRows.map(toPresentation),
       clarifications: clarificationRows.map(toClarification),
+    };
+  }
+
+  async getConfirmedContext(
+    auth: AuthContext,
+    conversationId: string,
+    meta: MutationAuditMeta,
+  ): Promise<ConfirmedContextResponse> {
+    const convRows = await this.db.query<{
+      id: string;
+      owner_user_id: string;
+      confirmed_context: unknown;
+    }>(
+      `SELECT id, owner_user_id, confirmed_context
+       FROM abi_agent_conversation
+       WHERE id = $1
+       LIMIT 1`,
+      [conversationId],
+    );
+
+    const conv = convRows[0];
+    if (!conv) {
+      throw new NotFoundException({
+        errorCode: 'NOT_FOUND',
+        messageKey: 'conversation.notFound',
+      });
+    }
+    if (conv.owner_user_id !== auth.userId) {
+      await this.audit.recordOperationBestEffort({
+        actorUserId: auth.userId,
+        actorUsername: auth.username,
+        action: 'conversation.read',
+        resourceKind: 'conversation',
+        resourceId: conversationId,
+        outcome: 'denied',
+        httpMethod: meta.httpMethod,
+        httpPath: meta.httpPath,
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+        detail: { reason: 'cross_user_denied', resource: 'confirmed_context' },
+      });
+      throw new NotFoundException({
+        errorCode: 'NOT_FOUND',
+        messageKey: 'conversation.notFound',
+      });
+    }
+
+    const parsed = ExplorationConfirmedContextSchema.safeParse(conv.confirmed_context);
+    return {
+      conversationId: conv.id,
+      confirmedContext: parsed.success ? parsed.data : {},
+    };
+  }
+
+  async clearConfirmedContext(
+    auth: AuthContext,
+    conversationId: string,
+    meta: MutationAuditMeta,
+  ): Promise<ClearConfirmedContextResponse> {
+    const cleared = await this.db.runInTransaction(async (manager) => {
+      const convRows = await this.db.query<{
+        id: string;
+        owner_user_id: string;
+      }>(
+        `SELECT id, owner_user_id
+         FROM abi_agent_conversation
+         WHERE id = $1
+         FOR UPDATE`,
+        [conversationId],
+        manager,
+      );
+
+      const conv = convRows[0];
+      if (!conv) {
+        throw new NotFoundException({
+          errorCode: 'NOT_FOUND',
+          messageKey: 'conversation.notFound',
+        });
+      }
+      if (conv.owner_user_id !== auth.userId) {
+        await this.audit.recordOperation(
+          {
+            actorUserId: auth.userId,
+            actorUsername: auth.username,
+            action: 'exploration.confirmed_context_clear',
+            resourceKind: 'conversation',
+            resourceId: conversationId,
+            outcome: 'denied',
+            httpMethod: meta.httpMethod,
+            httpPath: meta.httpPath,
+            ipAddress: meta.ipAddress,
+            userAgent: meta.userAgent,
+            detail: { reason: 'cross_user_denied' },
+          },
+          manager,
+        );
+        return false;
+      }
+
+      await this.db.query(
+        `UPDATE abi_agent_conversation
+         SET confirmed_context = '{}'::jsonb,
+             updated_at = $2
+         WHERE id = $1`,
+        [conversationId, this.clock.now().toISOString()],
+        manager,
+      );
+
+      await this.audit.recordOperation(
+        {
+          actorUserId: auth.userId,
+          actorUsername: auth.username,
+          action: 'exploration.confirmed_context_clear',
+          resourceKind: 'conversation',
+          resourceId: conversationId,
+          outcome: 'allowed',
+          httpMethod: meta.httpMethod,
+          httpPath: meta.httpPath,
+          ipAddress: meta.ipAddress,
+          userAgent: meta.userAgent,
+          detail: { cleared: true },
+        },
+        manager,
+      );
+
+      return true;
+    });
+
+    if (!cleared) {
+      throw new NotFoundException({
+        errorCode: 'NOT_FOUND',
+        messageKey: 'conversation.notFound',
+      });
+    }
+
+    return {
+      conversationId,
+      confirmedContext: {},
+      cleared: true,
     };
   }
 }
