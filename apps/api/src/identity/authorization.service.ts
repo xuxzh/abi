@@ -1,8 +1,11 @@
 import {
   FunctionPermissionSchema,
+  ResourceKindSchema,
+  isValidResourceAction,
   projectNavigationCapabilities,
   type FunctionPermission,
   type NavigationCapabilities,
+  type ResourceKind,
 } from '@abi/shared';
 import { ConflictException, Inject, Injectable } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
@@ -12,6 +15,21 @@ export interface PermissionCheckResult {
   readonly allowed: boolean;
   readonly effective: FunctionPermission[];
   readonly missing: FunctionPermission[];
+}
+
+export interface ResourceAccessQuery {
+  readonly userId: string;
+  readonly requiredPermission: FunctionPermission | readonly FunctionPermission[];
+  readonly resourceKind: ResourceKind;
+  readonly resourceId: string | null;
+  readonly action: string;
+}
+
+export interface ResourceAccessCheckResult {
+  readonly allowed: boolean;
+  readonly hasFunctionPermission: boolean;
+  readonly matchedByRole: boolean;
+  readonly matchedByUser: boolean;
 }
 
 export interface AssertLastActiveAdminOptions {
@@ -96,6 +114,100 @@ export class AuthorizationService {
     manager?: EntityManager,
   ): Promise<boolean> {
     const result = await this.checkPermissions(userId, required, manager);
+    return result.allowed;
+  }
+
+  /**
+   * Unified resource-level authorization check:
+   *   Function Permission ∩ (Role Resource Grant ∪ User Resource Grant)
+   *
+   * Strictly NO `admin` super-bypass. Fails closed for invalid resource kinds or
+   * actions that do not match the resource kind. Revoked grants (`revoked_at IS NOT NULL`)
+   * are ignored immediately.
+   */
+  async checkResourceAccess(
+    query: ResourceAccessQuery,
+    manager?: EntityManager,
+  ): Promise<ResourceAccessCheckResult> {
+    const parsedKind = ResourceKindSchema.safeParse(query.resourceKind);
+    if (!parsedKind.success || !isValidResourceAction(parsedKind.data, query.action)) {
+      return {
+        allowed: false,
+        hasFunctionPermission: false,
+        matchedByRole: false,
+        matchedByUser: false,
+      };
+    }
+
+    const requiredPermissions = Array.isArray(query.requiredPermission)
+      ? query.requiredPermission
+      : [query.requiredPermission];
+    const hasFuncPerm = await this.hasPermissions(query.userId, requiredPermissions, manager);
+    if (!hasFuncPerm) {
+      return {
+        allowed: false,
+        hasFunctionPermission: false,
+        matchedByRole: false,
+        matchedByUser: false,
+      };
+    }
+
+    const rows =
+      query.resourceId === null
+        ? await this.db.query<{ subject_type: 'role' | 'user' }>(
+            `SELECT DISTINCT rg.subject_type
+             FROM abi_resource_grant rg
+             WHERE rg.revoked_at IS NULL
+               AND rg.resource_kind = $2
+               AND rg.action = $3
+               AND rg.resource_id IS NULL
+               AND (
+                 (rg.subject_type = 'user' AND rg.subject_id = $1)
+                 OR (
+                   rg.subject_type = 'role'
+                   AND rg.subject_id IN (
+                     SELECT rm.role_id FROM abi_role_member rm WHERE rm.user_id = $1
+                   )
+                 )
+               )`,
+            [query.userId, parsedKind.data, query.action],
+            manager,
+          )
+        : await this.db.query<{ subject_type: 'role' | 'user' }>(
+            `SELECT DISTINCT rg.subject_type
+             FROM abi_resource_grant rg
+             WHERE rg.revoked_at IS NULL
+               AND rg.resource_kind = $2
+               AND rg.action = $3
+               AND (rg.resource_id IS NULL OR rg.resource_id = $4)
+               AND (
+                 (rg.subject_type = 'user' AND rg.subject_id = $1)
+                 OR (
+                   rg.subject_type = 'role'
+                   AND rg.subject_id IN (
+                     SELECT rm.role_id FROM abi_role_member rm WHERE rm.user_id = $1
+                   )
+                 )
+               )`,
+            [query.userId, parsedKind.data, query.action, query.resourceId],
+            manager,
+          );
+
+    const matchedByRole = rows.some((row) => row.subject_type === 'role');
+    const matchedByUser = rows.some((row) => row.subject_type === 'user');
+    return {
+      allowed: matchedByRole || matchedByUser,
+      hasFunctionPermission: true,
+      matchedByRole,
+      matchedByUser,
+    };
+  }
+
+  async hasResourceAccess(
+    query: ResourceAccessQuery,
+    manager?: EntityManager,
+  ): Promise<boolean> {
+    const result = await this.checkResourceAccess(query, manager);
     return result.allowed;
   }
 

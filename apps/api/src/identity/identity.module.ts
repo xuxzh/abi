@@ -15,6 +15,8 @@ import { PasswordService } from './password.service.js';
 import { PermissionGuard } from './permission.guard.js';
 import { RateLimitGuard } from './rate-limit.guard.js';
 import { RateLimitService } from './rate-limit.service.js';
+import { ResourceGrantsController } from './resource-grants.controller.js';
+import { ResourceGrantsService } from './resource-grants.service.js';
 import { RolesController } from './roles.controller.js';
 import { RolesService } from './roles.service.js';
 import { SessionService } from './session.service.js';
@@ -29,6 +31,7 @@ import { UsersService } from './users.service.js';
     SetupController,
     AuthController,
     RolesController,
+    ResourceGrantsController,
     NavController,
     UsersController,
     InvitationsController,
@@ -45,6 +48,7 @@ import { UsersService } from './users.service.js';
     ForbiddenAuditListener,
     { provide: FORBIDDEN_AUDIT_HOOK, useExisting: ForbiddenAuditListener },
     RolesService,
+    ResourceGrantsService,
     UsersService,
     InvitationsService,
     SetupService,
@@ -60,6 +64,7 @@ import { UsersService } from './users.service.js';
     PermissionGuard,
     FORBIDDEN_AUDIT_HOOK,
     RolesService,
+    ResourceGrantsService,
     UsersService,
     InvitationsService,
     SetupService,

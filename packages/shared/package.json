@@ -27,6 +27,10 @@
       "types": "./dist/authz.d.ts",
       "default": "./dist/authz.js"
     },
+    "./resource-grants": {
+      "types": "./dist/resource-grants.d.ts",
+      "default": "./dist/resource-grants.js"
+    },
     "./system": {
       "types": "./dist/system.d.ts",
       "default": "./dist/system.js"

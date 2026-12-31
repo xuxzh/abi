@@ -1,0 +1,1 @@
+export { ResourceGrantsManagementPage } from './ResourceGrantsManagementPage';
