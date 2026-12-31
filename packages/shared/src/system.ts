@@ -8,6 +8,9 @@ export const SYSTEM_SETTING_KEYS = [
   'security.passwordPolicy',
   'security.sessionTtlHours',
   'audit.retentionDays',
+  'conversation.retentionDays',
+  'taskEvent.retentionDays',
+  'modelUsage.retentionDays',
   'model.defaultModelId',
 ] as const;
 
@@ -29,6 +32,9 @@ export const SystemSettingValueSchemas = {
   'security.passwordPolicy': PasswordPolicySchema,
   'security.sessionTtlHours': z.number().int().min(1).max(720),
   'audit.retentionDays': z.number().int().min(7).max(365),
+  'conversation.retentionDays': z.number().int().min(7).max(3650),
+  'taskEvent.retentionDays': z.number().int().min(7).max(3650),
+  'modelUsage.retentionDays': z.number().int().min(7).max(3650),
   'model.defaultModelId': z.string().uuid().nullable(),
 } as const;
 
@@ -38,6 +44,9 @@ export interface SystemSettingsMap {
   'security.passwordPolicy': PasswordPolicy;
   'security.sessionTtlHours': number;
   'audit.retentionDays': number;
+  'conversation.retentionDays': number;
+  'taskEvent.retentionDays': number;
+  'modelUsage.retentionDays': number;
   'model.defaultModelId': string | null;
 }
 
@@ -51,6 +60,9 @@ export const DEFAULT_SYSTEM_SETTINGS: Readonly<SystemSettingsMap> = {
   },
   'security.sessionTtlHours': 168,
   'audit.retentionDays': 90,
+  'conversation.retentionDays': 180,
+  'taskEvent.retentionDays': 30,
+  'modelUsage.retentionDays': 365,
   'model.defaultModelId': null,
 };
 
@@ -93,6 +105,27 @@ export const SystemSettingItemSchema = z.discriminatedUnion('key', [
     .object({
       key: z.literal('audit.retentionDays'),
       value: SystemSettingValueSchemas['audit.retentionDays'],
+      ...settingMetaShape,
+    })
+    .strict(),
+  z
+    .object({
+      key: z.literal('conversation.retentionDays'),
+      value: SystemSettingValueSchemas['conversation.retentionDays'],
+      ...settingMetaShape,
+    })
+    .strict(),
+  z
+    .object({
+      key: z.literal('taskEvent.retentionDays'),
+      value: SystemSettingValueSchemas['taskEvent.retentionDays'],
+      ...settingMetaShape,
+    })
+    .strict(),
+  z
+    .object({
+      key: z.literal('modelUsage.retentionDays'),
+      value: SystemSettingValueSchemas['modelUsage.retentionDays'],
       ...settingMetaShape,
     })
     .strict(),
@@ -146,6 +179,27 @@ export const UpdateSystemSettingItemSchema = z.discriminatedUnion('key', [
     .object({
       key: z.literal('audit.retentionDays'),
       value: SystemSettingValueSchemas['audit.retentionDays'],
+      version: z.number().int().min(1),
+    })
+    .strict(),
+  z
+    .object({
+      key: z.literal('conversation.retentionDays'),
+      value: SystemSettingValueSchemas['conversation.retentionDays'],
+      version: z.number().int().min(1),
+    })
+    .strict(),
+  z
+    .object({
+      key: z.literal('taskEvent.retentionDays'),
+      value: SystemSettingValueSchemas['taskEvent.retentionDays'],
+      version: z.number().int().min(1),
+    })
+    .strict(),
+  z
+    .object({
+      key: z.literal('modelUsage.retentionDays'),
+      value: SystemSettingValueSchemas['modelUsage.retentionDays'],
       version: z.number().int().min(1),
     })
     .strict(),
@@ -294,3 +348,21 @@ export const AuditRetentionPurgeResponseSchema = z
   })
   .strict();
 export type AuditRetentionPurgeResponse = z.infer<typeof AuditRetentionPurgeResponseSchema>;
+
+export const DataRetentionPurgeResponseSchema = z
+  .object({
+    conversationRetentionDays: z.number().int().min(7).max(3650),
+    conversationCutoff: z.string().datetime({ offset: true }),
+    deletedConversations: z.number().int().min(0),
+    skippedActiveConversations: z.number().int().min(0),
+    taskEventRetentionDays: z.number().int().min(7).max(3650),
+    taskEventCutoff: z.string().datetime({ offset: true }),
+    deletedTaskEvents: z.number().int().min(0),
+    modelUsageRetentionDays: z.number().int().min(7).max(3650),
+    modelUsageCutoff: z.string().datetime({ offset: true }),
+    deletedModelUsage: z.number().int().min(0),
+    rateBucketCutoff: z.string().datetime({ offset: true }),
+    deletedRateBuckets: z.number().int().min(0),
+  })
+  .strict();
+export type DataRetentionPurgeResponse = z.infer<typeof DataRetentionPurgeResponseSchema>;
