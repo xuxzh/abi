@@ -207,3 +207,39 @@ export const ConversationMessagesResponseSchema = z
   })
   .strict();
 export type ConversationMessagesResponse = z.infer<typeof ConversationMessagesResponseSchema>;
+
+export const SealRequestResponseSchema = z.discriminatedUnion('status', [
+  z
+    .object({
+      status: z.literal('accepted'),
+      receipt: TaskReceiptSchema,
+      sealedAt: z.null(),
+    })
+    .strict(),
+  z
+    .object({
+      status: z.literal('sealed'),
+      conversationId: z.string().uuid(),
+      clientRequestId: z.string().uuid(),
+      sealedAt: z.string(),
+      receipt: z.null(),
+    })
+    .strict(),
+]);
+export type SealRequestResponse = z.infer<typeof SealRequestResponseSchema>;
+
+/**
+ * Strict sessionStorage recovery payload (ADR 0004 Q40).
+ * Only identifiers and lastEventSeq are permitted — never credentials, headers, or message bodies.
+ */
+export const PendingSubmissionRecordSchema = z
+  .object({
+    userId: z.string().uuid(),
+    clientCreationId: z.string().uuid().nullable(),
+    conversationId: z.string().uuid().nullable(),
+    clientRequestId: z.string().uuid().nullable(),
+    taskId: z.string().uuid().nullable(),
+    lastEventSeq: z.number().int().min(0).nullable(),
+  })
+  .strict();
+export type PendingSubmissionRecord = z.infer<typeof PendingSubmissionRecordSchema>;

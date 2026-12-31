@@ -10,6 +10,7 @@ import {
   canTransitionTaskStatus,
   type ModelCurrency,
   type ModelProviderProtocol,
+  type SealRequestResponse,
   type SubmitTaskRequest,
   type SubmitTaskResponse,
   type TaskAction,
@@ -109,7 +110,7 @@ export interface TransitionTaskInput {
 class CrossUserDeniedError extends Error {
   constructor(
     readonly conversationId: string,
-    readonly attemptedAction: 'task.submit' | 'receipt.read',
+    readonly attemptedAction: 'task.submit' | 'receipt.read' | 'request.seal',
   ) {
     super('Cross-user conversation access denied');
   }
@@ -228,6 +229,22 @@ export class TaskAdmissionService {
             receipt: toTaskReceipt(existing),
             replayed: true,
           };
+        }
+
+        // 2b. Reject atomically sealed request IDs before checking archived status, model eligibility, or budgets.
+        const sealedRows = (await manager.query(
+          `SELECT sealed_at
+           FROM abi_agent_request_seal
+           WHERE conversation_id = $1 AND client_request_id = $2
+           LIMIT 1`,
+          [conversationId, input.clientRequestId],
+        )) as Array<{ sealed_at: Date | string }>;
+
+        if (sealedRows[0]) {
+          throw new ConflictException({
+            errorCode: 'CONFLICT',
+            messageKey: 'task.requestSealed',
+          });
         }
 
         // 3. New request checks only: conversation must be active, model must be authorized & ready.
@@ -568,6 +585,21 @@ export class TaskAdmissionService {
     )) as TaskRow[];
 
     if (!taskRows[0]) {
+      const sealedRows = (await this.db.query(
+        `SELECT sealed_at
+         FROM abi_agent_request_seal
+         WHERE conversation_id = $1 AND client_request_id = $2
+         LIMIT 1`,
+        [conversationId, clientRequestId],
+      )) as Array<{ sealed_at: Date | string }>;
+
+      if (sealedRows[0]) {
+        throw new ConflictException({
+          errorCode: 'CONFLICT',
+          messageKey: 'task.requestSealed',
+        });
+      }
+
       throw new NotFoundException({
         errorCode: 'NOT_FOUND',
         messageKey: 'task.notFound',
@@ -575,6 +607,121 @@ export class TaskAdmissionService {
     }
 
     return toTaskReceipt(taskRows[0]);
+  }
+
+  /**
+   * Atomically seals an unknown clientRequestId under the exact same conversation row lock
+   * used by submitTask (ADR 0004 Q53).
+   * - If admission committed first: returns the original TaskReceipt (no seal row created).
+   * - If seal commits first (or retries): persists only identifiers, no task/message/event/quota.
+   */
+  async sealRequest(
+    auth: AuthContext,
+    conversationId: string,
+    clientRequestId: string,
+    meta: MutationAuditMeta,
+  ): Promise<SealRequestResponse> {
+    const now = this.clock.now();
+
+    try {
+      return await this.db.runInTransaction(async (manager) => {
+        const convRows = (await manager.query(
+          `SELECT id, owner_user_id, status
+           FROM abi_agent_conversation
+           WHERE id = $1
+           FOR UPDATE`,
+          [conversationId],
+        )) as ConversationLockRow[];
+
+        const conv = convRows[0];
+        if (!conv) {
+          throw new NotFoundException({
+            errorCode: 'NOT_FOUND',
+            messageKey: 'conversation.notFound',
+          });
+        }
+        if (conv.owner_user_id !== auth.userId) {
+          throw new CrossUserDeniedError(conversationId, 'request.seal');
+        }
+
+        const existingTaskRows = (await manager.query(
+          `SELECT
+             id,
+             conversation_id,
+             owner_user_id,
+             client_request_id,
+             request_fingerprint_version,
+             request_fingerprint,
+             action,
+             status,
+             reason_code,
+             termination_category,
+             execution_id,
+             next_event_seq,
+             accepted_at
+           FROM abi_agent_task
+           WHERE conversation_id = $1 AND client_request_id = $2
+           LIMIT 1`,
+          [conversationId, clientRequestId],
+        )) as TaskRow[];
+
+        if (existingTaskRows[0]) {
+          return {
+            status: 'accepted',
+            receipt: toTaskReceipt(existingTaskRows[0]),
+            sealedAt: null,
+          };
+        }
+
+        const inserted = (await manager.query(
+          `INSERT INTO abi_agent_request_seal (
+             conversation_id,
+             client_request_id,
+             owner_user_id,
+             sealed_at
+           )
+           VALUES ($1, $2, $3, $4)
+           ON CONFLICT (conversation_id, client_request_id) DO NOTHING
+           RETURNING sealed_at`,
+          [conversationId, clientRequestId, auth.userId, now.toISOString()],
+        )) as Array<{ sealed_at: Date | string }>;
+
+        if (inserted[0]) {
+          return {
+            status: 'sealed',
+            conversationId,
+            clientRequestId,
+            sealedAt: toIsoString(inserted[0].sealed_at),
+            receipt: null,
+          };
+        }
+
+        const existingSealRows = (await manager.query(
+          `SELECT sealed_at
+           FROM abi_agent_request_seal
+           WHERE conversation_id = $1 AND client_request_id = $2
+           LIMIT 1`,
+          [conversationId, clientRequestId],
+        )) as Array<{ sealed_at: Date | string }>;
+
+        return {
+          status: 'sealed',
+          conversationId,
+          clientRequestId,
+          sealedAt: toIsoString(existingSealRows[0]?.sealed_at ?? now),
+          receipt: null,
+        };
+      });
+    } catch (error) {
+      if (error instanceof CrossUserDeniedError) {
+        await this.auditCrossUserDenied(auth, error.conversationId, error.attemptedAction, meta);
+        throw new NotFoundException({
+          errorCode: 'NOT_FOUND',
+          messageKey: 'conversation.notFound',
+        });
+      }
+      throw error;
+    }
   }
 
   /**
@@ -813,7 +960,7 @@ export class TaskAdmissionService {
   private async auditCrossUserDenied(
     auth: AuthContext,
     conversationId: string,
-    attemptedAction: 'task.submit' | 'receipt.read',
+    attemptedAction: 'task.submit' | 'receipt.read' | 'request.seal',
     meta: MutationAuditMeta,
   ): Promise<void> {
     await this.audit.recordOperationBestEffort({

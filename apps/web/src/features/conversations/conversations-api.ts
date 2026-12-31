@@ -3,7 +3,9 @@ import {
   ConversationListResponseSchema,
   ConversationMessagesResponseSchema,
   CreateConversationResponseSchema,
+  SealRequestResponseSchema,
   SubmitTaskResponseSchema,
+  TaskReceiptSchema,
   type ConversationDetail,
   type ConversationListQuery,
   type ConversationListResponse,
@@ -11,11 +13,13 @@ import {
   type CreateConversationRequest,
   type CreateConversationResponse,
   type RenameConversationRequest,
+  type SealRequestResponse,
   type SubmitTaskRequest,
   type SubmitTaskResponse,
+  type TaskReceipt,
 } from '@abi/shared';
 import type { QueryClient } from '@tanstack/react-query';
-import { fetchApiData } from '@/lib/http';
+import { ApiClientError, StaleSessionError, fetchApiData } from '@/lib/http';
 
 export const CONVERSATIONS_QUERY_KEY = ['conversations'] as const;
 
@@ -145,6 +149,78 @@ export function syncConversationIntoCaches(
         ...existing,
         items: nextItems,
       };
+    },
+  );
+}
+
+export type ReceiptLookupResult =
+  | { readonly status: 'accepted'; readonly receipt: TaskReceipt }
+  | { readonly status: 'sealed' }
+  | { readonly status: 'not_found' }
+  | { readonly status: 'network_error'; readonly message: string };
+
+export async function lookupTaskReceipt(
+  conversationId: string,
+  clientRequestId: string,
+  signal?: AbortSignal,
+): Promise<ReceiptLookupResult> {
+  try {
+    const receipt = await fetchApiData(
+      `/api/v1/conversations/${encodeURIComponent(conversationId)}/receipts/${encodeURIComponent(clientRequestId)}`,
+      TaskReceiptSchema,
+      {
+        method: 'GET',
+        signal,
+      },
+    );
+    return { status: 'accepted', receipt };
+  } catch (error) {
+    if (error instanceof StaleSessionError) {
+      throw error;
+    }
+    if (error instanceof ApiClientError) {
+      if (error.status === 409 && error.messageKey === 'task.requestSealed') {
+        return { status: 'sealed' };
+      }
+      if (error.status === 404 && error.messageKey === 'task.notFound') {
+        return { status: 'not_found' };
+      }
+      return { status: 'network_error', message: error.message };
+    }
+    return {
+      status: 'network_error',
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+export async function sealTaskRequest(
+  conversationId: string,
+  clientRequestId: string,
+  signal?: AbortSignal,
+): Promise<SealRequestResponse> {
+  return fetchApiData(
+    `/api/v1/conversations/${encodeURIComponent(conversationId)}/requests/${encodeURIComponent(clientRequestId)}/seal`,
+    SealRequestResponseSchema,
+    {
+      method: 'POST',
+      signal,
+    },
+  );
+}
+
+export async function submitConversationTask(
+  conversationId: string,
+  request: SubmitTaskRequest,
+  signal?: AbortSignal,
+): Promise<SubmitTaskResponse> {
+  return fetchApiData(
+    `/api/v1/conversations/${encodeURIComponent(conversationId)}/tasks`,
+    SubmitTaskResponseSchema,
+    {
+      method: 'POST',
+      body: JSON.stringify(request),
+      signal,
     },
   );
 }

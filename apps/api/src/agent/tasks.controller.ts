@@ -1,5 +1,6 @@
 import {
   SubmitTaskRequestSchema,
+  type SealRequestResponse,
   type SubmitTaskRequest,
   type SubmitTaskResponse,
   type TaskReceipt,
@@ -8,6 +9,7 @@ import {
   Body,
   Controller,
   Get,
+  HttpCode,
   HttpStatus,
   Inject,
   Param,
@@ -67,6 +69,24 @@ export class TasksController {
     @Req() request: Request,
   ): Promise<TaskReceipt> {
     return this.tasks.getReceipt(
+      auth,
+      conversationId,
+      clientRequestId,
+      buildMutationMeta(request),
+    );
+  }
+
+  @Post('requests/:clientRequestId/seal')
+  @HttpCode(HttpStatus.OK)
+  async sealRequest(
+    @Param('conversationId', new ZodValidationPipe(UuidParamSchema))
+    conversationId: string,
+    @Param('clientRequestId', new ZodValidationPipe(UuidParamSchema))
+    clientRequestId: string,
+    @CurrentAuth() auth: AuthContext,
+    @Req() request: Request,
+  ): Promise<SealRequestResponse> {
+    return this.tasks.sealRequest(
       auth,
       conversationId,
       clientRequestId,
