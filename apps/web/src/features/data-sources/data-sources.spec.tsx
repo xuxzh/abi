@@ -401,6 +401,7 @@ describe('DataSourcesPage (fetch boundary)', () => {
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: 'Analytics PG' })).toBeInTheDocument();
     });
+    expect(screen.getByText(/数据源已创建/)).toBeInTheDocument();
     expect(createPayloads[0]).toMatchObject({
       name: 'Analytics PG',
       dialect: 'postgresql',
@@ -441,6 +442,9 @@ describe('DataSourcesPage (fetch boundary)', () => {
     await user.click(screen.getByRole('button', { name: '保存更改' }));
     await waitFor(() => {
       expect(patchPayloads).toHaveLength(1);
+    });
+    await waitFor(() => {
+      expect(screen.getByText('数据源配置已更新。')).toBeInTheDocument();
     });
     expect(patchPayloads[0]!.body.password).toBeUndefined();
     expect(patchPayloads[0]!.body.name).toBe('Analytics PG v2');

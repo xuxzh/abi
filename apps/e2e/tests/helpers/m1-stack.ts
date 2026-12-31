@@ -62,6 +62,8 @@ function buildSanitizedChildEnv(overrides: Record<string, string>): NodeJS.Proce
   delete env.JWT_SECRET_FILE;
   delete env.DATA_SOURCE_SECRET_KEY_FILE;
   delete env.BOOTSTRAP_ADMIN_TOKEN_FILE;
+  delete env.DEMO_OWNER_PASSWORD_FILE;
+  delete env.DEMO_RO_PASSWORD_FILE;
   return env;
 }
 
@@ -146,11 +148,22 @@ function proxyRequest(
       proxyRes.pipe(res);
     },
   );
+  const onClientClose = () => {
+    if (!res.writableEnded) {
+      proxyReq.destroy();
+    }
+  };
+  res.on('close', onClientClose);
+  proxyReq.on('close', () => {
+    res.off('close', onClientClose);
+  });
   proxyReq.on('error', () => {
     if (!res.headersSent) {
       res.writeHead(502, { 'content-type': 'application/json; charset=utf-8' });
     }
-    res.end(JSON.stringify({ success: false, errorCode: 'SERVICE_UNAVAILABLE', message: 'Upstream unavailable' }));
+    if (!res.writableEnded) {
+      res.end(JSON.stringify({ success: false, errorCode: 'SERVICE_UNAVAILABLE', message: 'Upstream unavailable' }));
+    }
   });
   req.pipe(proxyReq);
 }
@@ -189,7 +202,10 @@ export interface ManagedM1Stack {
   stop(): Promise<void>;
 }
 
-export async function startManagedM1Stack(dbUrl: string): Promise<ManagedM1Stack> {
+export async function startManagedM1Stack(
+  dbUrl: string,
+  extraEnv: Record<string, string> = {},
+): Promise<ManagedM1Stack> {
   if (!existsSync(API_MAIN) || !existsSync(API_MIGRATE_CLI)) {
     throw new Error('Built API artifacts missing in apps/api/dist. Run `pnpm build` first.');
   }
@@ -218,6 +234,7 @@ export async function startManagedM1Stack(dbUrl: string): Promise<ManagedM1Stack
     AUTH_RATE_LIMIT_ENABLED: 'true',
     AUTH_RATE_LIMIT_WINDOW_SECONDS: '300',
     AUTH_RATE_LIMIT_MAX_ATTEMPTS: '15',
+    ...extraEnv,
   });
 
   await runCommand(process.execPath, [API_MIGRATE_CLI, 'apply'], API_ROOT, apiEnv);

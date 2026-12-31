@@ -183,9 +183,14 @@ export function DataSourcesPage({ headerActions }: DataSourcesPageProps = {}) {
   });
 
   function handleSaved(saved: DataSourceSummary): void {
+    const wasCreating = isCreating;
     setIsCreating(false);
     setSelectedId(saved.id);
     setActiveTab('connection');
+    setActionError(null);
+    setActionSuccess(
+      wasCreating ? t('dataSources:createdSuccess') : t('dataSources:updatedSuccess'),
+    );
     void queryClient.invalidateQueries({ queryKey: DATA_SOURCES_QUERY_KEY });
   }
 
