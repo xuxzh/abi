@@ -1,4 +1,4 @@
-import type { ApprovedScopeEntry, DataSourceDialect } from '@abi/shared';
+import type { ApprovedScopeColumnRef, ApprovedScopeEntry, DataSourceDialect } from '@abi/shared';
 import { scanSqlNoise } from './dialects/sql-lexer.js';
 
 export type SqlScopeGateErrorCode =
@@ -10,6 +10,15 @@ export type SqlScopeGateErrorCode =
 
 export type SqlScopeGateResult =
   | { readonly ok: true }
+  | {
+      readonly ok: false;
+      readonly code: SqlScopeGateErrorCode;
+      readonly messageKey: string;
+      readonly message: string;
+    };
+
+export type SqlScopeGateWithRefsResult =
+  | { readonly ok: true; readonly referencedColumns: ApprovedScopeColumnRef[] }
   | {
       readonly ok: false;
       readonly code: SqlScopeGateErrorCode;
@@ -225,6 +234,7 @@ interface ApprovedTableInfo {
   readonly schema: string;
   readonly table: string;
   readonly activeColumns: Set<string>;
+  readonly activeColumnNames: Map<string, string>;
   readonly driftedColumns: Set<string>;
   readonly allKnownColumns: Set<string>;
 }
@@ -258,6 +268,7 @@ function buildScopeIndex(input: ValidateSqlApprovedScopeInput): ScopeIndex {
         schema,
         table,
         activeColumns: new Set<string>(),
+        activeColumnNames: new Map<string, string>(),
         driftedColumns: new Set<string>(),
         allKnownColumns: known ? new Set([...known].map((c) => c.toLowerCase())) : new Set<string>(),
       };
@@ -281,6 +292,7 @@ function buildScopeIndex(input: ValidateSqlApprovedScopeInput): ScopeIndex {
     const info = ensureTable(entry.database, entry.schema, entry.table);
     const colLower = entry.column.toLowerCase();
     info.activeColumns.add(colLower);
+    info.activeColumnNames.set(colLower, entry.column);
     info.allKnownColumns.add(colLower);
   }
 
@@ -318,10 +330,14 @@ interface SourceBinding {
   readonly aliasLower: string;
   readonly displayName: string;
   readonly kind: 'table' | 'cte' | 'derived';
+  readonly database?: string;
+  readonly schema?: string;
+  readonly table?: string;
   readonly schemaLower?: string;
   readonly databaseLower?: string;
   readonly tableLower?: string;
   readonly activeColumns: ReadonlySet<string>;
+  readonly activeColumnNames?: ReadonlyMap<string, string>;
   readonly driftedColumns: ReadonlySet<string>;
   readonly allKnownColumns: ReadonlySet<string>;
   readonly hasDynamicColumns?: boolean;
@@ -485,11 +501,43 @@ const TABLE_ALIAS_FORBIDDEN_KEYWORDS = new Set([
 
 class ScopeParser {
   private pos = 0;
+  private readonly referencedColumns = new Map<string, ApprovedScopeColumnRef>();
 
   constructor(
     private readonly tokens: readonly Token[],
     private readonly index: ScopeIndex,
   ) {}
+
+  getReferencedColumns(): ApprovedScopeColumnRef[] {
+    return Array.from(this.referencedColumns.values()).sort(
+      (a, b) =>
+        a.database.localeCompare(b.database) ||
+        a.schema.localeCompare(b.schema) ||
+        a.table.localeCompare(b.table) ||
+        a.column.localeCompare(b.column),
+    );
+  }
+
+  private recordColumnRef(source: SourceBinding, colLower: string): void {
+    if (
+      source.kind !== 'table' ||
+      !source.database ||
+      !source.schema ||
+      !source.table
+    ) {
+      return;
+    }
+    const colName = source.activeColumnNames?.get(colLower) ?? colLower;
+    const key = `${source.database}\0${source.schema}\0${source.table}\0${colName}`;
+    if (!this.referencedColumns.has(key)) {
+      this.referencedColumns.set(key, {
+        database: source.database,
+        schema: source.schema,
+        table: source.table,
+        column: colName,
+      });
+    }
+  }
 
   private peek(offset = 0): Token | undefined {
     return this.tokens[this.pos + offset];
@@ -1082,10 +1130,14 @@ class ScopeParser {
       aliasLower: effectiveAlias.toLowerCase(),
       displayName: effectiveAlias,
       kind: 'table',
+      database: resolved.database,
+      schema: resolved.schema,
+      table: resolved.table,
       databaseLower: resolved.database.toLowerCase(),
       schemaLower: resolved.schema.toLowerCase(),
       tableLower: resolved.table.toLowerCase(),
       activeColumns: resolved.activeColumns,
+      activeColumnNames: resolved.activeColumnNames,
       driftedColumns: resolved.driftedColumns,
       allKnownColumns: resolved.allKnownColumns,
     };
@@ -1568,9 +1620,12 @@ class ScopeParser {
       }
     }
     // Fail-closed: USING column must be active on at least two sources and never unapproved on a participating source.
-    const activeCount = sources.filter((src) => src.activeColumns.has(colLower)).length;
-    if (activeCount < 2) {
+    const activeSources = sources.filter((src) => src.activeColumns.has(colLower));
+    if (activeSources.length < 2) {
       fail('SCOPE_VIOLATION', `USING column "${colName}" is not approved on joined tables`);
+    }
+    for (const src of activeSources) {
+      this.recordColumnRef(src, colLower);
     }
   }
 
@@ -1600,6 +1655,7 @@ class ScopeParser {
     }
 
     if (source.activeColumns.has(colLower)) {
+      this.recordColumnRef(source, colLower);
       return;
     }
     if (source.driftedColumns.has(colLower)) {
@@ -1642,6 +1698,7 @@ class ScopeParser {
         );
       }
       if (activeMatches.length === 1) {
+        this.recordColumnRef(activeMatches[0]!, colLower);
         return;
       }
       if (driftedMatches.length > 0) {
@@ -1709,12 +1766,26 @@ class ScopeParser {
 export function validateSqlApprovedScope(
   input: ValidateSqlApprovedScopeInput,
 ): SqlScopeGateResult {
+  const res = validateSqlApprovedScopeWithRefs(input);
+  if (res.ok) {
+    return { ok: true };
+  }
+  return res;
+}
+
+/**
+ * Same fail-closed gate as `validateSqlApprovedScope`, additionally returning
+ * the deduplicated list of base-table approved columns referenced by the SQL.
+ */
+export function validateSqlApprovedScopeWithRefs(
+  input: ValidateSqlApprovedScopeInput,
+): SqlScopeGateWithRefsResult {
   try {
     const tokens = tokenizeSql(input.dialect, input.sql);
     const index = buildScopeIndex(input);
     const parser = new ScopeParser(tokens, index);
     parser.parseRoot();
-    return { ok: true };
+    return { ok: true, referencedColumns: parser.getReferencedColumns() };
   } catch (error) {
     if (error instanceof ScopeGateAbort) {
       return {

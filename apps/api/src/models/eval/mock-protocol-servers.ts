@@ -67,7 +67,8 @@ export async function startMockOpenAiServer(options?: {
   let upstreamSawClose = false;
 
   const srv = await startHttpServer((req, res, body) => {
-    if (req.url !== '/v1/chat/completions') {
+    const pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname;
+    if (pathname !== '/v1/chat/completions') {
       res.writeHead(404).end();
       return;
     }
@@ -294,6 +295,256 @@ export async function startMockAnthropicServer(options?: {
     baseUrl: srv.baseUrl,
     getRequestCount: srv.getRequestCount,
     getUpstreamSawClose: () => upstreamSawClose,
+    close: srv.close,
+  };
+}
+
+export type ScriptedMockStep =
+  | {
+      readonly type: 'tool_calls';
+      readonly calls: ReadonlyArray<{
+        readonly id: string;
+        readonly name: string;
+        readonly arguments: Record<string, unknown>;
+      }>;
+      readonly inputTokens?: number;
+    readonly outputTokens?: number;
+    readonly beforeRespond?: () => Promise<void> | void;
+    }
+  | {
+      readonly type: 'text';
+      readonly text: string;
+      readonly inputTokens?: number;
+      readonly outputTokens?: number;
+      readonly beforeRespond?: () => Promise<void> | void;
+    };
+
+export interface ScriptedMockProtocolServer {
+  readonly baseUrl: string;
+  readonly getRequestCount: () => number;
+  readonly getCapturedBodies: () => readonly string[];
+  readonly setScript: (steps: readonly ScriptedMockStep[]) => void;
+  readonly close: () => Promise<void>;
+}
+
+/**
+ * Deterministic multi-turn OpenAI Chat Completions mock with raw HTTP body capture
+ * for verifying outbound payloads across Egress Policies (ADR 0005 Q17).
+ */
+export async function startScriptedMockOpenAiServer(
+  initialScript: readonly ScriptedMockStep[] = [],
+): Promise<ScriptedMockProtocolServer> {
+  const capturedBodies: string[] = [];
+  let script: readonly ScriptedMockStep[] = [...initialScript];
+  let stepIndex = 0;
+
+  const srv = await startHttpServer((req, res, body) => {
+    const pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname;
+    if (pathname !== '/v1/chat/completions') {
+      res.writeHead(404).end();
+      return;
+    }
+    capturedBodies.push(body);
+    const step =
+      script[stepIndex] ?? ({ type: 'text', text: 'Done.' } satisfies ScriptedMockStep);
+    stepIndex += 1;
+
+    void (async () => {
+      if (step.beforeRespond) {
+        await step.beforeRespond();
+      }
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      const usage = {
+        prompt_tokens: step.inputTokens ?? 20,
+        completion_tokens: step.outputTokens ?? 10,
+        total_tokens: (step.inputTokens ?? 20) + (step.outputTokens ?? 10),
+      };
+
+      if (step.type === 'tool_calls') {
+        res.write(
+          `data: ${JSON.stringify({
+            id: `mock-oai-step-${stepIndex}`,
+            object: 'chat.completion.chunk',
+            created: Math.floor(Date.now() / 1000),
+            model: 'gpt-eval-mock',
+            choices: [
+              {
+                index: 0,
+                delta: {
+                  role: 'assistant',
+                  tool_calls: step.calls.map((call, idx) => ({
+                    index: idx,
+                    id: call.id,
+                    type: 'function',
+                    function: {
+                      name: call.name,
+                      arguments: JSON.stringify(call.arguments),
+                    },
+                  })),
+                },
+                finish_reason: null,
+              },
+            ],
+          })}\n\n`,
+        );
+        res.write(
+          `data: ${JSON.stringify({
+            id: `mock-oai-step-${stepIndex}`,
+            object: 'chat.completion.chunk',
+            created: Math.floor(Date.now() / 1000),
+            model: 'gpt-eval-mock',
+            choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+            usage,
+          })}\n\n`,
+        );
+      } else {
+        res.write(
+          `data: ${JSON.stringify({
+            id: `mock-oai-step-${stepIndex}`,
+            object: 'chat.completion.chunk',
+            created: Math.floor(Date.now() / 1000),
+            model: 'gpt-eval-mock',
+            choices: [{ index: 0, delta: { role: 'assistant', content: step.text }, finish_reason: null }],
+          })}\n\n`,
+        );
+        res.write(
+          `data: ${JSON.stringify({
+            id: `mock-oai-step-${stepIndex}`,
+            object: 'chat.completion.chunk',
+            created: Math.floor(Date.now() / 1000),
+            model: 'gpt-eval-mock',
+            choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+            usage,
+          })}\n\n`,
+        );
+      }
+      res.write('data: [DONE]\n\n');
+      res.end();
+    })();
+  });
+
+  return {
+    baseUrl: srv.baseUrl,
+    getRequestCount: srv.getRequestCount,
+    getCapturedBodies: () => [...capturedBodies],
+    setScript: (steps) => {
+      capturedBodies.length = 0;
+      script = [...steps];
+      stepIndex = 0;
+    },
+    close: srv.close,
+  };
+}
+
+/**
+ * Deterministic multi-turn Anthropic Messages mock with raw HTTP body capture
+ * for verifying outbound payloads across Egress Policies (ADR 0005 Q17).
+ */
+export async function startScriptedMockAnthropicServer(
+  initialScript: readonly ScriptedMockStep[] = [],
+): Promise<ScriptedMockProtocolServer> {
+  const capturedBodies: string[] = [];
+  let script: readonly ScriptedMockStep[] = [...initialScript];
+  let stepIndex = 0;
+
+  const srv = await startHttpServer((req, res, body) => {
+    const pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname;
+    if (pathname !== '/v1/messages') {
+      res.writeHead(404).end();
+      return;
+    }
+    capturedBodies.push(body);
+    const step =
+      script[stepIndex] ?? ({ type: 'text', text: 'Done.' } satisfies ScriptedMockStep);
+    stepIndex += 1;
+
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.write(
+      `event: message_start\ndata: ${JSON.stringify({
+        type: 'message_start',
+        message: {
+          id: `msg_mock_${stepIndex}`,
+          type: 'message',
+          role: 'assistant',
+          content: [],
+          model: 'claude-eval-mock',
+          stop_reason: null,
+          usage: { input_tokens: step.inputTokens ?? 20, output_tokens: 0 },
+        },
+      })}\n\n`,
+    );
+
+    if (step.type === 'tool_calls') {
+      step.calls.forEach((call, idx) => {
+        res.write(
+          `event: content_block_start\ndata: ${JSON.stringify({
+            type: 'content_block_start',
+            index: idx,
+            content_block: {
+              type: 'tool_use',
+              id: call.id,
+              name: call.name,
+              input: {},
+            },
+          })}\n\n`,
+        );
+        res.write(
+          `event: content_block_delta\ndata: ${JSON.stringify({
+            type: 'content_block_delta',
+            index: idx,
+            delta: { type: 'input_json_delta', partial_json: JSON.stringify(call.arguments) },
+          })}\n\n`,
+        );
+        res.write(
+          `event: content_block_stop\ndata: ${JSON.stringify({ type: 'content_block_stop', index: idx })}\n\n`,
+        );
+      });
+      res.write(
+        `event: message_delta\ndata: ${JSON.stringify({
+          type: 'message_delta',
+          delta: { stop_reason: 'tool_use', stop_sequence: null },
+          usage: { output_tokens: step.outputTokens ?? 10 },
+        })}\n\n`,
+      );
+    } else {
+      res.write(
+        `event: content_block_start\ndata: ${JSON.stringify({
+          type: 'content_block_start',
+          index: 0,
+          content_block: { type: 'text', text: '' },
+        })}\n\n`,
+      );
+      res.write(
+        `event: content_block_delta\ndata: ${JSON.stringify({
+          type: 'content_block_delta',
+          index: 0,
+          delta: { type: 'text_delta', text: step.text },
+        })}\n\n`,
+      );
+      res.write(
+        `event: content_block_stop\ndata: ${JSON.stringify({ type: 'content_block_stop', index: 0 })}\n\n`,
+      );
+      res.write(
+        `event: message_delta\ndata: ${JSON.stringify({
+          type: 'message_delta',
+          delta: { stop_reason: 'end_turn', stop_sequence: null },
+          usage: { output_tokens: step.outputTokens ?? 10 },
+        })}\n\n`,
+      );
+    }
+    res.write(`event: message_stop\ndata: ${JSON.stringify({ type: 'message_stop' })}\n\n`);
+    res.end();
+  });
+
+  return {
+    baseUrl: srv.baseUrl,
+    getRequestCount: srv.getRequestCount,
+    getCapturedBodies: () => [...capturedBodies],
+    setScript: (steps) => {
+      capturedBodies.length = 0;
+      script = [...steps];
+      stepIndex = 0;
+    },
     close: srv.close,
   };
 }

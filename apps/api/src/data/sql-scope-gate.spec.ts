@@ -1,6 +1,6 @@
 import type { ApprovedScopeEntry } from '@abi/shared';
 import { describe, expect, it } from 'vitest';
-import { validateSqlApprovedScope } from './sql-scope-gate.js';
+import { validateSqlApprovedScope, validateSqlApprovedScopeWithRefs } from './sql-scope-gate.js';
 
 const NOW = '2026-12-31T00:00:00.000Z';
 
@@ -426,5 +426,40 @@ describe('validateSqlApprovedScope (fail-closed column-level gate)', () => {
       ok: false,
       code: 'SCOPE_VIOLATION',
     });
+  });
+
+  it('extracts deduplicated base-table referencedColumns across JOINs, CTEs, and WHERE filters', () => {
+    const res = validateSqlApprovedScopeWithRefs({
+      dialect: 'postgresql',
+      database: 'abi_demo',
+      sql: `
+        WITH filtered AS (
+          SELECT o.customer_id AS cid, o.amount AS amt
+          FROM orders o
+          WHERE o.status = 'completed'
+        )
+        SELECT c.name, SUM(f.amt) AS total
+        FROM filtered f
+        INNER JOIN customers c ON c.id = f.cid
+        GROUP BY c.name
+      `,
+      activeEntries: [
+        entry('public', 'orders', 'customer_id', 'active', 'abi_demo'),
+        entry('public', 'orders', 'amount', 'active', 'abi_demo'),
+        entry('public', 'orders', 'status', 'active', 'abi_demo'),
+        entry('public', 'customers', 'id', 'active', 'abi_demo'),
+        entry('public', 'customers', 'name', 'active', 'abi_demo'),
+      ],
+    });
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.referencedColumns).toEqual([
+        { database: 'abi_demo', schema: 'public', table: 'customers', column: 'id' },
+        { database: 'abi_demo', schema: 'public', table: 'customers', column: 'name' },
+        { database: 'abi_demo', schema: 'public', table: 'orders', column: 'amount' },
+        { database: 'abi_demo', schema: 'public', table: 'orders', column: 'customer_id' },
+        { database: 'abi_demo', schema: 'public', table: 'orders', column: 'status' },
+      ]);
+    }
   });
 });

@@ -8,6 +8,8 @@ import {
   TASK_SSE_SNAPSHOT_INTERVAL_MS,
   TASK_TIMEOUT_MS,
   TASK_UPSTREAM_IDLE_TIMEOUT_MS,
+  type DataSourceScope,
+  type DataSourceScopeMode,
   type ModelCurrency,
   type ModelProviderAuthMode,
   type ModelProviderProtocol,
@@ -61,10 +63,13 @@ import {
 import {
   MAX_CONTEXT_QA_PAIRS,
   PLAIN_CHAT_SYSTEM_PROMPT,
+  buildExplorationSystemPrompt,
   buildModelContextMessages,
   extractSafeAssistantText,
   type CompletedQaPair,
 } from './agent-prompt.js';
+import { generateTaskEgressSalt } from '../data/egress-gate.js';
+import { ExplorationToolsService } from './exploration-tools.service.js';
 import { SkillCatalogService } from './skill-catalog.service.js';
 import {
   EXECUTION_SHUTDOWN_BUDGET_MS,
@@ -99,6 +104,7 @@ interface TaskSnapshotRow {
     relatedTaskId?: string | null;
     contextStartTaskId?: string | null;
     contextStartAt?: string | null;
+    dataSourceScope?: DataSourceScope | null;
   };
   config_snapshot: {
     modelId: string;
@@ -263,6 +269,9 @@ export class AgentRunnerService
     @Optional()
     @Inject(APP_CONFIG)
     private readonly config?: AppConfig,
+    @Optional()
+    @Inject(ExplorationToolsService)
+    private readonly explorationTools?: ExplorationToolsService,
   ) {}
 
   onModuleInit(): void {
@@ -696,8 +705,15 @@ export class AgentRunnerService
       }, TASK_SSE_SNAPSHOT_INTERVAL_MS);
       snapshotTimer.unref?.();
 
+      // Resolve effective conversation dataSourceScope (defaulting fail-closed to 'none').
+      const dataSourceScope = await this.resolveTaskDataSourceScope(task);
+      const isExplorationMode = dataSourceScope.mode !== 'none';
+      const baseSystemPrompt = isExplorationMode
+        ? buildExplorationSystemPrompt(dataSourceScope)
+        : PLAIN_CHAT_SYSTEM_PROMPT;
+
       // On-demand skill loading with strict SHA-256 & path containment re-verification.
-      let systemPrompt = PLAIN_CHAT_SYSTEM_PROMPT;
+      let systemPrompt = baseSystemPrompt;
       const effectiveUserContent = task.input_snapshot.effectiveContent ?? task.input_snapshot.content;
       if (cfg.skill) {
         if (!this.skillCatalog) {
@@ -734,7 +750,7 @@ export class AgentRunnerService
         }
         try {
           const verifiedBody = this.skillCatalog.loadVerifiedSkillBody(cfg.skill);
-          systemPrompt = `${PLAIN_CHAT_SYSTEM_PROMPT}\n\n## Active Skill: ${cfg.skill.id}@${cfg.skill.version}\n\n${verifiedBody}`;
+          systemPrompt = `${baseSystemPrompt}\n\n## Active Skill: ${cfg.skill.id}@${cfg.skill.version}\n\n${verifiedBody}`;
         } catch {
           guardedFailure = {
             code: 'SKILL_INTEGRITY_FAILED',
@@ -1492,20 +1508,57 @@ export class AgentRunnerService
         Math.max(0, cfg.budgets?.maxToolCalls ?? TASK_MAX_TOOL_CALLS),
         50,
       );
+      const initialPermissions = await this.resolveEffectivePermissions(task.owner_user_id);
+      const taskSalt = generateTaskEgressSalt();
+      let clarificationRequested = false;
+      const ownerUsername = isExplorationMode
+        ? await this.resolveOwnerUsername(task.owner_user_id)
+        : '';
+
       const filteredSpecs = this.toolRegistry
         ? this.toolRegistry.filterForTask({
-            permissions: ['chat.use'],
+            permissions: initialPermissions,
             resourceScopes: [],
+            dataSourceScope,
             allowTestTools: this.config?.nodeEnv === 'test',
           })
         : [];
       const guardedTools = createGuardedAgentTools({
         specs: filteredSpecs,
-        permissions: () => ['chat.use'],
-        resourceScopes: () => [],
+        permissions: async () => this.resolveEffectivePermissions(task.owner_user_id),
+        resourceScopes: async () => [],
         maxToolCalls,
+        maxReadOnlyConcurrency: 2,
         reserveBudget: async (cap) => this.reserveToolCallBudget(task.id, executionId, cap),
         recordEvent: async (evt) => this.recordToolEvent(task.conversation_id, task.id, evt),
+        shouldTerminateAfterCall: () => clarificationRequested,
+        liveCheck:
+          isExplorationMode && this.explorationTools
+            ? async (spec, parsedArgs) => {
+                if (spec.isTestOnly) return { ok: true };
+                return this.explorationTools!.verifyLiveToolAccess({
+                  spec,
+                  parsedArgs,
+                  userId: task.owner_user_id,
+                  username: ownerUsername,
+                  taskId: task.id,
+                  dataSourceScope,
+                });
+              }
+            : undefined,
+        runtime: {
+          conversationId: task.conversation_id,
+          taskId: task.id,
+          ownerUserId: task.owner_user_id,
+          ownerUsername,
+          modelId: cfg.modelId,
+          providerId: cfg.providerId,
+          taskSalt,
+          dataSourceScope,
+          onClarificationRequested: () => {
+            clarificationRequested = true;
+          },
+        },
         signal: taskAbort.signal,
       });
 
@@ -1533,7 +1586,6 @@ export class AgentRunnerService
 
       const context: AgentContext = {
         messages: contextMessages,
-        // Production registry is empty (no data catalogs, SQL, shell, or arbitrary code tools).
         tools: guardedTools.tools,
       };
 
@@ -1567,6 +1619,7 @@ export class AgentRunnerService
           model: piModel,
           maxTokens: maxOutputTokens,
           convertToLlm: (messages) => messages,
+          toolExecution: 'parallel',
           beforeToolCall: guardedTools.beforeToolCall,
         },
         onEvent,
@@ -1672,7 +1725,7 @@ export class AgentRunnerService
         assistantMessageId,
         nextStatus: 'succeeded',
         terminationCategory: 'normal',
-        reasonCode: null,
+        reasonCode: clarificationRequested ? 'clarification_required' : null,
         errorCode: null,
         errorMessageKey: null,
         assistantContent: accumulatedText,
@@ -1754,6 +1807,53 @@ export class AgentRunnerService
       this.activeAbortControllers.delete(taskId);
       this.taskAdmission.clearCancelGraceTimer?.(taskId);
     }
+  }
+
+  private async resolveTaskDataSourceScope(task: TaskSnapshotRow): Promise<DataSourceScope> {
+    const snap = task.input_snapshot.dataSourceScope;
+    if (snap && snap.mode === 'none') {
+      return { mode: 'none' };
+    }
+    if (snap && snap.mode === 'authorized_all') {
+      return { mode: 'authorized_all' };
+    }
+    if (snap && snap.mode === 'single' && typeof snap.dataSourceId === 'string') {
+      return { mode: 'single', dataSourceId: snap.dataSourceId };
+    }
+    const rows = (await this.db.query(
+      `SELECT active_data_source_mode, active_data_source_id
+       FROM abi_agent_conversation
+       WHERE id = $1
+       LIMIT 1`,
+      [task.conversation_id],
+    )) as Array<{
+      active_data_source_mode?: DataSourceScopeMode | null;
+      active_data_source_id?: string | null;
+    }>;
+    const conv = rows[0];
+    if (conv?.active_data_source_mode === 'authorized_all') {
+      return { mode: 'authorized_all' };
+    }
+    if (conv?.active_data_source_mode === 'single' && conv.active_data_source_id) {
+      return { mode: 'single', dataSourceId: conv.active_data_source_id };
+    }
+    return { mode: 'none' };
+  }
+
+  private async resolveEffectivePermissions(userId: string) {
+    if (typeof this.authorization.getEffectivePermissions === 'function') {
+      return this.authorization.getEffectivePermissions(userId);
+    }
+    const hasChat = await this.authorization.hasPermissions(userId, ['chat.use']);
+    return hasChat ? (['chat.use'] as const) : ([] as const);
+  }
+
+  private async resolveOwnerUsername(userId: string): Promise<string> {
+    const rows = (await this.db.query(
+      `SELECT username FROM abi_user WHERE id = $1 LIMIT 1`,
+      [userId],
+    )) as Array<{ username?: string }>;
+    return rows[0]?.username ?? userId;
   }
 
   private async loadCompliantHistoryPairs(task: TaskSnapshotRow): Promise<CompletedQaPair[]> {
