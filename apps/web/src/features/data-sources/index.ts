@@ -4,3 +4,7 @@ export {
   DataSourceAccessGrantsTab,
   type DataSourceAccessGrantsTabProps,
 } from './DataSourceAccessGrantsTab';
+export {
+  DataSourceSchemaScopeTab,
+  type DataSourceSchemaScopeTabProps,
+} from './DataSourceSchemaScopeTab';

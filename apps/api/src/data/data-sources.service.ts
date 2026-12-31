@@ -15,6 +15,7 @@ import {
 } from '@abi/shared';
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   HttpException,
   HttpStatus,
@@ -102,26 +103,62 @@ export class DataSourceRateLimitException extends HttpException {
  */
 export function mapDialectExecutionErrorToHttp(error: unknown): never {
   if (error instanceof DialectExecutionError) {
-    if (error.code === 'DRIVER_UNAVAILABLE') {
-      throw new ServiceUnavailableException({
-        errorCode: 'SERVICE_UNAVAILABLE',
-        messageKey: 'dataSource.driverUnavailable',
-      });
-    }
-    if (error.code === 'PERMISSION_DENIED') {
-      throw new ForbiddenException({
-        errorCode: 'FORBIDDEN',
-        messageKey: 'dataSource.permissionDenied',
-      });
-    }
-    if (error.code === 'CONCURRENCY_LIMITED') {
-      throw new HttpException(
-        {
-          errorCode: 'RATE_LIMITED',
-          messageKey: 'controlledQuery.concurrencyLimited',
-        },
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
+    switch (error.code) {
+      case 'DRIVER_UNAVAILABLE':
+        throw new ServiceUnavailableException({
+          errorCode: 'SERVICE_UNAVAILABLE',
+          messageKey: 'dataSource.driverUnavailable',
+        });
+      case 'PERMISSION_DENIED':
+        throw new ForbiddenException({
+          errorCode: 'FORBIDDEN',
+          messageKey: 'dataSource.permissionDenied',
+        });
+      case 'CONCURRENCY_LIMITED':
+        throw new HttpException(
+          {
+            errorCode: 'RATE_LIMITED',
+            messageKey: 'controlledQuery.concurrencyLimited',
+          },
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      case 'CONNECTION_FAILED':
+        throw new ServiceUnavailableException({
+          errorCode: 'DATABASE_UNAVAILABLE',
+          messageKey: 'dataSource.connectionFailed',
+        });
+      case 'AUTH_FAILED':
+        throw new ServiceUnavailableException({
+          errorCode: 'DATABASE_UNAVAILABLE',
+          messageKey: 'dataSource.authFailed',
+        });
+      case 'TLS_FAILED':
+        throw new ServiceUnavailableException({
+          errorCode: 'DATABASE_UNAVAILABLE',
+          messageKey: 'dataSource.tlsFailed',
+        });
+      case 'TIMEOUT':
+        throw new ServiceUnavailableException({
+          errorCode: 'SERVICE_UNAVAILABLE',
+          messageKey: 'dataSource.timeout',
+        });
+      case 'DATABASE_NOT_FOUND':
+        throw new ServiceUnavailableException({
+          errorCode: 'DATABASE_UNAVAILABLE',
+          messageKey: 'dataSource.databaseNotFound',
+        });
+      case 'QUERY_CANCELLED':
+        throw new ConflictException({
+          errorCode: 'CONFLICT',
+          messageKey: 'controlledQuery.cancelled',
+        });
+      case 'READ_ONLY_VIOLATION':
+        throw new BadRequestException({
+          errorCode: 'VALIDATION_ERROR',
+          messageKey: 'controlledQuery.readOnlyViolation',
+        });
+      default:
+        break;
     }
   }
   throw error;
