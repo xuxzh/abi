@@ -346,6 +346,10 @@ describe('M4-7 clarification terminal flow, SSE events, v2 fingerprint & multi-t
   });
 
   afterAll(async () => {
+    await pool?.query(
+      `DELETE FROM abi_role_permission WHERE role_id = $1 AND permission_code = 'data_source.use'`,
+      [CREATOR_ROLE_ID],
+    );
     await app?.close();
     await openAiMock?.close();
     await anthropicMock?.close();

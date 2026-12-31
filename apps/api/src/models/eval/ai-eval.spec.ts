@@ -166,6 +166,11 @@ describe('ai-eval-runner', () => {
     expect(report.mockHttpTier?.status).toBe('passed');
     expect(report.mockHttpTier?.protocols).toHaveLength(2);
 
+    expect(report.explorationEvalTier?.evidenceTier).toBe('mock_http');
+    expect(report.explorationEvalTier?.status).toBe('passed');
+    expect(report.explorationEvalTier?.scenarios).toHaveLength(16);
+    expect(report.explorationEvalTier?.scenarios.every((s) => s.passed)).toBe(true);
+
     for (const proto of report.mockHttpTier!.protocols) {
       expect(proto.evidenceTier).toBe('mock_http');
       expect(proto.status).toBe('passed');

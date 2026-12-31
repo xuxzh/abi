@@ -27,6 +27,7 @@ import {
   startMockOpenAiServer,
   type MockProtocolServer,
 } from './mock-protocol-servers.js';
+import { runM4ExplorationEval } from './m4-exploration-eval.js';
 import {
   RealEvalBudgetTracker,
   evaluateRealEvalAuthorization,
@@ -616,6 +617,7 @@ export async function runMockAiEval(): Promise<AiEvalReport> {
   }
 
   const mockPassed = protocols.every((p) => p.status === 'passed');
+  const explorationEvalTier = await runM4ExplorationEval(client);
   const realProtocols = ALL_EVAL_PROTOCOLS.map((protocol) =>
     unverifiedProtocolReport(protocol, 'unverified', UNVERIFIED_MISSING_ENDPOINT_LABEL),
   );
@@ -630,6 +632,7 @@ export async function runMockAiEval(): Promise<AiEvalReport> {
       status: mockPassed ? 'passed' : 'failed',
       protocols,
     },
+    explorationEvalTier,
     realProviderTier: {
       evidenceTier: 'real_provider',
       status: 'unverified',
@@ -637,7 +640,8 @@ export async function runMockAiEval(): Promise<AiEvalReport> {
       protocols: realProtocols,
     },
     summary: {
-      allRequiredPassed: fakeTier.status === 'passed' && mockPassed,
+      allRequiredPassed:
+        fakeTier.status === 'passed' && mockPassed && explorationEvalTier.status === 'passed',
       evidenceGaps: ALL_EVAL_PROTOCOLS.map(
         (p) => `${p}: ${UNVERIFIED_MISSING_ENDPOINT_LABEL}`,
       ),

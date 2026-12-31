@@ -145,3 +145,14 @@ jobs:
         env:
           ABI_E2E_DB_URL: postgresql://abi_app:abi_app_e2e_password@127.0.0.1:5432/abi_e2e
         run: pnpm --filter @abi/e2e exec playwright test tests/m3-acceptance.spec.ts
+      - name: Full-stack Playwright E2E (M4 acceptance, real PG 18 + abi_demo + scripted mock dual-protocol models, no real secrets)
+        env:
+          ABI_E2E_DB_URL: postgresql://abi_app:abi_app_e2e_password@127.0.0.1:5432/abi_e2e
+          DEMO_DB_HOST: 127.0.0.1
+          DEMO_DB_PORT: '5432'
+          DEMO_DB_NAME: abi_demo
+          DEMO_OWNER_USER: abi_demo_owner
+          DEMO_OWNER_PASSWORD: abi_demo_owner_e2e_password
+          DEMO_RO_USER: abi_demo_ro
+          DEMO_RO_PASSWORD: abi_demo_ro_e2e_password
+        run: pnpm --filter @abi/e2e exec playwright test tests/m4-acceptance.spec.ts

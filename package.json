@@ -22,6 +22,7 @@
     "test:e2e:m1:docker": "node scripts/with-ephemeral-pg.mjs -- pnpm --filter @abi/e2e exec playwright test tests/m1-acceptance.spec.ts",
     "test:e2e:m2:docker": "node scripts/with-ephemeral-pg.mjs -- pnpm --filter @abi/e2e exec playwright test tests/m2-acceptance.spec.ts",
     "test:e2e:m3:docker": "node scripts/with-ephemeral-pg.mjs -- pnpm --filter @abi/e2e exec playwright test tests/m3-acceptance.spec.ts",
+    "test:e2e:m4:docker": "node scripts/with-ephemeral-pg.mjs -- pnpm --filter @abi/e2e exec playwright test tests/m4-acceptance.spec.ts",
     "check": "pnpm lint && pnpm typecheck && pnpm test && pnpm build",
     "db:migrate": "pnpm --filter @abi/api db:migrate",
     "db:migrate:status": "pnpm --filter @abi/api db:migrate:status"
