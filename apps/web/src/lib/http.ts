@@ -12,6 +12,10 @@ import type { QueryClient } from '@tanstack/react-query';
 import type { z } from 'zod';
 import { getActiveLocale } from '@/i18n';
 import { useAuthStore } from '@/stores/auth-store';
+import {
+  broadcastAuthSessionRefreshed,
+  runWithCrossTabRefreshLock,
+} from '@/stores/auth-sync';
 
 export class ApiClientError extends Error {
   constructor(
@@ -97,39 +101,47 @@ export async function refreshSessionSingleFlight(options?: {
   const startGeneration = useAuthStore.getState().sessionGeneration;
   const run = (async (): Promise<AuthTokenResponse | null> => {
     try {
-      const response = await fetch('/api/v1/auth/refresh', {
-        method: 'POST',
-        credentials: 'include',
-        headers: {
-          Accept: 'application/json',
-          'Accept-Language': getActiveLocale(),
-        },
+      return await runWithCrossTabRefreshLock(async () => {
+        // Another tab may have logged out or switched identities while waiting for the lock.
+        if (useAuthStore.getState().sessionGeneration !== startGeneration) {
+          return null;
+        }
+
+        const response = await fetch('/api/v1/auth/refresh', {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            Accept: 'application/json',
+            'Accept-Language': getActiveLocale(),
+          },
+        });
+
+        if (!response.ok) {
+          if (!options?.silent && useAuthStore.getState().sessionGeneration === startGeneration) {
+            authHandlers.onSessionExpired?.();
+          }
+          return null;
+        }
+
+        const body = await readJsonBody(response);
+        const envelope = apiSuccessEnvelopeSchema(AuthTokenResponseSchema).safeParse(body);
+        if (!envelope.success) {
+          if (!options?.silent && useAuthStore.getState().sessionGeneration === startGeneration) {
+            authHandlers.onSessionExpired?.();
+          }
+          return null;
+        }
+
+        // Discard refresh result if the user logged out or switched accounts while refresh was in flight.
+        if (useAuthStore.getState().sessionGeneration !== startGeneration) {
+          return null;
+        }
+
+        const payload = (envelope.data as { data: AuthTokenResponse }).data;
+        useAuthStore.getState().applyAuthSession(payload, authHandlers.queryClient);
+        broadcastAuthSessionRefreshed(payload.user.id, payload.sessionId);
+        return payload;
       });
-
-      if (!response.ok) {
-        if (!options?.silent && useAuthStore.getState().sessionGeneration === startGeneration) {
-          authHandlers.onSessionExpired?.();
-        }
-        return null;
-      }
-
-      const body = await readJsonBody(response);
-      const envelope = apiSuccessEnvelopeSchema(AuthTokenResponseSchema).safeParse(body);
-      if (!envelope.success) {
-        if (!options?.silent && useAuthStore.getState().sessionGeneration === startGeneration) {
-          authHandlers.onSessionExpired?.();
-        }
-        return null;
-      }
-
-      // Discard refresh result if the user logged out or switched accounts while refresh was in flight.
-      if (useAuthStore.getState().sessionGeneration !== startGeneration) {
-        return null;
-      }
-
-      const payload = (envelope.data as { data: AuthTokenResponse }).data;
-      useAuthStore.getState().applyAuthSession(payload, authHandlers.queryClient);
-      return payload;
     } catch {
       if (!options?.silent && useAuthStore.getState().sessionGeneration === startGeneration) {
         authHandlers.onSessionExpired?.();

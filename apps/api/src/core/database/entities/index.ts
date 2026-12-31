@@ -14,6 +14,7 @@ import { RolePermissionEntity } from './role-permission.entity.js';
 import { RoleEntity } from './role.entity.js';
 import { SystemSettingEntity } from './system-setting.entity.js';
 import { UserInvitationEntity } from './user-invitation.entity.js';
+import { UserSessionRefreshHistoryEntity } from './user-session-refresh-history.entity.js';
 import { UserSessionEntity } from './user-session.entity.js';
 import { UserEntity } from './user.entity.js';
 
@@ -36,12 +37,14 @@ export {
   UserEntity,
   UserInvitationEntity,
   UserSessionEntity,
+  UserSessionRefreshHistoryEntity,
 };
 
 export const PLATFORM_ENTITIES = [
   InstanceMetaEntity,
   UserEntity,
   UserSessionEntity,
+  UserSessionRefreshHistoryEntity,
   UserInvitationEntity,
   RoleEntity,
   RolePermissionEntity,
