@@ -22,6 +22,7 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui';
+import { AcceptInvitePage } from '@/features/auth/AcceptInvitePage';
 import { LoginPage } from '@/features/auth/LoginPage';
 import { SetupPage } from '@/features/auth/SetupPage';
 import {
@@ -33,6 +34,7 @@ import {
 } from '@/features/auth/auth-api';
 import { ProfileSettingsPage } from '@/features/profile';
 import { RolesManagementPage } from '@/features/roles/RolesManagementPage';
+import { UsersManagementPage } from '@/features/users/UsersManagementPage';
 import { AppSidebar } from '@/features/shell/AppSidebar';
 import { ForbiddenPage } from '@/features/shell/ForbiddenPage';
 import {
@@ -102,7 +104,7 @@ function ShellLayout() {
       void navigate({ to: '/setup', replace: true });
       return;
     }
-    if (authStatus === 'unauthenticated' && pathname !== '/login') {
+    if (authStatus === 'unauthenticated' && pathname !== '/login' && !pathname.startsWith('/invite/')) {
       void navigate({ to: '/login', replace: true });
       return;
     }
@@ -364,10 +366,7 @@ function UsersSettingsRoutePage() {
   const allowed = useAuthStore((state) => Boolean(state.capabilities?.settings.users));
   return (
     <CapabilityGate allowed={allowed}>
-      <SettingsSlotPlaceholder
-        titleKey="settings:usersTab"
-        descriptionKey="settings:usersSlotDescription"
-      />
+      <UsersManagementPage />
     </CapabilityGate>
   );
 }
@@ -456,6 +455,12 @@ const loginRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/login',
   component: LoginPage,
+});
+
+const inviteRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/invite/$token',
+  component: AcceptInvitePage,
 });
 
 const workspaceRoute = createRoute({
@@ -550,6 +555,7 @@ const routeTree = rootRoute.addChildren([
   indexRoute,
   setupRoute,
   loginRoute,
+  inviteRoute,
   workspaceRoute,
   pagesRoute,
   dataSourcesRoute,

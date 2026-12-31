@@ -5,6 +5,11 @@ import { AuthGuard } from './auth.guard.js';
 import { AuthService } from './auth.service.js';
 import { AuthorizationService } from './authorization.service.js';
 import { ForbiddenAuditListener } from './forbidden-audit.listener.js';
+import {
+  InvitationsController,
+  PublicInvitationsController,
+} from './invitations.controller.js';
+import { InvitationsService } from './invitations.service.js';
 import { NavController } from './nav.controller.js';
 import { PasswordService } from './password.service.js';
 import { PermissionGuard } from './permission.guard.js';
@@ -15,10 +20,20 @@ import { RolesService } from './roles.service.js';
 import { SessionService } from './session.service.js';
 import { SetupController } from './setup.controller.js';
 import { SetupService } from './setup.service.js';
+import { UsersController } from './users.controller.js';
+import { UsersService } from './users.service.js';
 
 @Global()
 @Module({
-  controllers: [SetupController, AuthController, RolesController, NavController],
+  controllers: [
+    SetupController,
+    AuthController,
+    RolesController,
+    NavController,
+    UsersController,
+    InvitationsController,
+    PublicInvitationsController,
+  ],
   providers: [
     PasswordService,
     RateLimitService,
@@ -30,6 +45,8 @@ import { SetupService } from './setup.service.js';
     ForbiddenAuditListener,
     { provide: FORBIDDEN_AUDIT_HOOK, useExisting: ForbiddenAuditListener },
     RolesService,
+    UsersService,
+    InvitationsService,
     SetupService,
     AuthService,
   ],
@@ -43,6 +60,8 @@ import { SetupService } from './setup.service.js';
     PermissionGuard,
     FORBIDDEN_AUDIT_HOOK,
     RolesService,
+    UsersService,
+    InvitationsService,
     SetupService,
     AuthService,
   ],

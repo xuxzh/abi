@@ -14,6 +14,7 @@ export {
 } from './authorization.service.js';
 export { ForbiddenAuditListener } from './forbidden-audit.listener.js';
 export { IdentityModule } from './identity.module.js';
+export { InvitationsService } from './invitations.service.js';
 export { PasswordService } from './password.service.js';
 export {
   PermissionGuard,
@@ -41,6 +42,7 @@ export {
   type VerifiedAccessTokenPayload,
 } from './session.service.js';
 export { SetupService } from './setup.service.js';
+export { UsersService } from './users.service.js';
 export {
   REFRESH_COOKIE_NAME,
   REFRESH_COOKIE_PATH,
