@@ -16,6 +16,26 @@ export {
   type ValidatedConnectionTarget,
 } from './connection-security-guard.service.js';
 export {
+  ControlledQueryConcurrencyService,
+  DEFAULT_GLOBAL_QUERY_CONCURRENCY,
+  DEFAULT_PER_USER_QUERY_CONCURRENCY,
+  type ConcurrencyAcquireResult,
+  type ConcurrencySnapshot,
+} from './controlled-query-concurrency.service.js';
+export {
+  ControlledQueryService,
+  MAX_AUDIT_SQL_SNIPPET_LENGTH,
+  buildRedactedSqlSnippet,
+  computeSqlFingerprint,
+  type ControlledQueryAuditExecutionStatus,
+} from './controlled-query.service.js';
+export {
+  validateSqlApprovedScope,
+  type SqlScopeGateErrorCode,
+  type SqlScopeGateResult,
+  type ValidateSqlApprovedScopeInput,
+} from './sql-scope-gate.js';
+export {
   DATA_SOURCE_SECRET_ALGORITHM,
   DATA_SOURCE_SECRET_KEY_VERSION,
   DataSourceSecretDecryptionError,

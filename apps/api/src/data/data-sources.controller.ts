@@ -1,10 +1,13 @@
 import {
+  ControlledQueryRequestSchema,
   CreateDataSourceRequestSchema,
   DataSourceListQuerySchema,
   TestDataSourceConnectionRequestSchema,
   UpdateApprovedScopeRequestSchema,
   UpdateDataSourceRequestSchema,
   type ApprovedScopeResponse,
+  type ControlledQueryRequest,
+  type ControlledQueryResponse,
   type CreateDataSourceRequest,
   type DataSourceCatalogResponse,
   type DataSourceListQuery,
@@ -41,6 +44,7 @@ import { buildMutationMeta } from '../core/http/mutation-meta.js';
 import { ZodValidationPipe } from '../core/http/zod-validation.pipe.js';
 import { AuthGuard, CurrentAuth, type AuthContext } from '../identity/index.js';
 import { AnyPermissionGuard, RequireAnyPermission } from './any-permission.guard.js';
+import { ControlledQueryService } from './controlled-query.service.js';
 import { DataSourceSchemaService } from './data-source-schema.service.js';
 import {
   DataSourceRateLimitException,
@@ -58,6 +62,7 @@ export class DataSourcesController {
     @Inject(DialectRegistryService) private readonly dialectRegistry: DialectRegistryService,
     @Inject(DataSourcesService) private readonly dataSources: DataSourcesService,
     @Inject(DataSourceSchemaService) private readonly dataSourceSchema: DataSourceSchemaService,
+    @Inject(ControlledQueryService) private readonly controlledQuery: ControlledQueryService,
   ) {}
 
   @Get('dialects')
@@ -237,6 +242,37 @@ export class DataSourcesController {
     @CurrentAuth() auth: AuthContext,
   ): Promise<DataSourceCatalogResponse> {
     return this.dataSourceSchema.getCatalog(id, auth);
+  }
+
+  @Post(':id/query')
+  @HttpCode(HttpStatus.OK)
+  async query(
+    @Param('id', new ZodValidationPipe(UuidParamSchema)) id: string,
+    @Body(new ZodValidationPipe(ControlledQueryRequestSchema)) body: ControlledQueryRequest,
+    @CurrentAuth() auth: AuthContext,
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<ControlledQueryResponse> {
+    const abortController = new AbortController();
+    const onClose = () => {
+      if (!response.writableEnded) {
+        abortController.abort();
+      }
+    };
+    request.on('aborted', onClose);
+    response.on('close', onClose);
+    try {
+      return await this.controlledQuery.executeQuery(
+        id,
+        body,
+        auth,
+        buildMutationMeta(request),
+        abortController.signal,
+      );
+    } finally {
+      request.off('aborted', onClose);
+      response.off('close', onClose);
+    }
   }
 
   @Delete(':id')
