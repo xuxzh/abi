@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ModelProviderProtocolSchema } from './models.js';
 
 export const TASK_STATUSES = [
   'accepted',
@@ -94,9 +95,40 @@ export const TASK_MAX_TOOL_CALLS = 10;
 export const TASK_TIMEOUT_MS = 180_000;
 export const TASK_MODEL_REQUEST_TIMEOUT_MS = 90_000;
 export const TASK_UPSTREAM_IDLE_TIMEOUT_MS = 30_000;
+export const TASK_CANCEL_GRACE_MS = 5_000;
 export const TASK_RATE_LIMIT_SCOPE = 'task_admission';
 
 const utf8Encoder = new TextEncoder();
+
+export const ModelRecipientSchema = z
+  .object({
+    providerId: z.string().uuid(),
+    providerName: z.string().min(1).max(128),
+    protocol: ModelProviderProtocolSchema,
+    providerConfigVersion: z.number().int().min(1),
+  })
+  .strict();
+export type ModelRecipient = z.infer<typeof ModelRecipientSchema>;
+
+export const ConfirmedRecipientSchema = z
+  .object({
+    providerId: z.string().uuid(),
+    protocol: ModelProviderProtocolSchema,
+    providerConfigVersion: z.number().int().min(1),
+  })
+  .strict();
+export type ConfirmedRecipient = z.infer<typeof ConfirmedRecipientSchema>;
+
+export function isSameModelRecipient(
+  a: Pick<ConfirmedRecipient, 'providerId' | 'protocol' | 'providerConfigVersion'>,
+  b: Pick<ConfirmedRecipient, 'providerId' | 'protocol' | 'providerConfigVersion'>,
+): boolean {
+  return (
+    a.providerId === b.providerId &&
+    a.protocol === b.protocol &&
+    a.providerConfigVersion === b.providerConfigVersion
+  );
+}
 
 export const SubmitTaskRequestSchema = z
   .object({
@@ -108,6 +140,7 @@ export const SubmitTaskRequestSchema = z
     modelId: z.string().uuid().nullable().optional(),
     skillId: z.string().min(1).max(64).nullable().optional(),
     historyMode: TaskHistoryModeSchema.optional(),
+    confirmedRecipient: ConfirmedRecipientSchema.nullable().optional(),
     relatedTaskId: z.string().uuid().nullable().optional(),
   })
   .strict()
@@ -204,6 +237,9 @@ export const ConversationMessagesResponseSchema = z
     conversationId: z.string().uuid(),
     messages: z.array(TaskMessageItemSchema),
     tasks: z.array(TaskSummaryItemSchema),
+    lastModelId: z.string().uuid().nullable().optional(),
+    lastRecipient: ModelRecipientSchema.nullable().optional(),
+    contextStartTaskId: z.string().uuid().nullable().optional(),
   })
   .strict();
 export type ConversationMessagesResponse = z.infer<typeof ConversationMessagesResponseSchema>;
@@ -227,6 +263,21 @@ export const SealRequestResponseSchema = z.discriminatedUnion('status', [
     .strict(),
 ]);
 export type SealRequestResponse = z.infer<typeof SealRequestResponseSchema>;
+
+export const CancelTaskResponseSchema = z
+  .object({
+    conversationId: z.string().uuid(),
+    taskId: z.string().uuid(),
+    status: TaskStatusSchema,
+    previousStatus: TaskStatusSchema,
+    acceptedCancel: z.boolean(),
+    reasonCode: z.string().nullable(),
+    terminationCategory: TaskTerminationCategorySchema.nullable(),
+    cancellingAt: z.string().nullable(),
+    finishedAt: z.string().nullable(),
+  })
+  .strict();
+export type CancelTaskResponse = z.infer<typeof CancelTaskResponseSchema>;
 
 /**
  * Strict sessionStorage recovery payload (ADR 0004 Q40).

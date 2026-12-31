@@ -1,4 +1,5 @@
-import type { ConversationDetail } from '@abi/shared';
+import type { AvailableModelItem, ConversationDetail } from '@abi/shared';
+import * as modelsApi from '@/features/models/models-api';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -236,5 +237,135 @@ describe('ConversationWorkbenchPage & store', () => {
     renderWithRouter('/workspace');
     await screen.findByRole('button', { name: '开始对话' });
     expect(screen.getByText('最近对话')).toBeInTheDocument();
+  });
+
+  it('requires confirmation on cross-provider switch, keeps previous selection on cancel, and sends current_turn_only with confirmedRecipient', async () => {
+    const providerA = 'aaaaaaaa-1111-4111-8111-111111111111';
+    const providerB = 'bbbbbbbb-2222-4222-8222-222222222222';
+    const modelA1: AvailableModelItem = {
+      id: '10000000-0000-4000-8000-000000000001',
+      providerId: providerA,
+      providerName: 'OpenAI Local',
+      providerProtocol: 'openai_chat_completions',
+      providerConfigVersion: 1,
+      upstreamModelId: 'gpt-local-1',
+      displayName: 'Model A1',
+      contextWindowTokens: 8192,
+      maxOutputTokens: 1024,
+      currency: 'USD',
+      inputPricePerMillion: null,
+      outputPricePerMillion: null,
+      cacheReadPricePerMillion: null,
+      cacheWritePricePerMillion: null,
+      toolCallingStatus: 'unknown',
+      usageStatus: 'unknown',
+      cancelStatus: 'unknown',
+      isDefault: false,
+    };
+    const modelB1: AvailableModelItem = {
+      ...modelA1,
+      id: '20000000-0000-4000-8000-000000000002',
+      providerId: providerB,
+      providerName: 'Anthropic Local',
+      providerProtocol: 'anthropic_messages',
+      providerConfigVersion: 2,
+      upstreamModelId: 'claude-local-1',
+      displayName: 'Model B1',
+    };
+
+    vi.spyOn(modelsApi, 'fetchAvailableModels').mockResolvedValue({
+      items: [modelA1, modelB1],
+      defaultModelId: null,
+    });
+    vi.spyOn(conversationsApi, 'fetchConversationMessages').mockResolvedValue({
+      conversationId: CONV_1.id,
+      messages: [],
+      tasks: [],
+      lastModelId: modelA1.id,
+      lastRecipient: {
+        providerId: providerA,
+        providerName: 'OpenAI Local',
+        protocol: 'openai_chat_completions',
+        providerConfigVersion: 1,
+      },
+      contextStartTaskId: null,
+    });
+    const submitSpy = vi.spyOn(conversationsApi, 'submitTask').mockResolvedValue({
+      receipt: {
+        conversationId: CONV_1.id,
+        clientRequestId: '30000000-0000-4000-8000-000000000003',
+        taskId: '40000000-0000-4000-8000-000000000004',
+        acceptedAt: '2026-12-31T08:10:00.000Z',
+        status: 'accepted',
+        action: 'send',
+        reasonCode: null,
+      },
+      replayed: false,
+    });
+
+    renderWithRouter(`/workspace/${CONV_1.id}`);
+    await screen.findByRole('heading', { name: 'First chat' });
+    await screen.findByRole('option', { name: 'Model B1 (Anthropic Local)' });
+
+    const select = screen.getByLabelText('Model') as HTMLSelectElement;
+    // Start with Model A1 selected (same provider -> no confirmation).
+    fireEvent.change(select, { target: { value: modelA1.id } });
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(select.value).toBe(modelA1.id);
+
+    // Try switching to Model B1 (different provider/protocol) -> opens confirmation.
+    fireEvent.change(select, { target: { value: modelB1.id } });
+    expect(await screen.findByRole('alertdialog', { name: 'Confirm Recipient Change' })).toBeInTheDocument();
+    expect(screen.getByText(/Anthropic Local \/ Model B1/)).toBeInTheDocument();
+
+    // Cancel preserves Model A1.
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel switch' }));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(select.value).toBe(modelA1.id);
+
+    // Switch again and choose "Current turn only".
+    fireEvent.change(select, { target: { value: modelB1.id } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Current turn only' }));
+    expect(select.value).toBe(modelB1.id);
+
+    // Send a message and verify historyMode + confirmedRecipient payload.
+    fireEvent.change(screen.getByLabelText('Message draft'), {
+      target: { value: 'Fresh start question' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+
+    await waitFor(() => {
+      expect(submitSpy).toHaveBeenCalledTimes(1);
+    });
+    const sentBody = submitSpy.mock.calls[0]![1];
+    expect(sentBody.modelId).toBe(modelB1.id);
+    expect(sentBody.historyMode).toBe('current_turn_only');
+    expect(sentBody.confirmedRecipient).toEqual({
+      providerId: providerB,
+      protocol: 'anthropic_messages',
+      providerConfigVersion: 2,
+    });
+  });
+
+  it('warns when the previous conversation model is unavailable', async () => {
+    vi.spyOn(modelsApi, 'fetchAvailableModels').mockResolvedValue({
+      items: [],
+      defaultModelId: null,
+    });
+    vi.spyOn(conversationsApi, 'fetchConversationMessages').mockResolvedValue({
+      conversationId: CONV_1.id,
+      messages: [],
+      tasks: [],
+      lastModelId: '99999999-9999-4999-8999-999999999999',
+      lastRecipient: null,
+      contextStartTaskId: null,
+    });
+
+    renderWithRouter(`/workspace/${CONV_1.id}`);
+    expect(
+      await screen.findByText(
+        'The previous model used in this conversation is unavailable. Please reconfirm a model before sending.',
+      ),
+    ).toBeInTheDocument();
   });
 });

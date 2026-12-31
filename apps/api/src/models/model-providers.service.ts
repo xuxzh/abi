@@ -28,11 +28,13 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
 import { PlatformDatabaseService } from '../core/database/platform-database.service.js';
 import { unpackMutationRows } from '../core/database/pg-helpers.js';
 import { currentTraceId } from '../core/http/request-context.js';
+import { SecurityInvalidationService } from '../core/runtime/security-invalidation.service.js';
 import { AuditWriteService } from '../system/audit/audit-write.service.js';
 import { ModelOutboundGuardService } from './model-outbound-guard.service.js';
 import { ModelSecretService } from './model-secret.service.js';
@@ -59,6 +61,7 @@ interface ModelRow {
   provider_id: string;
   provider_name: string;
   provider_protocol: ModelProviderProtocol;
+  provider_config_version: number;
   provider_status: ModelProviderStatus;
   upstream_model_id: string;
   display_name: string;
@@ -174,6 +177,7 @@ const MODEL_SELECT_SQL = `
     m.provider_id,
     p.name AS provider_name,
     p.protocol AS provider_protocol,
+    p.config_version AS provider_config_version,
     p.status AS provider_status,
     m.upstream_model_id,
     m.display_name,
@@ -213,6 +217,9 @@ export class ModelProvidersService {
     @Inject(ModelSecretService) private readonly secretService: ModelSecretService,
     @Inject(ModelOutboundGuardService) private readonly outboundGuard: ModelOutboundGuardService,
     @Inject(AuditWriteService) private readonly auditWrite: AuditWriteService,
+    @Optional()
+    @Inject(SecurityInvalidationService)
+    private readonly invalidation?: SecurityInvalidationService,
   ) {}
 
   private async getProviderRowOrThrow(
@@ -369,7 +376,8 @@ export class ModelProvidersService {
     id: string,
     input: UpdateModelProviderRequest,
   ): Promise<ModelProviderSummary> {
-    return this.db.runInTransaction(async (manager) => {
+    let invocationChanged = false;
+    const result = await this.db.runInTransaction(async (manager) => {
       const existing = await this.getProviderRowOrThrow(id, manager, true);
       if (existing.status === 'archived') {
         throw new ConflictException({
@@ -477,6 +485,7 @@ export class ModelProvidersService {
       );
 
       if (affectsInvocation) {
+        invocationChanged = true;
         await this.invalidateProviderModelEvidence(id, manager);
       }
 
@@ -508,6 +517,14 @@ export class ModelProvidersService {
 
       return mapProviderRow(await this.getProviderRowOrThrow(id, manager));
     });
+    if (invocationChanged) {
+      this.invalidation?.emit({
+        type: 'provider_changed',
+        providerId: id,
+        reason: 'config_changed',
+      });
+    }
+    return result;
   }
 
   async testProviderConnection(
@@ -629,7 +646,7 @@ export class ModelProvidersService {
     id: string,
     targetStatus: 'active' | 'disabled',
   ): Promise<ModelProviderSummary> {
-    return this.db.runInTransaction(async (manager) => {
+    const result = await this.db.runInTransaction(async (manager) => {
       const existing = await this.getProviderRowOrThrow(id, manager, true);
       if (existing.status === 'archived') {
         throw new ConflictException({
@@ -665,10 +682,19 @@ export class ModelProvidersService {
 
       return mapProviderRow(await this.getProviderRowOrThrow(id, manager));
     });
+    if (targetStatus === 'disabled') {
+      this.invalidation?.emit({
+        type: 'provider_changed',
+        providerId: id,
+        reason: 'disabled',
+      });
+    }
+    return result;
   }
 
   async archiveProvider(actorUserId: string, id: string): Promise<ArchiveModelProviderResponse> {
-    return this.db.runInTransaction(async (manager) => {
+    let didArchive = false;
+    const result = await this.db.runInTransaction(async (manager) => {
       const existing = await this.getProviderRowOrThrow(id, manager, true);
       if (existing.status === 'archived') {
         return {
@@ -775,6 +801,7 @@ export class ModelProvidersService {
         manager,
       );
 
+      didArchive = true;
       const updated = await this.getProviderRowOrThrow(id, manager);
       return {
         provider: mapProviderRow(updated),
@@ -782,6 +809,14 @@ export class ModelProvidersService {
         clearedSecretCount,
       };
     });
+    if (didArchive) {
+      this.invalidation?.emit({
+        type: 'provider_changed',
+        providerId: id,
+        reason: 'archived',
+      });
+    }
+    return result;
   }
 
   async listModels(
@@ -879,7 +914,8 @@ export class ModelProvidersService {
     id: string,
     input: UpdateModelRequest,
   ): Promise<ModelSummary> {
-    return this.db.runInTransaction(async (manager) => {
+    let invocationChanged = false;
+    const result = await this.db.runInTransaction(async (manager) => {
       const existing = await this.getModelRowOrThrow(id, manager, true);
       if (existing.status === 'archived') {
         throw new ConflictException({
@@ -988,8 +1024,18 @@ export class ModelProvidersService {
         manager,
       );
 
+      invocationChanged = affectsInvocation;
       return mapModelRow(await this.getModelRowOrThrow(id, manager));
     });
+    if (invocationChanged) {
+      this.invalidation?.emit({
+        type: 'model_changed',
+        modelId: result.id,
+        providerId: result.providerId,
+        reason: 'config_changed',
+      });
+    }
+    return result;
   }
 
   async setModelStatus(
@@ -997,7 +1043,7 @@ export class ModelProvidersService {
     id: string,
     targetStatus: 'active' | 'disabled',
   ): Promise<ModelSummary> {
-    return this.db.runInTransaction(async (manager) => {
+    const result = await this.db.runInTransaction(async (manager) => {
       const existing = await this.getModelRowOrThrow(id, manager, true);
       if (existing.status === 'archived') {
         throw new ConflictException({
@@ -1040,10 +1086,20 @@ export class ModelProvidersService {
 
       return mapModelRow(await this.getModelRowOrThrow(id, manager));
     });
+    if (targetStatus === 'disabled') {
+      this.invalidation?.emit({
+        type: 'model_changed',
+        modelId: result.id,
+        providerId: result.providerId,
+        reason: 'disabled',
+      });
+    }
+    return result;
   }
 
   async archiveModel(actorUserId: string, id: string): Promise<ModelSummary> {
-    return this.db.runInTransaction(async (manager) => {
+    let didArchive = false;
+    const result = await this.db.runInTransaction(async (manager) => {
       const existing = await this.getModelRowOrThrow(id, manager, true);
       if (existing.status === 'archived') {
         return mapModelRow(existing);
@@ -1126,8 +1182,18 @@ export class ModelProvidersService {
         manager,
       );
 
+      didArchive = true;
       return mapModelRow(await this.getModelRowOrThrow(id, manager));
     });
+    if (didArchive) {
+      this.invalidation?.emit({
+        type: 'model_changed',
+        modelId: result.id,
+        providerId: result.providerId,
+        reason: 'archived',
+      });
+    }
+    return result;
   }
 
   /**
@@ -1169,6 +1235,7 @@ export class ModelProvidersService {
       providerId: row.provider_id,
       providerName: row.provider_name,
       providerProtocol: row.provider_protocol,
+      providerConfigVersion: Number(row.provider_config_version),
       upstreamModelId: row.upstream_model_id,
       displayName: row.display_name,
       contextWindowTokens: row.context_window_tokens,

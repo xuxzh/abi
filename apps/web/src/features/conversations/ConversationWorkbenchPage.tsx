@@ -1,6 +1,9 @@
 import {
   CONVERSATION_TITLE_MAX_LENGTH,
   isActiveTaskStatus,
+  isSameModelRecipient,
+  type AvailableModelItem,
+  type ConfirmedRecipient,
   type TaskSummaryItem,
 } from '@abi/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -151,18 +154,26 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
   const [titleInput, setTitleInput] = useState('');
   const [actionError, setActionError] = useState<string | null>(null);
   const [sealLostError, setSealLostError] = useState(false);
+  const [pendingSwitchModel, setPendingSwitchModel] = useState<AvailableModelItem | null>(null);
+  const [confirmedSwitch, setConfirmedSwitch] = useState<{
+    readonly modelId: string;
+    readonly historyMode: 'include_history' | 'current_turn_only';
+    readonly confirmedRecipient: ConfirmedRecipient;
+  } | null>(null);
 
   // Hydrate strict ID-only recovery metadata from sessionStorage for the active user.
   useEffect(() => {
     hydratePendingSubmission(currentUserId);
   }, [currentUserId, hydratePendingSubmission]);
 
-  // Reset inline rename editor when navigating to a different conversation.
+  // Reset inline rename editor and switch confirmation when navigating to a different conversation.
   useEffect(() => {
     setEditingTitle(false);
     setTitleInput('');
     setActionError(null);
     setSealLostError(false);
+    setPendingSwitchModel(null);
+    setConfirmedSwitch(null);
   }, [conversationId]);
 
   const listQuery = useQuery({
@@ -264,6 +275,8 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
       readonly content: string;
       readonly modelId: string | null;
       readonly skillId: string | null;
+      readonly historyMode?: 'include_history' | 'current_turn_only';
+      readonly confirmedRecipient?: ConfirmedRecipient | null;
       readonly clientCreationId?: string;
       readonly clientRequestId: string;
       readonly sessionGeneration: number;
@@ -285,6 +298,10 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
         content: variables.content,
         ...(variables.modelId ? { modelId: variables.modelId } : {}),
         ...(variables.skillId ? { skillId: variables.skillId } : {}),
+        ...(variables.historyMode ? { historyMode: variables.historyMode } : {}),
+        ...(variables.confirmedRecipient
+          ? { confirmedRecipient: variables.confirmedRecipient }
+          : {}),
       });
 
       return { convId, createdConversation, submitted };
@@ -294,6 +311,8 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
         return;
       }
       setActionError(null);
+      setPendingSwitchModel(null);
+      setConfirmedSwitch(null);
       if (result.createdConversation) {
         syncConversationIntoCaches(queryClient, result.createdConversation);
         clearPendingNewCreationId();
@@ -366,11 +385,21 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
     if (!content.trim()) return;
     setActionError(null);
     const clientCreationId = !conversationId ? ensurePendingNewCreationId() : undefined;
+    const matchingConfirmation =
+      confirmedSwitch && draftState.selectedModelId === confirmedSwitch.modelId
+        ? confirmedSwitch
+        : null;
     sendMutation.mutate({
       targetConversationId: conversationId,
       content,
       modelId: draftState.selectedModelId,
       skillId: draftState.selectedSkillId,
+      ...(matchingConfirmation
+        ? {
+            historyMode: matchingConfirmation.historyMode,
+            confirmedRecipient: matchingConfirmation.confirmedRecipient,
+          }
+        : {}),
       clientCreationId,
       clientRequestId: crypto.randomUUID(),
       sessionGeneration: useAuthStore.getState().sessionGeneration,
@@ -530,7 +559,54 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
 
   const availableModels = availableModelsQuery.data?.items ?? [];
   const availableSkills = skillsQuery.data?.items ?? [];
+  const lastRecipient = messagesQuery.data?.lastRecipient ?? null;
+  const lastModelId = messagesQuery.data?.lastModelId ?? null;
+  const lastModelUnavailable =
+    Boolean(lastModelId) &&
+    availableModelsQuery.isSuccess &&
+    !availableModels.some((m) => m.id === lastModelId) &&
+    !draftState.selectedModelId;
   const isSending = sendMutation.isPending || createMutation.isPending;
+
+  function handleModelSelectChange(nextModelId: string): void {
+    if (!nextModelId) {
+      setPendingSwitchModel(null);
+      setConfirmedSwitch(null);
+      setSelectedModelId(activeKey, null);
+      return;
+    }
+    const targetModel = availableModels.find((m) => m.id === nextModelId);
+    if (!targetModel) {
+      return;
+    }
+    const nextRecipient: ConfirmedRecipient = {
+      providerId: targetModel.providerId,
+      protocol: targetModel.providerProtocol,
+      providerConfigVersion: targetModel.providerConfigVersion,
+    };
+    if (lastRecipient && !isSameModelRecipient(lastRecipient, nextRecipient)) {
+      setPendingSwitchModel(targetModel);
+      return;
+    }
+    setPendingSwitchModel(null);
+    setConfirmedSwitch(null);
+    setSelectedModelId(activeKey, nextModelId);
+  }
+
+  function handleConfirmModelSwitch(historyMode: 'include_history' | 'current_turn_only'): void {
+    if (!pendingSwitchModel) return;
+    setSelectedModelId(activeKey, pendingSwitchModel.id);
+    setConfirmedSwitch({
+      modelId: pendingSwitchModel.id,
+      historyMode,
+      confirmedRecipient: {
+        providerId: pendingSwitchModel.providerId,
+        protocol: pendingSwitchModel.providerProtocol,
+        providerConfigVersion: pendingSwitchModel.providerConfigVersion,
+      },
+    });
+    setPendingSwitchModel(null);
+  }
 
   return (
     <div className="mx-auto flex h-full w-full max-w-6xl gap-4">
@@ -898,6 +974,78 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
             </div>
 
             <div className="space-y-3 border-t border-split pt-4">
+              {lastModelUnavailable && (
+                <Alert variant="destructive">
+                  {t('conversations:modelReconfirmationNotice')}
+                </Alert>
+              )}
+
+              {pendingSwitchModel && lastRecipient && (
+                <Alert role="alertdialog" aria-label={t('conversations:crossProviderTitle')} className="space-y-2">
+                  <div className="space-y-1 text-xs">
+                    <p className="font-medium text-foreground">
+                      {t('conversations:crossProviderTitle')}
+                    </p>
+                    <p className="text-muted-foreground">
+                      {t('conversations:crossProviderDescription')}
+                    </p>
+                    <p className="text-muted-foreground">
+                      {t('conversations:crossProviderCurrentRecipient', {
+                        provider: lastRecipient.providerName,
+                        protocol: lastRecipient.protocol,
+                        version: lastRecipient.providerConfigVersion,
+                      })}
+                    </p>
+                    <p className="font-medium text-foreground">
+                      {t('conversations:crossProviderNewRecipient', {
+                        provider: pendingSwitchModel.providerName,
+                        model: pendingSwitchModel.displayName,
+                        protocol: pendingSwitchModel.providerProtocol,
+                        version: pendingSwitchModel.providerConfigVersion,
+                      })}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => handleConfirmModelSwitch('include_history')}
+                    >
+                      {t('conversations:crossProviderIncludeHistory')}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => handleConfirmModelSwitch('current_turn_only')}
+                    >
+                      {t('conversations:crossProviderCurrentTurnOnly')}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setPendingSwitchModel(null)}
+                    >
+                      {t('conversations:crossProviderCancel')}
+                    </Button>
+                  </div>
+                </Alert>
+              )}
+
+              {confirmedSwitch && draftState.selectedModelId === confirmedSwitch.modelId && (
+                <div className="flex items-center gap-2">
+                  <Badge variant="outline">
+                    {t('conversations:crossProviderPendingBadge', {
+                      mode:
+                        confirmedSwitch.historyMode === 'include_history'
+                          ? t('conversations:crossProviderIncludeHistory')
+                          : t('conversations:crossProviderCurrentTurnOnly'),
+                    })}
+                  </Badge>
+                </div>
+              )}
+
               <div className="flex flex-wrap gap-3">
                 <div className="flex items-center gap-2">
                   <Label
@@ -909,9 +1057,7 @@ export function ConversationWorkbenchPage({ conversationId }: ConversationWorkbe
                   <select
                     id="conversation-model-select"
                     value={draftState.selectedModelId ?? ''}
-                    onChange={(event) =>
-                      setSelectedModelId(activeKey, event.target.value || null)
-                    }
+                    onChange={(event) => handleModelSelectChange(event.target.value)}
                     className="h-8 rounded-sm border border-border bg-background px-2 text-xs text-foreground"
                   >
                     <option value="">

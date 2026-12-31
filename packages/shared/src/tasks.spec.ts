@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   ConversationMessagesResponseSchema,
+  CancelTaskResponseSchema,
   SubmitTaskRequestSchema,
   TASK_ALLOWED_TRANSITIONS,
+  TASK_CANCEL_GRACE_MS,
   TASK_MAX_INPUT_BYTES,
   TASK_MODEL_REQUEST_TIMEOUT_MS,
   TASK_STATUSES,
@@ -235,6 +237,45 @@ describe('tasks shared contract', () => {
       PendingSubmissionRecordSchema.safeParse({
         ...valid,
         accessToken: 'secret-token',
+      }).success,
+    ).toBe(false);
+  });
+
+  it('validates CancelTaskResponseSchema and defines 5s cancel grace window', () => {
+    expect(TASK_CANCEL_GRACE_MS).toBe(5_000);
+
+    const cancelling = CancelTaskResponseSchema.parse({
+      conversationId: UUID_1,
+      taskId: UUID_3,
+      status: 'cancelling',
+      previousStatus: 'running',
+      acceptedCancel: true,
+      reasonCode: 'USER_CANCELLED',
+      terminationCategory: 'user_cancel',
+      cancellingAt: '2026-12-31T12:00:05.000Z',
+      finishedAt: null,
+    });
+    expect(cancelling.acceptedCancel).toBe(true);
+    expect(cancelling.status).toBe('cancelling');
+
+    const alreadyTerminal = CancelTaskResponseSchema.parse({
+      conversationId: UUID_1,
+      taskId: UUID_3,
+      status: 'succeeded',
+      previousStatus: 'succeeded',
+      acceptedCancel: false,
+      reasonCode: null,
+      terminationCategory: 'normal',
+      cancellingAt: null,
+      finishedAt: '2026-12-31T12:00:06.000Z',
+    });
+    expect(alreadyTerminal.acceptedCancel).toBe(false);
+    expect(alreadyTerminal.status).toBe('succeeded');
+
+    expect(
+      CancelTaskResponseSchema.safeParse({
+        ...cancelling,
+        extra: true,
       }).success,
     ).toBe(false);
   });

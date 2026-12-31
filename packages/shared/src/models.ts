@@ -485,6 +485,7 @@ export const AvailableModelItemSchema = z
     providerId: z.string().uuid(),
     providerName: z.string().min(1).max(128),
     providerProtocol: ModelProviderProtocolSchema,
+    providerConfigVersion: z.number().int().min(1),
     upstreamModelId: z.string().min(1).max(128),
     displayName: z.string().min(1).max(128),
     contextWindowTokens: z.number().int().min(1),
