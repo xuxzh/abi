@@ -1,4 +1,4 @@
-import { NotFoundException } from '@nestjs/common';
+import { ConflictException, NotFoundException } from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
 import type { PlatformDatabaseService } from '../core/database/platform-database.service.js';
 import type { MutationAuditMeta } from '../core/http/mutation-meta.js';
@@ -54,12 +54,17 @@ function makeRow(overrides: Partial<Record<string, unknown>> = {}) {
 }
 
 function createHarness(queryImpl: (sql: string, params?: unknown[]) => Promise<unknown[]>) {
-  const db = { query: vi.fn(queryImpl) } as unknown as PlatformDatabaseService;
+  const manager = { query: vi.fn(queryImpl) };
+  const db = {
+    query: vi.fn(queryImpl),
+    runInTransaction: vi.fn(async <T>(fn: (m: typeof manager) => Promise<T>) => fn(manager)),
+  } as unknown as PlatformDatabaseService;
   const audit = {
+    recordOperation: vi.fn(async () => undefined),
     recordOperationBestEffort: vi.fn(async () => undefined),
   } as unknown as AuditWriteService;
   const service = new ConversationsService(db, audit);
-  return { service, db, audit };
+  return { service, db, manager, audit };
 }
 
 describe('ConversationsService', () => {
@@ -156,5 +161,119 @@ describe('ConversationsService', () => {
     expect(db.query).toHaveBeenCalledWith(expect.stringContaining('WHERE owner_user_id = $1'), [
       USER_A.userId,
     ]);
+  });
+
+  it('filters conversations by status when provided', async () => {
+    const row = makeRow({ status: 'archived' });
+    const { service, db } = createHarness(async (sql) => {
+      if (sql.includes('COUNT(*)')) {
+        return [{ total: 1 }];
+      }
+      return [row];
+    });
+
+    const result = await service.listConversations(USER_A, {
+      page: 1,
+      pageSize: 20,
+      status: 'archived',
+    });
+    expect(result.items[0]?.status).toBe('archived');
+    expect(db.query).toHaveBeenCalledWith(
+      expect.stringContaining('WHERE owner_user_id = $1 AND status = $2'),
+      [USER_A.userId, 'archived'],
+    );
+  });
+
+  it('rejects archiving when an active task exists', async () => {
+    const row = makeRow({ status: 'active' });
+    const { service, audit } = createHarness(async (sql) => {
+      if (sql.includes('FROM abi_agent_conversation')) {
+        return [row];
+      }
+      if (sql.includes('FROM abi_agent_task')) {
+        return [{ active: 1 }];
+      }
+      return [];
+    });
+
+    await expect(service.archiveConversation(USER_A, row.id, META)).rejects.toBeInstanceOf(
+      ConflictException,
+    );
+    expect(audit.recordOperation).not.toHaveBeenCalled();
+  });
+
+  it('archives an idle conversation and audits without leaking title', async () => {
+    const active = makeRow({ status: 'active', title: 'Private Q4 Plan' });
+    const archived = makeRow({ status: 'archived', title: 'Private Q4 Plan' });
+    const { service, audit } = createHarness(async (sql) => {
+      if (sql.includes('FOR UPDATE')) {
+        return [active];
+      }
+      if (sql.includes('FROM abi_agent_task')) {
+        return [];
+      }
+      if (sql.includes('UPDATE abi_agent_conversation')) {
+        return [[archived], 1];
+      }
+      return [];
+    });
+
+    const result = await service.archiveConversation(USER_A, active.id, META);
+    expect(result.status).toBe('archived');
+    expect(audit.recordOperation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        actorUserId: USER_A.userId,
+        action: 'conversation.archive',
+        resourceId: active.id,
+        outcome: 'allowed',
+      }),
+      expect.anything(),
+    );
+    expect(JSON.stringify((audit.recordOperation as ReturnType<typeof vi.fn>).mock.calls[0]?.[0])).not.toContain(
+      'Private Q4 Plan',
+    );
+  });
+
+  it('is idempotent when archiving an already archived conversation', async () => {
+    const archived = makeRow({ status: 'archived' });
+    const { service, audit } = createHarness(async () => [archived]);
+
+    const result = await service.archiveConversation(USER_A, archived.id, META);
+    expect(result.status).toBe('archived');
+    expect(audit.recordOperation).not.toHaveBeenCalled();
+  });
+
+  it('rejects deleting when an active task exists', async () => {
+    const row = makeRow({ status: 'active' });
+    const { service, audit } = createHarness(async (sql) => {
+      if (sql.includes('FROM abi_agent_conversation')) {
+        return [row];
+      }
+      if (sql.includes('FROM abi_agent_task')) {
+        return [{ active: 1 }];
+      }
+      return [];
+    });
+
+    await expect(service.deleteConversation(USER_A, row.id, META)).rejects.toBeInstanceOf(
+      ConflictException,
+    );
+    expect(audit.recordOperation).not.toHaveBeenCalled();
+  });
+
+  it('rejects cross-user delete with NotFoundException and audits denied access', async () => {
+    const row = makeRow({ owner_user_id: USER_A.userId });
+    const { service, audit } = createHarness(async () => [row]);
+
+    await expect(service.deleteConversation(USER_B, row.id, META)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+    expect(audit.recordOperationBestEffort).toHaveBeenCalledWith(
+      expect.objectContaining({
+        actorUserId: USER_B.userId,
+        action: 'conversation.cross_user_access_denied',
+        outcome: 'denied',
+      }),
+    );
   });
 });

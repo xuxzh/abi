@@ -7,7 +7,8 @@ import { CLOCK, type Clock } from '../core/clock/clock.js';
 import { PlatformDatabaseService } from '../core/database/platform-database.service.js';
 
 export const PROBE_RATE_LIMIT_SCOPE = 'capability_probe';
-const BUCKET_RETENTION_MS = 24 * 60 * 60 * 1000;
+// Rate limit buckets expire at window end so daily/startup retention sweeps remove them within 24h (ADR 0004 Q49).
+const BUCKET_RETENTION_MS = 0;
 
 export function getNaturalMinuteWindow(now: Date): {
   windowStart: Date;

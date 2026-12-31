@@ -4,6 +4,7 @@ import {
   ConversationListQuerySchema,
   CreateConversationRequestSchema,
   CreateConversationResponseSchema,
+  DeleteConversationResponseSchema,
   RenameConversationRequestSchema,
 } from './conversations.js';
 
@@ -58,5 +59,21 @@ describe('conversations shared contracts', () => {
     });
     expect(response.created).toBe(true);
     expect(ConversationListQuerySchema.parse({})).toEqual({ page: 1, pageSize: 20 });
+    expect(ConversationListQuerySchema.parse({ status: 'archived', page: '2' })).toEqual({
+      page: 2,
+      pageSize: 20,
+      status: 'archived',
+    });
+    expect(ConversationListQuerySchema.safeParse({ status: 'deleted' }).success).toBe(false);
+    expect(
+      DeleteConversationResponseSchema.parse({
+        deleted: true,
+        conversationId: '22222222-2222-4222-8222-222222222222',
+        deletedTasks: 2,
+        deletedMessages: 4,
+        deletedEvents: 6,
+        deletedSeals: 1,
+      }).deleted,
+    ).toBe(true);
   });
 });

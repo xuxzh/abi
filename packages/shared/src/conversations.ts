@@ -46,8 +46,22 @@ export const RenameConversationRequestSchema = z
   .strict();
 export type RenameConversationRequest = z.infer<typeof RenameConversationRequestSchema>;
 
-export const ConversationListQuerySchema = PaginationQuerySchema;
+export const ConversationListQuerySchema = PaginationQuerySchema.extend({
+  status: ConversationStatusSchema.optional(),
+}).strict();
 export type ConversationListQuery = z.infer<typeof ConversationListQuerySchema>;
 
 export const ConversationListResponseSchema = paginatedResponseSchema(ConversationSummarySchema);
 export type ConversationListResponse = z.infer<typeof ConversationListResponseSchema>;
+
+export const DeleteConversationResponseSchema = z
+  .object({
+    deleted: z.literal(true),
+    conversationId: z.string().uuid(),
+    deletedTasks: z.number().int().min(0),
+    deletedMessages: z.number().int().min(0),
+    deletedEvents: z.number().int().min(0),
+    deletedSeals: z.number().int().min(0),
+  })
+  .strict();
+export type DeleteConversationResponse = z.infer<typeof DeleteConversationResponseSchema>;
