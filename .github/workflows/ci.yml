@@ -35,6 +35,8 @@ jobs:
           version: 12.18.0
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
+      - name: Deterministic AI evaluation (fake + local dual-protocol mock HTTP, no real secrets)
+        run: pnpm test:ai
       - name: Create hardened PostgreSQL test role
         env:
           PGHOST: 127.0.0.1
@@ -139,3 +141,7 @@ jobs:
           DEMO_RO_USER: abi_demo_ro
           DEMO_RO_PASSWORD: abi_demo_ro_e2e_password
         run: pnpm --filter @abi/e2e exec playwright test tests/m2-acceptance.spec.ts
+      - name: Full-stack Playwright E2E (M3 acceptance, local mock dual-protocol models, no real secrets)
+        env:
+          ABI_E2E_DB_URL: postgresql://abi_app:abi_app_e2e_password@127.0.0.1:5432/abi_e2e
+        run: pnpm --filter @abi/e2e exec playwright test tests/m3-acceptance.spec.ts

@@ -45,6 +45,7 @@ export function createModelProvider(
 ): Promise<ModelProviderSummary> {
   return fetchApiData('/api/v1/model-providers', ModelProviderSummarySchema, {
     method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(input),
   });
 }
@@ -55,6 +56,7 @@ export function updateModelProvider(
 ): Promise<ModelProviderSummary> {
   return fetchApiData(`/api/v1/model-providers/${id}`, ModelProviderSummarySchema, {
     method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(input),
   });
 }
@@ -68,6 +70,7 @@ export function testModelProviderConnection(
     TestModelProviderConnectionResponseSchema,
     {
       method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
     },
   );
@@ -112,6 +115,7 @@ export function createModel(
 ): Promise<ModelSummary> {
   return fetchApiData(`/api/v1/model-providers/${providerId}/models`, ModelSummarySchema, {
     method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(input),
   });
 }
@@ -119,6 +123,7 @@ export function createModel(
 export function updateModel(id: string, input: UpdateModelRequest): Promise<ModelSummary> {
   return fetchApiData(`/api/v1/models/${id}`, ModelSummarySchema, {
     method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(input),
   });
 }
@@ -161,6 +166,7 @@ export function updateDefaultModel(
 ): Promise<DefaultModelSettingResponse> {
   return fetchApiData('/api/v1/models/default', DefaultModelSettingResponseSchema, {
     method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ modelId, version }),
   });
 }
@@ -180,6 +186,7 @@ export function createModelRoleGrant(
 ): Promise<ResourceGrantItem> {
   return fetchApiData(`/api/v1/models/${modelId}/grants`, ResourceGrantItemSchema, {
     method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ roleId }),
   });
 }
@@ -194,6 +201,7 @@ export function revokeModelRoleGrant(
     ResourceGrantItemSchema,
     {
       method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ reason }),
     },
   );

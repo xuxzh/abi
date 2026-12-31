@@ -87,6 +87,7 @@ export async function createConversation(
 ): Promise<CreateConversationResponse> {
   return fetchApiData('/api/v1/conversations', CreateConversationResponseSchema, {
     method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(request),
     signal,
   });
@@ -101,6 +102,7 @@ export async function renameConversation(
     ConversationDetailSchema,
     {
       method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(request),
     },
   );
@@ -145,6 +147,7 @@ export async function submitTask(
     SubmitTaskResponseSchema,
     {
       method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(request),
       signal,
     },
@@ -247,6 +250,7 @@ export async function submitConversationTask(
     SubmitTaskResponseSchema,
     {
       method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(request),
       signal,
     },
