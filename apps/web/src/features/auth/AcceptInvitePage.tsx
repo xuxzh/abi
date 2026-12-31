@@ -20,6 +20,7 @@ import { acceptInvitation, previewInvitation } from '@/features/users/users-api'
 import { getActiveLocale } from '@/i18n';
 import { ApiClientError } from '@/lib/http';
 import { useAuthStore } from '@/stores/auth-store';
+import { broadcastAuthIdentityChanged } from '@/stores/auth-sync';
 
 export function AcceptInvitePage() {
   const { t } = useTranslation(['auth', 'common', 'users']);
@@ -92,6 +93,7 @@ export function AcceptInvitePage() {
       });
       // Atomically clears any prior user's cache and bumps sessionGeneration
       useAuthStore.getState().applyAuthSession(result, queryClient);
+      broadcastAuthIdentityChanged('login', result.user.id, result.sessionId);
       setPassword('');
       setConfirmPassword('');
       await navigate({ to: '/', replace: true });
