@@ -8,6 +8,8 @@ import type {
   CreateConversationResponse,
   DeleteConversationResponse,
   ModelCurrency,
+  ModelProviderProtocol,
+  ModelRecipient,
   RenameConversationRequest,
   TaskAction,
   TaskMessageItem,
@@ -95,13 +97,18 @@ interface ConversationTaskSummaryRow {
   id: string;
   client_request_id: string;
   action: TaskAction;
+  related_task_id: string | null;
   status: TaskStatus;
   reason_code: string | null;
   termination_category: TaskTerminationCategory | null;
   model_id: string | null;
+  provider_id: string | null;
   config_snapshot: {
-    displayName?: string;
+    providerId?: string;
     providerName?: string;
+    protocol?: ModelProviderProtocol;
+    providerConfigVersion?: number;
+    displayName?: string;
     currency?: ModelCurrency;
   } | null;
   model_calls_used: number;
@@ -678,10 +685,12 @@ export class ConversationsService {
          t.id,
          t.client_request_id,
          t.action,
+         t.related_task_id,
          t.status,
          t.reason_code,
          t.termination_category,
          t.model_id,
+         t.provider_id,
          t.config_snapshot,
          t.model_calls_used,
          t.last_error_code,
@@ -736,6 +745,7 @@ export class ConversationsService {
         id: row.id,
         clientRequestId: row.client_request_id,
         action: row.action,
+        relatedTaskId: row.related_task_id ?? null,
         status: row.status,
         reasonCode: row.reason_code,
         terminationCategory: row.termination_category,
@@ -763,10 +773,36 @@ export class ConversationsService {
       };
     });
 
+    const epochRows = (await this.db.query(
+      `SELECT context_start_task_id
+       FROM abi_agent_conversation
+       WHERE id = $1 AND owner_user_id = $2
+       LIMIT 1`,
+      [conversationId, auth.userId],
+    )) as Array<{ context_start_task_id: string | null }>;
+
+    const latestTaskRow = taskRows[taskRows.length - 1] ?? null;
+    const latestCfg = latestTaskRow?.config_snapshot;
+    const lastRecipient: ModelRecipient | null =
+      latestCfg?.providerId &&
+      latestCfg.providerName &&
+      latestCfg.protocol &&
+      typeof latestCfg.providerConfigVersion === 'number'
+        ? {
+            providerId: latestCfg.providerId,
+            providerName: latestCfg.providerName,
+            protocol: latestCfg.protocol,
+            providerConfigVersion: Number(latestCfg.providerConfigVersion),
+          }
+        : null;
+
     return {
       conversationId,
       messages,
       tasks,
+      lastModelId: latestTaskRow?.model_id ?? null,
+      lastRecipient,
+      contextStartTaskId: epochRows[0]?.context_start_task_id ?? null,
     };
   }
 

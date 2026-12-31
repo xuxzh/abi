@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ModelProviderProtocolSchema } from './models.js';
 
 export const TASK_STATUSES = [
   'accepted',
@@ -99,6 +100,36 @@ export const TASK_RATE_LIMIT_SCOPE = 'task_admission';
 
 const utf8Encoder = new TextEncoder();
 
+export const ModelRecipientSchema = z
+  .object({
+    providerId: z.string().uuid(),
+    providerName: z.string().min(1).max(128),
+    protocol: ModelProviderProtocolSchema,
+    providerConfigVersion: z.number().int().min(1),
+  })
+  .strict();
+export type ModelRecipient = z.infer<typeof ModelRecipientSchema>;
+
+export const ConfirmedRecipientSchema = z
+  .object({
+    providerId: z.string().uuid(),
+    protocol: ModelProviderProtocolSchema,
+    providerConfigVersion: z.number().int().min(1),
+  })
+  .strict();
+export type ConfirmedRecipient = z.infer<typeof ConfirmedRecipientSchema>;
+
+export function isSameModelRecipient(
+  a: Pick<ConfirmedRecipient, 'providerId' | 'protocol' | 'providerConfigVersion'>,
+  b: Pick<ConfirmedRecipient, 'providerId' | 'protocol' | 'providerConfigVersion'>,
+): boolean {
+  return (
+    a.providerId === b.providerId &&
+    a.protocol === b.protocol &&
+    a.providerConfigVersion === b.providerConfigVersion
+  );
+}
+
 export const SubmitTaskRequestSchema = z
   .object({
     clientRequestId: z.string().uuid(),
@@ -109,6 +140,7 @@ export const SubmitTaskRequestSchema = z
     modelId: z.string().uuid().nullable().optional(),
     skillId: z.string().min(1).max(64).nullable().optional(),
     historyMode: TaskHistoryModeSchema.optional(),
+    confirmedRecipient: ConfirmedRecipientSchema.nullable().optional(),
     relatedTaskId: z.string().uuid().nullable().optional(),
   })
   .strict()
@@ -182,6 +214,7 @@ export const TaskSummaryItemSchema = z
     id: z.string().uuid(),
     clientRequestId: z.string().uuid(),
     action: TaskActionSchema,
+    relatedTaskId: z.string().uuid().nullable().optional(),
     status: TaskStatusSchema,
     reasonCode: z.string().nullable(),
     terminationCategory: TaskTerminationCategorySchema.nullable(),
@@ -205,6 +238,9 @@ export const ConversationMessagesResponseSchema = z
     conversationId: z.string().uuid(),
     messages: z.array(TaskMessageItemSchema),
     tasks: z.array(TaskSummaryItemSchema),
+    lastModelId: z.string().uuid().nullable().optional(),
+    lastRecipient: ModelRecipientSchema.nullable().optional(),
+    contextStartTaskId: z.string().uuid().nullable().optional(),
   })
   .strict();
 export type ConversationMessagesResponse = z.infer<typeof ConversationMessagesResponseSchema>;
