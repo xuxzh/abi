@@ -2,6 +2,7 @@ import {
   CreateModelProviderRequestSchema,
   CreateModelRequestSchema,
   ModelListQuerySchema,
+  RunModelCapabilityProbeRequestSchema,
   TestModelProviderConnectionRequestSchema,
   UpdateModelProviderRequestSchema,
   UpdateModelRequestSchema,
@@ -13,6 +14,8 @@ import {
   type ModelProviderListResponse,
   type ModelProviderSummary,
   type ModelSummary,
+  type RunModelCapabilityProbeRequest,
+  type RunModelCapabilityProbeResponse,
   type TestModelProviderConnectionRequest,
   type TestModelProviderConnectionResponse,
   type UpdateModelProviderRequest,
@@ -35,6 +38,7 @@ import { ZodValidationPipe } from '../core/http/zod-validation.pipe.js';
 import { CurrentAuth, type AuthContext } from '../identity/auth-context.js';
 import { AuthGuard } from '../identity/auth.guard.js';
 import { PermissionGuard, RequirePermissions } from '../identity/permission.guard.js';
+import { ModelCapabilityProbeService } from './model-capability-probe.service.js';
 import { ModelProvidersService } from './model-providers.service.js';
 
 @Controller()
@@ -43,6 +47,8 @@ import { ModelProvidersService } from './model-providers.service.js';
 export class ModelProvidersController {
   constructor(
     @Inject(ModelProvidersService) private readonly service: ModelProvidersService,
+    @Inject(ModelCapabilityProbeService)
+    private readonly capabilityProbeService: ModelCapabilityProbeService,
   ) {}
 
   @Get('model-providers')
@@ -175,5 +181,16 @@ export class ModelProvidersController {
     @Param('id', new ParseUUIDPipe()) id: string,
   ): Promise<ModelSummary> {
     return this.service.archiveModel(auth.userId, id);
+  }
+
+  @Post('models/:id/probe')
+  @HttpCode(200)
+  probeModel(
+    @CurrentAuth() auth: AuthContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body(new ZodValidationPipe(RunModelCapabilityProbeRequestSchema))
+    body: RunModelCapabilityProbeRequest,
+  ): Promise<RunModelCapabilityProbeResponse> {
+    return this.capabilityProbeService.runProbe(auth.userId, id, body);
   }
 }

@@ -1,7 +1,7 @@
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { isIP } from 'node:net';
-import { ModelProviderBaseUrlSchema, normalizeProviderBaseUrl } from '@abi/shared';
+import { FORBIDDEN_MODEL_EXTRA_HEADERS, ModelProviderBaseUrlSchema, normalizeProviderBaseUrl } from '@abi/shared';
 import { BadRequestException, Inject, Injectable, Optional } from '@nestjs/common';
 import { APP_CONFIG, type AppConfig } from '../core/config/app-config.js';
 import {
@@ -40,6 +40,67 @@ export interface SafeOutboundResponse {
   readonly statusCode: number;
   readonly connectedAddress: string;
   readonly body: string;
+}
+
+export interface SafeFetchOptions {
+  readonly baseUrl: string;
+  readonly allowPrivateHttp: boolean;
+  readonly timeoutMs?: number;
+  readonly onUpstreamClose?: () => void;
+  readonly onConnected?: (remoteAddress: string) => void;
+}
+
+function headersInitToRecord(headersInit?: HeadersInit): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (!headersInit) return result;
+  if (headersInit instanceof Headers) {
+    headersInit.forEach((value, key) => {
+      result[key] = value;
+    });
+    return result;
+  }
+  if (Array.isArray(headersInit)) {
+    for (const [key, value] of headersInit) {
+      result[key] = value;
+    }
+    return result;
+  }
+  for (const [key, value] of Object.entries(headersInit)) {
+    if (typeof value === 'string') {
+      result[key] = value;
+    }
+  }
+  return result;
+}
+
+function requestBodyToBuffer(body: BodyInit | null | undefined): Buffer | null {
+  if (body === null || body === undefined) return null;
+  if (typeof body === 'string') return Buffer.from(body, 'utf8');
+  if (body instanceof Buffer) return body;
+  if (body instanceof Uint8Array) return Buffer.from(body.buffer, body.byteOffset, body.byteLength);
+  if (body instanceof ArrayBuffer) return Buffer.from(body);
+  throw new BadRequestException({
+    errorCode: 'VALIDATION_ERROR',
+    messageKey: 'modelProvider.invalidBaseUrl',
+  });
+}
+
+export function sanitizeOutboundExtraHeaders(
+  headers: Record<string, string>,
+): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const [rawKey, value] of Object.entries(headers)) {
+    const key = rawKey.trim();
+    if (!key) continue;
+    if (FORBIDDEN_MODEL_EXTRA_HEADERS.has(key.toLowerCase())) {
+      throw new BadRequestException({
+        errorCode: 'VALIDATION_ERROR',
+        messageKey: 'modelProvider.invalidExtraHeaders',
+      });
+    }
+    result[key] = value;
+  }
+  return result;
 }
 
 function parseIpv4Octets(ip: string): [number, number, number, number] | null {
@@ -422,6 +483,302 @@ export class ModelOutboundGuardService {
       }
       req.end();
     });
+  }
+
+  /**
+   * Returns a Web-standard `fetch` implementation bound strictly to a single validated
+   * provider base URL. Used directly by `@earendil-works/pi-ai` adapters so streaming
+   * chat and capability probes share the exact same SSRF, DNS-pinning, TLS, redirect,
+   * and private-HTTP enforcement as connection tests.
+   */
+  createSafeFetch(options: SafeFetchOptions): typeof globalThis.fetch {
+    const normalizedAllowedBase = normalizeProviderBaseUrl(options.baseUrl);
+    const allowedParsed = new URL(normalizedAllowedBase);
+    const allowedProtocol = allowedParsed.protocol;
+    const allowedHostname = allowedParsed.hostname.toLowerCase();
+    const allowedPort = allowedParsed.port
+      ? Number.parseInt(allowedParsed.port, 10)
+      : allowedProtocol === 'https:'
+        ? 443
+        : 80;
+    const allowedBasePath = allowedParsed.pathname.replace(/\/+$/, '');
+
+    return async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ): Promise<Response> => {
+      const target = await this.validateTarget({
+        baseUrl: options.baseUrl,
+        allowPrivateHttp: options.allowPrivateHttp,
+      });
+
+      const rawUrl =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+
+      let reqUrl: URL;
+      try {
+        reqUrl = new URL(rawUrl);
+      } catch {
+        throw new BadRequestException({
+          errorCode: 'VALIDATION_ERROR',
+          messageKey: 'modelProvider.invalidBaseUrl',
+        });
+      }
+
+      if (reqUrl.username !== '' || reqUrl.password !== '' || reqUrl.hash !== '') {
+        throw new BadRequestException({
+          errorCode: 'VALIDATION_ERROR',
+          messageKey: 'modelProvider.invalidBaseUrl',
+        });
+      }
+
+      const reqPort = reqUrl.port
+        ? Number.parseInt(reqUrl.port, 10)
+        : reqUrl.protocol === 'https:'
+          ? 443
+          : 80;
+      const reqPathname = reqUrl.pathname;
+      const pathWithinBase =
+        allowedBasePath === '' ||
+        reqPathname === allowedBasePath ||
+        reqPathname.startsWith(`${allowedBasePath}/`);
+
+      if (
+        reqUrl.protocol !== allowedProtocol ||
+        reqUrl.hostname.toLowerCase() !== allowedHostname ||
+        reqPort !== allowedPort ||
+        !pathWithinBase
+      ) {
+        throw new BadRequestException({
+          errorCode: 'VALIDATION_ERROR',
+          messageKey: 'modelProvider.hostBlocked',
+        });
+      }
+
+      const headers = headersInitToRecord(
+        init?.headers ?? (input instanceof Request ? input.headers : undefined),
+      );
+      const method = (
+        init?.method ?? (input instanceof Request ? input.method : 'GET')
+      ).toUpperCase();
+      const bodyBuffer = requestBodyToBuffer(init?.body);
+      const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+
+      const pinned = target.pinnedAddress;
+      const pinnedLookup = (
+        _hostname: string,
+        opts: { all?: boolean },
+        callback: (
+          err: NodeJS.ErrnoException | null,
+          address: string | Array<{ address: string; family: number }>,
+          family?: number,
+        ) => void,
+      ) => {
+        if (opts && opts.all) {
+          callback(null, [{ address: pinned.address, family: pinned.family }]);
+        } else {
+          callback(null, pinned.address, pinned.family);
+        }
+      };
+
+      const requestFn = target.protocol === 'https:' ? httpsRequest : httpRequest;
+      const requestPath = `${reqUrl.pathname}${reqUrl.search}`;
+
+      return new Promise<Response>((resolve, reject) => {
+        let settled = false;
+        let upstreamClosedNotified = false;
+        const notifyUpstreamClose = () => {
+          if (!upstreamClosedNotified) {
+            upstreamClosedNotified = true;
+            options.onUpstreamClose?.();
+          }
+        };
+
+        const req = requestFn(
+          {
+            protocol: target.protocol,
+            hostname: target.hostname,
+            port: target.port,
+            path: requestPath,
+            method,
+            headers,
+            timeout: options.timeoutMs ?? 30_000,
+            signal: signal ?? undefined,
+            ...(target.protocol === 'https:'
+              ? {
+                  rejectUnauthorized: true,
+                  servername: isIP(target.hostname) ? undefined : target.hostname,
+                }
+              : {}),
+            lookup: pinnedLookup as never,
+          },
+          (res) => {
+            const remoteAddress = res.socket?.remoteAddress ?? pinned.address;
+            const remoteClass = classifyOutboundIpAddress(remoteAddress);
+            if (
+              remoteClass === 'blocked' ||
+              (remoteClass === 'loopback' && this.config.nodeEnv === 'production') ||
+              (target.protocol === 'http:' && remoteClass === 'public')
+            ) {
+              res.destroy();
+              notifyUpstreamClose();
+              if (!settled) {
+                settled = true;
+                reject(
+                  new BadRequestException({
+                    errorCode: 'VALIDATION_ERROR',
+                    messageKey: 'modelProvider.hostBlocked',
+                  }),
+                );
+              }
+              return;
+            }
+
+            options.onConnected?.(remoteAddress);
+
+            const statusCode = res.statusCode ?? 0;
+            if (statusCode >= 300 && statusCode < 400) {
+              res.resume();
+              res.on('close', notifyUpstreamClose);
+              if (!settled) {
+                settled = true;
+                reject(
+                  new BadRequestException({
+                    errorCode: 'VALIDATION_ERROR',
+                    messageKey: 'modelProvider.redirectBlocked',
+                  }),
+                );
+              }
+              return;
+            }
+
+            const responseHeaders = new Headers();
+            for (const [key, value] of Object.entries(res.headers)) {
+              if (value === undefined) continue;
+              if (Array.isArray(value)) {
+                for (const item of value) {
+                  responseHeaders.append(key, item);
+                }
+              } else {
+                responseHeaders.set(key, value);
+              }
+            }
+
+            const bodyStream = new ReadableStream<Uint8Array>({
+              start(controller) {
+                let closed = false;
+                const closeOnce = () => {
+                  if (!closed) {
+                    closed = true;
+                    try {
+                      controller.close();
+                    } catch {
+                      // already closed or errored
+                    }
+                  }
+                };
+                const errorOnce = (err: unknown) => {
+                  if (!closed) {
+                    closed = true;
+                    try {
+                      controller.error(err);
+                    } catch {
+                      // already closed or errored
+                    }
+                  }
+                };
+
+                res.on('data', (chunk: Buffer) => {
+                  if (closed) return;
+                  try {
+                    controller.enqueue(
+                      new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength),
+                    );
+                  } catch {
+                    res.destroy();
+                  }
+                });
+                res.on('end', () => {
+                  notifyUpstreamClose();
+                  closeOnce();
+                });
+                res.on('close', () => {
+                  notifyUpstreamClose();
+                  closeOnce();
+                });
+                res.on('error', (err) => {
+                  notifyUpstreamClose();
+                  errorOnce(err);
+                });
+              },
+              cancel() {
+                res.destroy();
+                req.destroy();
+              },
+            });
+
+            if (!settled) {
+              settled = true;
+              const isNullBody = statusCode === 204 || statusCode === 205 || statusCode === 304;
+              resolve(
+                new Response(isNullBody ? null : bodyStream, {
+                  status: statusCode,
+                  statusText: res.statusMessage ?? '',
+                  headers: responseHeaders,
+                }),
+              );
+            }
+          },
+        );
+
+        req.on('timeout', () => {
+          req.destroy();
+          notifyUpstreamClose();
+          if (!settled) {
+            settled = true;
+            reject(
+              new BadRequestException({
+                errorCode: 'VALIDATION_ERROR',
+                messageKey: 'modelProvider.timeout',
+              }),
+            );
+          }
+        });
+
+        req.on('error', (error: NodeJS.ErrnoException) => {
+          notifyUpstreamClose();
+          if (settled) return;
+          settled = true;
+          if (signal?.aborted || error.name === 'AbortError' || error.code === 'ABORT_ERR') {
+            reject(error);
+            return;
+          }
+          const isTlsError =
+            typeof error.code === 'string' &&
+            (error.code.startsWith('ERR_TLS') ||
+              error.code === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' ||
+              error.code === 'DEPTH_ZERO_SELF_SIGNED_CERT' ||
+              error.code === 'SELF_SIGNED_CERT_IN_CHAIN' ||
+              error.code === 'CERT_HAS_EXPIRED' ||
+              error.code === 'ERR_SSL_WRONG_VERSION_NUMBER');
+          reject(
+            new BadRequestException({
+              errorCode: 'VALIDATION_ERROR',
+              messageKey: isTlsError ? 'modelProvider.tlsFailed' : 'modelProvider.connectionFailed',
+            }),
+          );
+        });
+
+        if (bodyBuffer && bodyBuffer.length > 0) {
+          req.write(bodyBuffer);
+        }
+        req.end();
+      });
+    };
   }
 }
 

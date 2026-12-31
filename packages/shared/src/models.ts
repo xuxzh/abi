@@ -407,3 +407,74 @@ export const ModelListQuerySchema = z
   })
   .strict();
 export type ModelListQuery = z.infer<typeof ModelListQuerySchema>;
+
+export const MODEL_PROBE_MAX_CALLS = 3;
+export const MODEL_PROBE_MAX_OUTPUT_TOKENS = 128;
+export const MODEL_PROBE_TIMEOUT_MS = 30_000;
+export const MODEL_PROBE_RATE_LIMIT_PER_MINUTE = 5;
+export const MODEL_PROBE_MAX_GLOBAL_CONCURRENCY = 2;
+
+export const RunModelCapabilityProbeRequestSchema = z
+  .object({
+    includeCancelCheck: z.boolean().optional().default(true),
+  })
+  .strict();
+export type RunModelCapabilityProbeRequest = z.infer<typeof RunModelCapabilityProbeRequestSchema>;
+
+export const ModelProbeItemResultSchema = z
+  .object({
+    status: ModelProbeStatusSchema,
+    durationMs: z.number().int().min(0),
+    errorCode: z.string().nullable(),
+  })
+  .strict();
+export type ModelProbeItemResult = z.infer<typeof ModelProbeItemResultSchema>;
+
+export const ModelProbeStreamingResultSchema = ModelProbeItemResultSchema.extend({
+  deltaCount: z.number().int().min(0),
+}).strict();
+export type ModelProbeStreamingResult = z.infer<typeof ModelProbeStreamingResultSchema>;
+
+export const ModelProbeUsageResultSchema = z
+  .object({
+    status: ModelProbeStatusSchema,
+    inputTokens: z.number().int().min(0).nullable(),
+    outputTokens: z.number().int().min(0).nullable(),
+    cacheReadTokens: z.number().int().min(0).nullable(),
+    cacheWriteTokens: z.number().int().min(0).nullable(),
+  })
+  .strict();
+export type ModelProbeUsageResult = z.infer<typeof ModelProbeUsageResultSchema>;
+
+export const ModelProbeCancelResultSchema = z
+  .object({
+    status: ModelProbeStatusSchema,
+    localStopped: z.boolean(),
+    upstreamStopped: z.boolean(),
+    durationMs: z.number().int().min(0),
+    errorCode: z.string().nullable(),
+  })
+  .strict();
+export type ModelProbeCancelResult = z.infer<typeof ModelProbeCancelResultSchema>;
+
+export const RunModelCapabilityProbeResponseSchema = z
+  .object({
+    probeId: z.string().uuid(),
+    modelId: z.string().uuid(),
+    providerId: z.string().uuid(),
+    providerConfigVersion: z.number().int().min(1),
+    modelConfigVersion: z.number().int().min(1),
+    probedAt: z.string(),
+    totalDurationMs: z.number().int().min(0),
+    callsExecuted: z.number().int().min(0).max(MODEL_PROBE_MAX_CALLS),
+    text: ModelProbeItemResultSchema,
+    streaming: ModelProbeStreamingResultSchema,
+    toolCalling: ModelProbeItemResultSchema,
+    usage: ModelProbeUsageResultSchema,
+    cancel: ModelProbeCancelResultSchema,
+    evidenceApplied: z.boolean(),
+    staleConfigChanged: z.boolean(),
+    chatReady: z.boolean(),
+  })
+  .strict();
+export type RunModelCapabilityProbeResponse = z.infer<typeof RunModelCapabilityProbeResponseSchema>;

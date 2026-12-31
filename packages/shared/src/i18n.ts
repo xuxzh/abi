@@ -233,6 +233,13 @@ export const SHARED_MESSAGES: Record<Locale, Record<string, string>> = {
     'model.providerArchived': '所属模型供应商已归档，不可恢复或新增模型',
     'model.invalidOutputLimit': '最大输出 Token 不能超过上下文窗口',
     'model.notChatReady': '模型尚未通过必要的文本与流式能力探测，不可用于问答',
+    'model.probeRateLimited': '能力探测过于频繁（每分钟上限 5 次），请稍后重试',
+    'model.probeConcurrencyLimited': '当前全局能力探测并发已达上限（2 次），请稍后重试',
+    'model.probeConfigChanged': '探测期间模型或供应商配置已变更，旧结果未应用',
+    'model.probeTimeout': '能力探测超过 30 秒整体时限',
+    'model.probeBudgetExceeded': '能力探测已达到单次调用上限（3 次）',
+    'model.probeProviderDisabled': '供应商已停用，无法执行能力探测',
+    'model.probeModelDisabled': '模型已停用，无法执行能力探测',
   },
   en: {
     'error.INTERNAL_ERROR': 'Internal server error',
@@ -401,6 +408,13 @@ export const SHARED_MESSAGES: Record<Locale, Record<string, string>> = {
     'model.providerArchived': 'Parent model provider is archived; cannot modify or create models',
     'model.invalidOutputLimit': 'maxOutputTokens must not exceed contextWindowTokens',
     'model.notChatReady': 'Model has not passed required text and streaming capability probes',
+    'model.probeRateLimited': 'Capability probe rate limit exceeded (max 5 per minute per admin)',
+    'model.probeConcurrencyLimited': 'Global capability probe concurrency limit reached (max 2)',
+    'model.probeConfigChanged': 'Model or provider configuration changed during probe; stale result was not applied',
+    'model.probeTimeout': 'Capability probe exceeded the 30-second overall timeout',
+    'model.probeBudgetExceeded': 'Capability probe reached the maximum call budget (3 calls)',
+    'model.probeProviderDisabled': 'Provider is disabled and cannot be probed',
+    'model.probeModelDisabled': 'Model is disabled and cannot be probed',
   },
 };
 
