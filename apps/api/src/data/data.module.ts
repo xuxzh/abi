@@ -7,6 +7,7 @@ import {
 } from './connection-security-guard.service.js';
 import { DataSourceSecretService } from './data-source-secret.service.js';
 import { DataSourcesController } from './data-sources.controller.js';
+import { DataSourcesService } from './data-sources.service.js';
 import { DIALECT_ADAPTERS } from './dialects/dialect-adapter.js';
 import {
   DRIVER_RESOLVER,
@@ -48,12 +49,14 @@ import { ExternalPoolManagerService } from './pool-manager/external-pool-manager
     { provide: DRIVER_RESOLVER, useValue: defaultDriverResolver },
     DialectRegistryService,
     ExternalPoolManagerService,
+    DataSourcesService,
   ],
   exports: [
     DataSourceSecretService,
     ConnectionSecurityGuardService,
     DialectRegistryService,
     ExternalPoolManagerService,
+    DataSourcesService,
     PostgresqlAdapter,
     MysqlAdapter,
     MssqlAdapter,

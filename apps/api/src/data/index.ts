@@ -34,6 +34,12 @@ export {
 export { DataModule } from './data.module.js';
 export { DataSourcesController } from './data-sources.controller.js';
 export {
+  DataSourceRateLimitException,
+  DataSourcesService,
+  mapDialectExecutionErrorToHttp,
+  type DeleteDataSourceResponse,
+} from './data-sources.service.js';
+export {
   DIALECT_ADAPTERS,
   type DialectAdapter,
   type DialectConnectionConfig,

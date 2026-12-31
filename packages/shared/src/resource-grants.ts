@@ -63,6 +63,7 @@ export const ResourceGrantListQuerySchema = z
     subjectType: ResourceSubjectTypeSchema.optional(),
     subjectId: z.string().uuid().optional(),
     resourceKind: ResourceKindSchema.optional(),
+    resourceId: z.string().trim().min(1).max(128).optional(),
     status: ResourceGrantStatusFilterSchema.default('active'),
     page: z.coerce.number().int().min(1).default(1),
     pageSize: z.coerce.number().int().min(1).max(200).default(50),

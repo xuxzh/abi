@@ -168,6 +168,10 @@ export class ResourceGrantsService {
       params.push(query.resourceKind);
       conditions.push(`rg.resource_kind = $${params.length}`);
     }
+    if (query.resourceId) {
+      params.push(query.resourceId);
+      conditions.push(`rg.resource_id = $${params.length}`);
+    }
     if (query.status === 'active') {
       conditions.push('rg.revoked_at IS NULL');
     } else if (query.status === 'revoked') {

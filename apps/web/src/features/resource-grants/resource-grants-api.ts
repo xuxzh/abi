@@ -36,6 +36,7 @@ export async function fetchResourceGrants(
   if (filters.subjectType) params.set('subjectType', filters.subjectType);
   if (filters.subjectId) params.set('subjectId', filters.subjectId);
   if (filters.resourceKind) params.set('resourceKind', filters.resourceKind);
+  if (filters.resourceId) params.set('resourceId', filters.resourceId);
   if (filters.status) params.set('status', filters.status);
   if (filters.page) params.set('page', String(filters.page));
   if (filters.pageSize) params.set('pageSize', String(filters.pageSize));
