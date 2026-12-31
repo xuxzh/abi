@@ -1,4 +1,4 @@
-import type { ModelCurrency, ModelProviderProtocol } from '@abi/shared';
+import type { CurrencyCostSummary, ModelCurrency, ModelProviderProtocol } from '@abi/shared';
 import { Inject, Injectable } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
 import { PlatformDatabaseService } from '../core/database/platform-database.service.js';
@@ -108,9 +108,91 @@ export function calculateEstimatedModelCost(input: {
 
   // Convert 1e-12 to 1e-8 (NUMERIC(18,8)) rounding half up.
   const rounded = (totalPico + 5_000n) / 10_000n;
-  const whole = rounded / 100_000_000n;
-  const frac = (rounded % 100_000_000n).toString().padStart(8, '0');
+  return formatScale8(rounded);
+}
+
+const SCALE_8 = 100_000_000n;
+
+function parseScale8(raw: string): bigint | null {
+  const trimmed = raw.trim();
+  if (!/^\d+(?:\.\d{1,8})?$/.test(trimmed)) return null;
+  const [whole = '0', frac = ''] = trimmed.split('.');
+  return BigInt(whole) * SCALE_8 + BigInt(frac.padEnd(8, '0'));
+}
+
+function formatScale8(value: bigint): string {
+  const whole = value / SCALE_8;
+  const frac = (value % SCALE_8).toString().padStart(8, '0');
   return `${whole}.${frac}`;
+}
+
+/**
+ * Sums exact decimal cost strings (up to 8 fractional digits) for a single currency.
+ * Returns null if the list is empty or if any entry has an unknown (null/invalid) cost.
+ */
+export function addExactDecimalCosts(costs: readonly (string | null)[]): string | null {
+  if (costs.length === 0) return null;
+  let total = 0n;
+  for (const cost of costs) {
+    if (cost === null) return null;
+    const parsed = parseScale8(cost);
+    if (parsed === null) return null;
+    total += parsed;
+  }
+  return formatScale8(total);
+}
+
+/**
+ * Aggregates model invocation costs per currency (CNY, USD separately; never FX-converted).
+ * Strictly distinguishes explicit zero, unknown, and partially known totals.
+ */
+export function summarizeModelCostsByCurrency(
+  records: readonly { readonly currency: ModelCurrency; readonly estimatedCost: string | null }[],
+): CurrencyCostSummary[] {
+  const order: ModelCurrency[] = ['CNY', 'USD'];
+  const buckets = new Map<
+    ModelCurrency,
+    { totalCalls: number; knownCostCalls: number; unknownCostCalls: number; knownSum: bigint }
+  >();
+
+  for (const record of records) {
+    let bucket = buckets.get(record.currency);
+    if (!bucket) {
+      bucket = { totalCalls: 0, knownCostCalls: 0, unknownCostCalls: 0, knownSum: 0n };
+      buckets.set(record.currency, bucket);
+    }
+    bucket.totalCalls += 1;
+    const parsed = record.estimatedCost !== null ? parseScale8(record.estimatedCost) : null;
+    if (parsed === null) {
+      bucket.unknownCostCalls += 1;
+    } else {
+      bucket.knownCostCalls += 1;
+      bucket.knownSum += parsed;
+    }
+  }
+
+  const summaries: CurrencyCostSummary[] = [];
+  for (const currency of order) {
+    const bucket = buckets.get(currency);
+    if (!bucket) continue;
+    const completeness =
+      bucket.knownCostCalls === 0
+        ? 'unknown'
+        : bucket.unknownCostCalls === 0
+          ? 'complete'
+          : 'partial';
+    const knownCost = bucket.knownCostCalls > 0 ? formatScale8(bucket.knownSum) : null;
+    summaries.push({
+      currency,
+      totalCalls: bucket.totalCalls,
+      knownCostCalls: bucket.knownCostCalls,
+      unknownCostCalls: bucket.unknownCostCalls,
+      completeness,
+      knownCost,
+      totalCost: completeness === 'complete' ? knownCost : null,
+    });
+  }
+  return summaries;
 }
 
 @Injectable()

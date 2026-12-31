@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { calculateEstimatedModelCost } from './model-usage.service.js';
+import {
+  addExactDecimalCosts,
+  calculateEstimatedModelCost,
+  summarizeModelCostsByCurrency,
+} from './model-usage.service.js';
 
 describe('calculateEstimatedModelCost', () => {
   it('returns null when usage is unavailable', () => {
@@ -69,5 +73,79 @@ describe('calculateEstimatedModelCost', () => {
         cacheWritePricePerMillion: '3.0',
       }),
     ).toBe('0.00490000');
+  });
+});
+
+describe('addExactDecimalCosts', () => {
+  it('sums exact 8-decimal strings without floating-point drift', () => {
+    expect(addExactDecimalCosts(['0.00000001', '0.00000002', '0.10000000'])).toBe('0.10000003');
+  });
+
+  it('returns null when empty or when any entry is null (unknown cost)', () => {
+    expect(addExactDecimalCosts([])).toBeNull();
+    expect(addExactDecimalCosts(['0.00100000', null])).toBeNull();
+    expect(addExactDecimalCosts([null])).toBeNull();
+  });
+
+  it('preserves explicit zero cost as 0.00000000', () => {
+    expect(addExactDecimalCosts(['0', '0.00000000'])).toBe('0.00000000');
+  });
+});
+
+describe('summarizeModelCostsByCurrency', () => {
+  it('separates CNY and USD and distinguishes complete, partial, unknown, and explicit zero', () => {
+    const summary = summarizeModelCostsByCurrency([
+      { currency: 'CNY', estimatedCost: '0.00125000' },
+      { currency: 'CNY', estimatedCost: '0.00275000' },
+      { currency: 'USD', estimatedCost: '0.00500000' },
+      { currency: 'USD', estimatedCost: null },
+    ]);
+
+    expect(summary).toEqual([
+      {
+        currency: 'CNY',
+        totalCalls: 2,
+        knownCostCalls: 2,
+        unknownCostCalls: 0,
+        completeness: 'complete',
+        knownCost: '0.00400000',
+        totalCost: '0.00400000',
+      },
+      {
+        currency: 'USD',
+        totalCalls: 2,
+        knownCostCalls: 1,
+        unknownCostCalls: 1,
+        completeness: 'partial',
+        knownCost: '0.00500000',
+        totalCost: null,
+      },
+    ]);
+
+    expect(
+      summarizeModelCostsByCurrency([
+        { currency: 'USD', estimatedCost: null },
+        { currency: 'CNY', estimatedCost: '0.00000000' },
+      ]),
+    ).toEqual([
+      {
+        currency: 'CNY',
+        totalCalls: 1,
+        knownCostCalls: 1,
+        unknownCostCalls: 0,
+        completeness: 'complete',
+        knownCost: '0.00000000',
+        totalCost: '0.00000000',
+      },
+      {
+        currency: 'USD',
+        totalCalls: 1,
+        knownCostCalls: 0,
+        unknownCostCalls: 1,
+        completeness: 'unknown',
+        knownCost: null,
+        totalCost: null,
+      },
+    ]);
   });
 });

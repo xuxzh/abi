@@ -128,6 +128,9 @@ describe('M3-11 Task-Level SSE Streaming & Continuous Re-Auth (real PG 18)', () 
   let streamHandler: (options?: { signal?: AbortSignal }) => {
     stream: ReturnType<typeof createAssistantMessageEventStream>;
     getLastHttpStatus: () => number | null;
+    getRetryAfterHeader: () => string | null;
+    isPreConnectFailure: () => boolean;
+    hasReceivedResponse: () => boolean;
   } = () => {
     const out = createAssistantMessageEventStream();
     const msg = makeAssistantMsg('default');
@@ -136,7 +139,13 @@ describe('M3-11 Task-Level SSE Streaming & Continuous Re-Auth (real PG 18)', () 
       out.push({ type: 'done', reason: 'stop', message: msg });
       out.end(msg);
     });
-    return { stream: out, getLastHttpStatus: () => 200 };
+    return {
+      stream: out,
+      getLastHttpStatus: () => 200,
+      getRetryAfterHeader: () => null,
+      isPreConnectFailure: () => false,
+      hasReceivedResponse: () => true,
+    };
   };
 
   function makeConfig(): AppConfig {
@@ -365,7 +374,13 @@ describe('M3-11 Task-Level SSE Streaming & Continuous Re-Auth (real PG 18)', () 
         out.push({ type: 'done', reason: 'stop', message: doneMsg });
         out.end(doneMsg);
       })();
-      return { stream: out, getLastHttpStatus: () => 200 };
+      return {
+      stream: out,
+      getLastHttpStatus: () => 200,
+      getRetryAfterHeader: () => null,
+      isPreConnectFailure: () => false,
+      hasReceivedResponse: () => true,
+    };
     };
 
     const receipt = await submitTask(user.token, convId, modelId, 'say hello');
@@ -488,7 +503,13 @@ describe('M3-11 Task-Level SSE Streaming & Continuous Re-Auth (real PG 18)', () 
         out.push({ type: 'done', reason: 'stop', message: doneMsg });
         out.end(doneMsg);
       })();
-      return { stream: out, getLastHttpStatus: () => 200 };
+      return {
+      stream: out,
+      getLastHttpStatus: () => 200,
+      getRetryAfterHeader: () => null,
+      isPreConnectFailure: () => false,
+      hasReceivedResponse: () => true,
+    };
     };
 
     const receipt = await submitTask(user.token, convId, modelId, 'long task');
@@ -566,7 +587,13 @@ describe('M3-11 Task-Level SSE Streaming & Continuous Re-Auth (real PG 18)', () 
         out.push({ type: 'done', reason: 'stop', message: doneMsg });
         out.end(doneMsg);
       })();
-      return { stream: out, getLastHttpStatus: () => 200 };
+      return {
+      stream: out,
+      getLastHttpStatus: () => 200,
+      getRetryAfterHeader: () => null,
+      isPreConnectFailure: () => false,
+      hasReceivedResponse: () => true,
+    };
     };
 
     const receipt = await submitTask(alice.token, convId, modelId, 'guarded');
@@ -652,7 +679,13 @@ describe('M3-11 Task-Level SSE Streaming & Continuous Re-Auth (real PG 18)', () 
         out.push({ type: 'done', reason: 'stop', message: doneMsg });
         out.end(doneMsg);
       })();
-      return { stream: out, getLastHttpStatus: () => 200 };
+      return {
+      stream: out,
+      getLastHttpStatus: () => 200,
+      getRetryAfterHeader: () => null,
+      isPreConnectFailure: () => false,
+      hasReceivedResponse: () => true,
+    };
     };
     const bobReceipt = await submitTask(bob.token, bobConvId, modelId, 'bob');
     const bobSse = await fetch(
