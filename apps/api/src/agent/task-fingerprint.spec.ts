@@ -108,5 +108,44 @@ describe('computeTaskRequestFingerprint', () => {
         relatedTaskId: TASK_1,
       }).hash,
     ).not.toBe(base.hash);
+
+    expect(
+      computeTaskRequestFingerprint({
+        clientRequestId: REQ_1,
+        content: 'hi',
+        modelId: MODEL_1,
+        confirmedRecipient: {
+          providerId: MODEL_2,
+          protocol: 'anthropic_messages',
+          providerConfigVersion: 1,
+        },
+      }).hash,
+    ).not.toBe(base.hash);
+  });
+
+  it('distinguishes recipient protocol and configVersion changes in confirmedRecipient', () => {
+    const v1 = computeTaskRequestFingerprint({
+      clientRequestId: REQ_1,
+      content: 'hi',
+      modelId: MODEL_1,
+      historyMode: 'include_history',
+      confirmedRecipient: {
+        providerId: MODEL_2,
+        protocol: 'openai_chat_completions',
+        providerConfigVersion: 1,
+      },
+    });
+    const v2 = computeTaskRequestFingerprint({
+      clientRequestId: REQ_1,
+      content: 'hi',
+      modelId: MODEL_1,
+      historyMode: 'include_history',
+      confirmedRecipient: {
+        providerId: MODEL_2,
+        protocol: 'openai_chat_completions',
+        providerConfigVersion: 2,
+      },
+    });
+    expect(v1.hash).not.toBe(v2.hash);
   });
 });

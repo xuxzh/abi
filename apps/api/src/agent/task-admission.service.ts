@@ -4,6 +4,8 @@ import {
   TASK_CANCEL_GRACE_MS,
   TASK_RATE_LIMIT_SCOPE,
   canTransitionTaskStatus,
+  isSameModelRecipient,
+  isTerminalTaskStatus,
   type CancelTaskResponse,
   type ModelCurrency,
   type ModelProviderProtocol,
@@ -25,6 +27,7 @@ import {
   Logger,
   NotFoundException,
   Optional,
+  ServiceUnavailableException,
   type OnModuleDestroy,
 } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
@@ -34,6 +37,8 @@ import type { MutationAuditMeta } from '../core/http/mutation-meta.js';
 import type { AuthContext } from '../identity/index.js';
 import { getNaturalMinuteWindow } from '../models/model-probe-rate-limiter.service.js';
 import { AuditWriteService } from '../system/audit/audit-write.service.js';
+import { ExecutionLockService } from './execution-lock.service.js';
+import { SkillCatalogService } from './skill-catalog.service.js';
 import { computeTaskRequestFingerprint } from './task-fingerprint.js';
 
 /** Transaction-scoped PG advisory lock key ('ABI3') serializing user/global active-task checks. */
@@ -53,6 +58,30 @@ interface ConversationLockRow {
   id: string;
   owner_user_id: string;
   status: 'active' | 'archived';
+  context_start_task_id: string | null;
+  context_start_at: Date | string | null;
+}
+
+interface LastTaskRow {
+  id: string;
+  model_id: string | null;
+  provider_id: string | null;
+  config_snapshot: {
+    providerId?: string;
+    providerName?: string;
+    protocol?: ModelProviderProtocol;
+    providerConfigVersion?: number;
+  } | null;
+}
+
+interface RelatedTaskValidationRow {
+  id: string;
+  conversation_id: string;
+  owner_user_id: string;
+  status: TaskStatus;
+  termination_category: TaskTerminationCategory | null;
+  user_content: string | null;
+  assistant_status: string | null;
 }
 
 interface TaskRow {
@@ -244,6 +273,8 @@ export class TaskAdmissionService implements OnModuleDestroy {
     @Inject(AuditWriteService) private readonly audit: AuditWriteService,
     @Inject(CLOCK) private readonly clock: Clock,
     @Optional() @Inject(TASK_DISPATCHER) private dispatcher?: TaskDispatcher,
+    @Optional() @Inject(ExecutionLockService) private readonly executionLock?: ExecutionLockService,
+    @Optional() @Inject(SkillCatalogService) private readonly skillCatalog?: SkillCatalogService,
   ) {}
 
   setDispatcherIfUnset(dispatcher: TaskDispatcher): void {
@@ -276,6 +307,13 @@ export class TaskAdmissionService implements OnModuleDestroy {
     input: SubmitTaskRequest,
     meta: MutationAuditMeta,
   ): Promise<SubmitTaskResponse> {
+    if (this.executionLock && !this.executionLock.isAccepting()) {
+      throw new ServiceUnavailableException({
+        errorCode: 'SERVICE_UNAVAILABLE',
+        messageKey: 'task.processUnavailable',
+      });
+    }
+
     const fingerprint = computeTaskRequestFingerprint(input);
     const now = this.clock.now();
 
@@ -284,7 +322,7 @@ export class TaskAdmissionService implements OnModuleDestroy {
       result = await this.db.runInTransaction(async (manager) => {
         // 1. Lock the conversation row first (fixed lock order prevents deadlocks).
         const convRows = (await manager.query(
-          `SELECT id, owner_user_id, status
+          `SELECT id, owner_user_id, status, context_start_task_id, context_start_at
            FROM abi_agent_conversation
            WHERE id = $1
            FOR UPDATE`,
@@ -358,7 +396,7 @@ export class TaskAdmissionService implements OnModuleDestroy {
           });
         }
 
-        // 3. New request checks only: conversation must be active, model must be authorized & ready.
+        // 3. New request checks only: conversation must be active, related task must be valid, model must be authorized & ready.
         if (conv.status !== 'active') {
           throw new ConflictException({
             errorCode: 'CONFLICT',
@@ -366,10 +404,106 @@ export class TaskAdmissionService implements OnModuleDestroy {
           });
         }
 
+        const effectiveAction: TaskAction = input.action ?? 'send';
+        let relatedUserContent: string | null = null;
+
+        if (effectiveAction === 'send' && input.relatedTaskId) {
+          throw new BadRequestException({
+            errorCode: 'VALIDATION_ERROR',
+            messageKey: 'task.relatedTaskUnexpected',
+          });
+        }
+
+        if (effectiveAction === 'regenerate' || effectiveAction === 'continue') {
+          if (!input.relatedTaskId) {
+            throw new BadRequestException({
+              errorCode: 'VALIDATION_ERROR',
+              messageKey: 'task.relatedTaskRequired',
+            });
+          }
+
+          const relatedRows = (await manager.query(
+            `SELECT
+               t.id,
+               t.conversation_id,
+               t.owner_user_id,
+               t.status,
+               t.termination_category,
+               u.content AS user_content,
+               a.status AS assistant_status
+             FROM abi_agent_task t
+             LEFT JOIN abi_agent_message u ON u.task_id = t.id AND u.role = 'user'
+             LEFT JOIN abi_agent_message a ON a.task_id = t.id AND a.role = 'assistant'
+             WHERE t.id = $1
+             LIMIT 1`,
+            [input.relatedTaskId],
+          )) as RelatedTaskValidationRow[];
+
+          const related = relatedRows[0];
+          if (!related) {
+            throw new NotFoundException({
+              errorCode: 'NOT_FOUND',
+              messageKey: 'task.relatedTaskNotFound',
+            });
+          }
+          if (related.owner_user_id !== auth.userId) {
+            throw new CrossUserDeniedError(conversationId, 'task.submit');
+          }
+          if (related.conversation_id !== conversationId) {
+            throw new ConflictException({
+              errorCode: 'CONFLICT',
+              messageKey: 'task.relatedTaskCrossConversation',
+            });
+          }
+          if (!isTerminalTaskStatus(related.status)) {
+            throw new ConflictException({
+              errorCode: 'CONFLICT',
+              messageKey: 'task.relatedTaskNotTerminal',
+            });
+          }
+
+          if (effectiveAction === 'regenerate') {
+            if (typeof related.user_content !== 'string' || related.user_content.trim().length === 0) {
+              throw new ConflictException({
+                errorCode: 'CONFLICT',
+                messageKey: 'task.relatedUserMessageMissing',
+              });
+            }
+            relatedUserContent = related.user_content;
+          } else {
+            if (
+              related.termination_category === 'security' ||
+              related.assistant_status === 'hidden'
+            ) {
+              throw new ConflictException({
+                errorCode: 'CONFLICT',
+                messageKey: 'task.continueForbiddenSecurity',
+              });
+            }
+            if (related.status === 'succeeded') {
+              throw new ConflictException({
+                errorCode: 'CONFLICT',
+                messageKey: 'task.relatedTaskNotContinuable',
+              });
+            }
+          }
+        }
+
+        const lastTaskRows = (await manager.query(
+          `SELECT id, model_id, provider_id, config_snapshot
+           FROM abi_agent_task
+           WHERE conversation_id = $1
+           ORDER BY accepted_at DESC, id DESC
+           LIMIT 1`,
+          [conversationId],
+        )) as LastTaskRow[];
+        const lastTask = lastTaskRows[0] ?? null;
+
         const resolvedModel = await this.resolveAuthorizedModel(
           manager,
           auth.userId,
           input.modelId,
+          lastTask?.model_id ?? null,
         );
 
         const budgets = await loadExecutionBudgets(manager);
@@ -383,6 +517,53 @@ export class TaskAdmissionService implements OnModuleDestroy {
               messageKey: 'task.inputTooLarge',
             }),
           );
+        }
+
+        const resolvedSkill = this.skillCatalog
+          ? this.skillCatalog.resolveSkillForAdmission({
+              content: input.content,
+              explicitSkillId: input.skillId,
+            })
+          : { pinned: null, effectiveContent: input.content };
+
+        const resolvedRecipient = {
+          providerId: resolvedModel.provider_id,
+          protocol: resolvedModel.provider_protocol,
+          providerConfigVersion: Number(resolvedModel.provider_config_version),
+        };
+
+        if (
+          input.confirmedRecipient &&
+          !isSameModelRecipient(input.confirmedRecipient, resolvedRecipient)
+        ) {
+          throw new ConflictException({
+            errorCode: 'CONFLICT',
+            messageKey: 'task.recipientChanged',
+          });
+        }
+
+        const lastCfg = lastTask?.config_snapshot;
+        if (
+          lastCfg?.providerId &&
+          lastCfg.protocol &&
+          typeof lastCfg.providerConfigVersion === 'number'
+        ) {
+          const lastRecipient = {
+            providerId: lastCfg.providerId,
+            protocol: lastCfg.protocol,
+            providerConfigVersion: Number(lastCfg.providerConfigVersion),
+          };
+          if (!isSameModelRecipient(lastRecipient, resolvedRecipient)) {
+            const hasHistoryChoice =
+              input.historyMode === 'include_history' ||
+              input.historyMode === 'current_turn_only';
+            if (!input.confirmedRecipient || !hasHistoryChoice) {
+              throw new ConflictException({
+                errorCode: 'CONFLICT',
+                messageKey: 'task.crossProviderConfirmationRequired',
+              });
+            }
+          }
         }
 
         // 4. Serialize cross-conversation active-task quota checks with a transaction-scoped advisory lock.
@@ -484,7 +665,6 @@ export class TaskAdmissionService implements OnModuleDestroy {
         }
 
         // 6. Freeze input & configuration snapshots and write task + user message + event atomically.
-        const effectiveAction: TaskAction = input.action ?? 'send';
         const effectiveMaxOutputTokens = Math.min(
           resolvedModel.max_output_tokens,
           budgets.maxOutputTokens,
@@ -502,12 +682,17 @@ export class TaskAdmissionService implements OnModuleDestroy {
           action: effectiveAction,
           explicitAction: input.action ?? null,
           content: input.content,
+          relatedUserContent,
+          effectiveContent: resolvedSkill.effectiveContent,
           modelIdSpecified: Object.prototype.hasOwnProperty.call(input, 'modelId'),
           explicitModelId: input.modelId ?? null,
           skillIdSpecified: Object.prototype.hasOwnProperty.call(input, 'skillId'),
           explicitSkillId: input.skillId ?? null,
           historyMode: input.historyMode ?? null,
+          confirmedRecipient: input.confirmedRecipient ?? null,
           relatedTaskId: input.relatedTaskId ?? null,
+          contextStartTaskId: conv.context_start_task_id,
+          contextStartAt: conv.context_start_at ? toIsoString(conv.context_start_at) : null,
         };
 
         const configSnapshot = {
@@ -526,6 +711,7 @@ export class TaskAdmissionService implements OnModuleDestroy {
           outputPricePerMillion: resolvedModel.output_price_per_million,
           cacheReadPricePerMillion: resolvedModel.cache_read_price_per_million,
           cacheWritePricePerMillion: resolvedModel.cache_write_price_per_million,
+          skill: resolvedSkill.pinned,
           budgets: {
             maxModelCalls: budgets.maxModelCallsPerTask,
             maxModelRetries: budgets.maxModelRetriesPerStep,
@@ -553,6 +739,7 @@ export class TaskAdmissionService implements OnModuleDestroy {
              model_id,
              provider_id,
              skill_id,
+             skill_version,
              input_snapshot,
              config_snapshot,
              next_event_seq,
@@ -561,7 +748,7 @@ export class TaskAdmissionService implements OnModuleDestroy {
              updated_at
            )
            VALUES (
-             $1, $2, $3, $4, $5, $6, $7, 'accepted', $8, $9, $10, $11::jsonb, $12::jsonb, 2, $13, $13, $13
+             $1, $2, $3, $4, $5, $6, $7, 'accepted', $8, $9, $10, $11, $12::jsonb, $13::jsonb, 2, $14, $14, $14
            )
            RETURNING
              id,
@@ -587,7 +774,8 @@ export class TaskAdmissionService implements OnModuleDestroy {
             input.relatedTaskId ?? null,
             resolvedModel.id,
             resolvedModel.provider_id,
-            input.skillId ?? null,
+            resolvedSkill.pinned?.id ?? null,
+            resolvedSkill.pinned?.version ?? null,
             JSON.stringify(inputSnapshot),
             JSON.stringify(configSnapshot),
             now.toISOString(),
@@ -640,6 +828,7 @@ export class TaskAdmissionService implements OnModuleDestroy {
               conversationId,
               clientRequestId: task.client_request_id,
               action: effectiveAction,
+              relatedTaskId: input.relatedTaskId ?? null,
               userMessageId,
               acceptedAt: toIsoString(task.accepted_at),
             }),
@@ -649,9 +838,18 @@ export class TaskAdmissionService implements OnModuleDestroy {
 
         await manager.query(
           `UPDATE abi_agent_conversation
-           SET last_activity_at = $1, updated_at = $1
+           SET last_activity_at = $1,
+               updated_at = $1,
+               context_start_task_id = CASE WHEN $3::boolean THEN $4::uuid ELSE context_start_task_id END,
+               context_start_at = CASE WHEN $3::boolean THEN $5::timestamptz ELSE context_start_at END
            WHERE id = $2`,
-          [now.toISOString(), conversationId],
+          [
+            now.toISOString(),
+            conversationId,
+            input.historyMode === 'current_turn_only',
+            task.id,
+            toIsoString(task.accepted_at),
+          ],
         );
 
         return {
@@ -1428,6 +1626,7 @@ export class TaskAdmissionService implements OnModuleDestroy {
     manager: EntityManager,
     userId: string,
     explicitModelId: string | null | undefined,
+    conversationLastModelId: string | null,
   ): Promise<AuthorizedModelRow> {
     const baseSql = `
       SELECT
@@ -1478,7 +1677,23 @@ export class TaskAdmissionService implements OnModuleDestroy {
       return rows[0];
     }
 
-    // No explicit model selected: check instance default, then single-candidate fallback.
+    // No explicit model selected: prefer conversation's last model. If it is no longer
+    // available, require explicit reconfirmation instead of silently switching providers (ADR 0004 Q15).
+    if (conversationLastModelId) {
+      const lastRows = (await manager.query(`${baseSql} AND m.id = $2 LIMIT 1`, [
+        userId,
+        conversationLastModelId,
+      ])) as AuthorizedModelRow[];
+      if (!lastRows[0]) {
+        throw new ConflictException({
+          errorCode: 'CONFLICT',
+          messageKey: 'task.modelReconfirmationRequired',
+        });
+      }
+      return lastRows[0];
+    }
+
+    // No explicit or conversation-level model: check instance default, then single-candidate fallback.
     const available = (await manager.query(
       `${baseSql} ORDER BY m.display_name ASC, m.created_at DESC`,
       [userId],

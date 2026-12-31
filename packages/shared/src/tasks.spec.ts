@@ -139,7 +139,8 @@ describe('tasks shared contract', () => {
         {
           id: UUID_3,
           clientRequestId: UUID_2,
-          action: 'send',
+          action: 'regenerate',
+          relatedTaskId: UUID_1,
           status: 'succeeded',
           reasonCode: null,
           terminationCategory: 'normal',
@@ -165,6 +166,7 @@ describe('tasks shared contract', () => {
         },
       ],
     });
+    expect(parsed.tasks[0]?.relatedTaskId).toBe(UUID_1);
     expect(parsed.tasks[0]?.usage.usageAvailable).toBe(false);
     expect(parsed.tasks[0]?.usage.inputTokens).toBeNull();
     expect(parsed.tasks[0]?.usage.outputTokens).toBeNull();
