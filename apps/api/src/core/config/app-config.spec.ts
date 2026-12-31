@@ -80,7 +80,7 @@ describe('app-config', () => {
     expect(() => loadDatabaseConfig({})).toThrowError(/platform database configuration/);
   });
 
-  it('rejects external platform database hosts in production', () => {
+  it('rejects external platform database hosts and query overrides in production', () => {
     expect(() =>
       loadAppConfig(
         baseEnv({
@@ -89,6 +89,22 @@ describe('app-config', () => {
         }),
       ),
     ).toThrowError(/embedded PostgreSQL instance/);
+    expect(() =>
+      loadAppConfig(
+        baseEnv({
+          NODE_ENV: 'production',
+          PLATFORM_DB_URL: 'postgresql://abi_app:pw@postgres:5432/abi?host=db.external.example.com',
+        }),
+      ),
+    ).toThrowError(/query parameter/);
+    expect(() =>
+      loadAppConfig(
+        baseEnv({
+          NODE_ENV: 'production',
+          PLATFORM_DB_URL: 'postgresql://abi_app:pw@postgres:5432/abi?hostaddr=10.0.0.1',
+        }),
+      ),
+    ).toThrowError(/query parameter/);
     expect(() =>
       loadAppConfig(
         baseEnv({
@@ -107,6 +123,11 @@ describe('app-config', () => {
         PLATFORM_DB_URL: 'postgresql://abi_app:pw@10.0.0.5:5432/abi',
       }),
     ).toThrowError(/embedded PostgreSQL instance/);
+  });
+
+  it('ignores empty POSTGRES_PASSWORD when PLATFORM_DB_URL is provided', () => {
+    const config = loadAppConfig(baseEnv({ POSTGRES_PASSWORD: '' }));
+    expect(new URL(config.platformDbUrl).hostname).toBe('127.0.0.1');
   });
 
   it('rejects empty or missing *_FILE secrets, invalid POSTGRES_PORT, and invalid MODEL_CONFIGURED', () => {

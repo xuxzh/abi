@@ -75,6 +75,11 @@ describe('migration-runner file checks', () => {
       const status = await getMigrationStatus(pool, dir);
       expect(status.mismatches).toEqual([{ version: '0001', reason: 'missing_on_disk' }]);
 
+      writeFileSync(join(dir, '00001_init.sql'), 'SELECT 1;');
+      const paddedStatus = await getMigrationStatus(pool, dir);
+      expect(paddedStatus.pending).toEqual([]);
+      expect(paddedStatus.mismatches).toEqual([{ version: '0001', reason: 'checksum_mismatch' }]);
+
       await expect(
         applyMigrations(pool, dir, { lockWaitMs: 200, pollIntervalMs: 30 }),
       ).rejects.toBeInstanceOf(MigrationLockTimeoutError);

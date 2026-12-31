@@ -33,6 +33,22 @@ export default tseslint.config(
     },
   },
   {
+    files: ['apps/api/src/core/{config,database}/**/*.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['../http/*', '**/core/http/*'],
+              message: 'core/config and core/database must not depend on core/http; extract shared helpers to core/security.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     files: ['**/*.{js,mjs,cjs}'],
     languageOptions: {
       globals: {

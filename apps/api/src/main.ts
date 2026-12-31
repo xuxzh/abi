@@ -3,8 +3,8 @@ import { RequestMethod } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module.js';
 import { APP_CONFIG, type AppConfig } from './core/config/app-config.js';
-import { redactSensitiveText } from './core/http/api-exception.filter.js';
 import { requestContextMiddleware } from './core/http/request-context.middleware.js';
+import { redactSensitiveText } from './core/security/redact.js';
 
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create(AppModule);

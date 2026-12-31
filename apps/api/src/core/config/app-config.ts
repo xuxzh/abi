@@ -61,6 +61,8 @@ const BooleanFlagSchema = z
   }, z.boolean())
   .default(false);
 
+const NodeEnvSchema = z.enum(['development', 'test', 'production']).default('development');
+const PortSchema = z.coerce.number().int().min(1).max(65535);
 const PoolMaxSchema = z.coerce.number().int().min(1).max(100).default(10);
 
 function validateProductionBuiltinDbHost(
@@ -69,6 +71,12 @@ function validateProductionBuiltinDbHost(
 ): string | undefined {
   if (nodeEnv !== 'production') return undefined;
   const parsed = new URL(dbUrl);
+  for (const key of parsed.searchParams.keys()) {
+    const lower = key.toLowerCase();
+    if (lower === 'host' || lower === 'hostaddr') {
+      return `production platform database URL must not set "${key}" query parameter`;
+    }
+  }
   if (!BUILTIN_PRODUCTION_DB_HOSTS.has(parsed.hostname.toLowerCase())) {
     return 'production platform database must use the embedded PostgreSQL instance';
   }
@@ -77,8 +85,8 @@ function validateProductionBuiltinDbHost(
 
 const RawConfigSchema = z
   .object({
-    NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
-    PORT: z.coerce.number().int().min(1).max(65535).default(3400),
+    NODE_ENV: NodeEnvSchema,
+    PORT: PortSchema.default(3400),
     HOST: z.string().min(1).default('127.0.0.1'),
     PLATFORM_DB_URL: PostgresUrlSchema,
     PLATFORM_DB_POOL_MAX: PoolMaxSchema,
@@ -118,14 +126,11 @@ export const APP_CONFIG = Symbol('APP_CONFIG');
 function parsePostgresPort(raw: string | undefined): string {
   const trimmed = raw?.trim();
   if (!trimmed) return '5432';
-  if (!/^\d+$/.test(trimmed)) {
+  const parsed = /^\d+$/.test(trimmed) ? PortSchema.safeParse(trimmed) : { success: false as const };
+  if (!parsed.success) {
     throw new Error('Invalid platform database configuration: POSTGRES_PORT must be an integer between 1 and 65535');
   }
-  const num = Number(trimmed);
-  if (num < 1 || num > 65535) {
-    throw new Error('Invalid platform database configuration: POSTGRES_PORT must be an integer between 1 and 65535');
-  }
-  return String(num);
+  return String(parsed.data);
 }
 
 function resolvePlatformDbUrl(env: NodeJS.ProcessEnv): string | undefined {
@@ -133,7 +138,7 @@ function resolvePlatformDbUrl(env: NodeJS.ProcessEnv): string | undefined {
   const db = env.POSTGRES_DB?.trim();
   const user = env.POSTGRES_USER?.trim();
   const hasPasswordInput =
-    Boolean(env.POSTGRES_PASSWORD_FILE?.trim()) || env.POSTGRES_PASSWORD !== undefined;
+    Boolean(env.POSTGRES_PASSWORD_FILE?.trim()) || Boolean(env.POSTGRES_PASSWORD?.trim());
   const hasAnyDiscrete = Boolean(host || db || user || env.POSTGRES_PORT?.trim() || hasPasswordInput);
 
   if (hasAnyDiscrete) {
@@ -196,10 +201,7 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
 export function loadDatabaseConfig(env: NodeJS.ProcessEnv = process.env): {
   readonly platformDbUrl: string;
 } {
-  const nodeEnvResult = z
-    .enum(['development', 'test', 'production'])
-    .default('development')
-    .safeParse(env.NODE_ENV);
+  const nodeEnvResult = NodeEnvSchema.safeParse(env.NODE_ENV);
   if (!nodeEnvResult.success) {
     throw new Error('Invalid platform database configuration: NODE_ENV is invalid');
   }

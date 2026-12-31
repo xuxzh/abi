@@ -1,12 +1,10 @@
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import {
-  POSTGRES_PLATFORM_MAJOR_VERSION,
-  isExpectedPostgresPlatformMajor,
-  parsePostgresMajorVersion,
-} from '@abi/shared';
 import type pg from 'pg';
+import { assertExpectedPostgresMajor } from './postgres-version.js';
+
+export { assertExpectedPostgresMajor };
 
 export const ABI_MIGRATION_ADVISORY_LOCK_KEY = 0x41424901;
 const MIGRATION_FILE_PATTERN = /^(\d{4,})_([a-z0-9_]+)\.sql$/;
@@ -57,6 +55,10 @@ export function computeMigrationChecksum(sql: string): string {
   return createHash('sha256').update(normalized, 'utf8').digest('hex');
 }
 
+function normalizeMigrationVersion(version: string): string {
+  return BigInt(version).toString();
+}
+
 export function loadMigrationFiles(migrationsDir: string): MigrationFile[] {
   const entries = readdirSync(migrationsDir)
     .filter((entry) => entry.endsWith('.sql'))
@@ -73,7 +75,7 @@ export function loadMigrationFiles(migrationsDir: string): MigrationFile[] {
       );
     }
     const version = match[1];
-    const normalizedVersion = BigInt(version).toString();
+    const normalizedVersion = normalizeMigrationVersion(version);
     const name = match[2];
     if (seenVersions.has(normalizedVersion)) {
       throw new MigrationIntegrityError(`Duplicate migration version "${version}"`);
@@ -90,20 +92,6 @@ export function loadMigrationFiles(migrationsDir: string): MigrationFile[] {
   }
 
   return files;
-}
-
-export async function assertExpectedPostgresMajor(
-  client: Pick<pg.PoolClient, 'query'>,
-): Promise<number> {
-  const result = await client.query<{ server_version: string }>('SHOW server_version');
-  const version = result.rows[0]?.server_version ?? '';
-  const major = parsePostgresMajorVersion(version);
-  if (!isExpectedPostgresPlatformMajor(version)) {
-    throw new MigrationIntegrityError(
-      `Unsupported platform database version "${version || 'unknown'}"; PostgreSQL ${POSTGRES_PLATFORM_MAJOR_VERSION} is required`,
-    );
-  }
-  return major ?? POSTGRES_PLATFORM_MAJOR_VERSION;
 }
 
 async function ensureLedger(client: pg.PoolClient): Promise<void> {
@@ -142,12 +130,12 @@ async function readApplied(client: pg.PoolClient): Promise<AppliedMigration[]> {
 }
 
 function diffMigrations(files: MigrationFile[], applied: AppliedMigration[]): MigrationStatusReport {
-  const fileMap = new Map(files.map((file) => [file.version, file]));
-  const appliedMap = new Map(applied.map((row) => [row.version, row]));
+  const fileMap = new Map(files.map((file) => [normalizeMigrationVersion(file.version), file]));
+  const appliedMap = new Map(applied.map((row) => [normalizeMigrationVersion(row.version), row]));
   const mismatches: MigrationStatusReport['mismatches'] = [];
 
   for (const row of applied) {
-    const file = fileMap.get(row.version);
+    const file = fileMap.get(normalizeMigrationVersion(row.version));
     if (!file) {
       mismatches.push({ version: row.version, reason: 'missing_on_disk' });
     } else if (file.checksum !== row.checksum) {
@@ -156,7 +144,7 @@ function diffMigrations(files: MigrationFile[], applied: AppliedMigration[]): Mi
   }
 
   const pending = files
-    .filter((file) => !appliedMap.has(file.version))
+    .filter((file) => !appliedMap.has(normalizeMigrationVersion(file.version)))
     .map(({ version, name, filename }) => ({ version, name, filename }));
 
   return { applied, pending, mismatches };

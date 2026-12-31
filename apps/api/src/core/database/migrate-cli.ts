@@ -2,7 +2,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { loadDatabaseConfig } from '../config/app-config.js';
-import { redactSensitiveText } from '../http/api-exception.filter.js';
+import { redactSensitiveText } from '../security/redact.js';
 import { applyMigrations, getMigrationStatus } from './migration-runner.js';
 
 const { Pool } = pg;

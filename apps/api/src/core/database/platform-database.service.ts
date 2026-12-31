@@ -1,9 +1,8 @@
 import 'reflect-metadata';
 import { Inject, Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
-import { isExpectedPostgresPlatformMajor, parsePostgresMajorVersion } from '@abi/shared';
 import pg from 'pg';
 import { APP_CONFIG, type AppConfig } from '../config/app-config.js';
-import { assertExpectedPostgresMajor } from './migration-runner.js';
+import { assertExpectedPostgresMajor, inspectPostgresMajor } from './postgres-version.js';
 
 const { Pool } = pg;
 
@@ -25,12 +24,7 @@ export class PlatformDatabaseService implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleInit(): Promise<void> {
-    const client = await this.pool.connect();
-    try {
-      await assertExpectedPostgresMajor(client);
-    } finally {
-      client.release();
-    }
+    await assertExpectedPostgresMajor(this.pool);
   }
 
   async onModuleDestroy(): Promise<void> {
@@ -39,12 +33,10 @@ export class PlatformDatabaseService implements OnModuleInit, OnModuleDestroy {
 
   async ping(): Promise<DatabasePingResult> {
     try {
-      const result = await this.pool.query<{ server_version: string }>('SHOW server_version');
-      const version = result.rows[0]?.server_version ?? '';
-      const majorVersion = parsePostgresMajorVersion(version);
+      const info = await inspectPostgresMajor(this.pool);
       return {
-        ok: isExpectedPostgresPlatformMajor(version),
-        majorVersion,
+        ok: info.ok,
+        majorVersion: info.majorVersion,
       };
     } catch {
       return { ok: false, majorVersion: null };

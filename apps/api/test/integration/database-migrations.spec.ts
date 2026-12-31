@@ -24,25 +24,39 @@ const DB_URL: string = TEST_DB_URL;
 const API_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const MIGRATIONS_DIR = resolve(API_ROOT, 'src/core/database/migrations');
 
-function runMigrateCli(args: string[]): Promise<{ code: number | null; stderr: string }> {
+function runMigrateCli(
+  args: string[],
+): Promise<{ code: number | null; stdout: string; stderr: string }> {
   const distCli = resolve(API_ROOT, 'dist/core/database/migrate-cli.js');
   const command = existsSync(distCli) ? process.execPath : 'pnpm';
   const cmdArgs = existsSync(distCli)
     ? [distCli, ...args]
     : ['exec', 'tsx', 'src/core/database/migrate-cli.ts', ...args];
 
+  const childEnv: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: 'test', PLATFORM_DB_URL: DB_URL };
+  delete childEnv.POSTGRES_HOST;
+  delete childEnv.POSTGRES_PORT;
+  delete childEnv.POSTGRES_DB;
+  delete childEnv.POSTGRES_USER;
+  delete childEnv.POSTGRES_PASSWORD;
+  delete childEnv.POSTGRES_PASSWORD_FILE;
+
   return new Promise((resolvePromise, reject) => {
     const child = spawn(command, cmdArgs, {
       cwd: API_ROOT,
-      env: { ...process.env, NODE_ENV: 'test', PLATFORM_DB_URL: DB_URL },
+      env: childEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
+    let stdout = '';
     let stderr = '';
+    child.stdout.on('data', (chunk: Buffer) => {
+      stdout += chunk.toString('utf8');
+    });
     child.stderr.on('data', (chunk: Buffer) => {
       stderr += chunk.toString('utf8');
     });
     child.on('error', reject);
-    child.on('exit', (code) => resolvePromise({ code, stderr }));
+    child.on('exit', (code) => resolvePromise({ code, stdout, stderr }));
   });
 }
 
@@ -111,6 +125,10 @@ describe('PostgreSQL 18 platform database & migrations', () => {
       const [a, b] = await Promise.all([runMigrateCli(['apply']), runMigrateCli(['apply'])]);
       expect(a.code).toBe(0);
       expect(b.code).toBe(0);
+
+      const reportA = JSON.parse(a.stdout) as { appliedNow: string[] };
+      const reportB = JSON.parse(b.stdout) as { appliedNow: string[] };
+      expect(reportA.appliedNow.length + reportB.appliedNow.length).toBe(1);
 
       const status = await getMigrationStatus(pool, MIGRATIONS_DIR);
       expect(status.applied).toHaveLength(1);
