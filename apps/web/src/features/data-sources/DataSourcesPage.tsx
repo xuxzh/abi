@@ -7,7 +7,7 @@ import {
 } from '@abi/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Database, Plus, Power, PowerOff, RefreshCw, Trash2 } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Alert,
@@ -56,12 +56,7 @@ function extractErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export interface DataSourcesPageProps {
-  /** Extension slot for M2-7 Demo Source provision/rebuild controls. */
-  readonly headerActions?: ReactNode;
-}
-
-export function DataSourcesPage({ headerActions }: DataSourcesPageProps = {}) {
+export function DataSourcesPage() {
   const { t } = useTranslation(['dataSources', 'common']);
   const locale = useUiStore((state) => state.locale);
   const queryClient = useQueryClient();
@@ -141,8 +136,8 @@ export function DataSourcesPage({ headerActions }: DataSourcesPageProps = {}) {
   });
 
   const effectiveSelected =
-    !isCreating && selectedId
-      ? (items.find((item) => item.id === selectedId) ?? items[0] ?? null)
+    !isCreating && selectedId !== null
+      ? (items.find((item) => item.id === selectedId) ?? null)
       : !isCreating
         ? (items[0] ?? null)
         : null;
@@ -227,7 +222,6 @@ export function DataSourcesPage({ headerActions }: DataSourcesPageProps = {}) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {headerActions}
           {hasManagePermission && (
             <DemoSourceButtons
               hasDemoSource={demoSource !== null}

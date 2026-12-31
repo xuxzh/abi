@@ -731,4 +731,145 @@ describe('M2-4 data sources lifecycle, test connection, and embedded grants (rea
     });
     expect(createGrantRes.status).toBe(403);
   });
+
+  it('rejects test-connection reusing stored password when host, port, username, or TLS is changed, and rejects nonexistent IDs with 403 for unauthorized callers', async () => {
+    const manager = await createUserAndLogin({
+      username: 'exfil_owner',
+      permissions: ['data_source.manage'],
+    });
+    const otherManager = await createUserAndLogin({
+      username: 'exfil_other',
+      permissions: ['data_source.manage'],
+    });
+
+    const createRes = await fetch(`${baseUrl}/api/v1/data-sources`, {
+      method: 'POST',
+      headers: authHeaders(manager.accessToken),
+      body: JSON.stringify({
+        name: 'TLS PG Source',
+        dialect: 'postgresql',
+        connectionConfig: {
+          host: '127.0.0.1',
+          port: 5432,
+          database: 'sales',
+          username: 'sales_ro',
+          tlsEnabled: true,
+        },
+        password: 'StoredSecretPassword#42',
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const saved = DataSourceSummarySchema.parse((await createRes.json()).data);
+
+    // Unauthorized caller on a nonexistent UUID gets 403 (no existence oracle).
+    const nonexistentId = '00000000-0000-4000-8000-000000000999';
+    const unauthMissingRes = await fetch(`${baseUrl}/api/v1/data-sources/${nonexistentId}`, {
+      method: 'PATCH',
+      headers: authHeaders(otherManager.accessToken),
+      body: JSON.stringify({ name: 'Probe' }),
+    });
+    expect(unauthMissingRes.status).toBe(403);
+
+    // Host change without password -> 400 VALIDATION_ERROR
+    rateLimits.clearAll();
+    const hostOverrideRes = await fetch(`${baseUrl}/api/v1/data-sources/test-connection`, {
+      method: 'POST',
+      headers: authHeaders(manager.accessToken),
+      body: JSON.stringify({
+        dataSourceId: saved.id,
+        dialect: 'postgresql',
+        connectionConfig: {
+          host: '10.99.99.99',
+          port: 5432,
+          database: 'sales',
+          username: 'sales_ro',
+          tlsEnabled: true,
+        },
+      }),
+    });
+    expect(hostOverrideRes.status).toBe(400);
+    const hostOverrideJson = (await hostOverrideRes.json()) as {
+      errorCode: string;
+      messageKey: string;
+    };
+    expect(hostOverrideJson.errorCode).toBe('VALIDATION_ERROR');
+    expect(hostOverrideJson.messageKey).toBe('dataSource.reenterPasswordOnTargetChange');
+
+    // Port change without password -> 400
+    const portOverrideRes = await fetch(`${baseUrl}/api/v1/data-sources/test-connection`, {
+      method: 'POST',
+      headers: authHeaders(manager.accessToken),
+      body: JSON.stringify({
+        dataSourceId: saved.id,
+        dialect: 'postgresql',
+        connectionConfig: {
+          host: '127.0.0.1',
+          port: 5433,
+          database: 'sales',
+          username: 'sales_ro',
+          tlsEnabled: true,
+        },
+      }),
+    });
+    expect(portOverrideRes.status).toBe(400);
+
+    // Username change without password -> 400
+    const userOverrideRes = await fetch(`${baseUrl}/api/v1/data-sources/test-connection`, {
+      method: 'POST',
+      headers: authHeaders(manager.accessToken),
+      body: JSON.stringify({
+        dataSourceId: saved.id,
+        dialect: 'postgresql',
+        connectionConfig: {
+          host: '127.0.0.1',
+          port: 5432,
+          database: 'sales',
+          username: 'attacker_ro',
+          tlsEnabled: true,
+        },
+      }),
+    });
+    expect(userOverrideRes.status).toBe(400);
+
+    // TLS downgrade without password -> 400
+    const tlsDowngradeRes = await fetch(`${baseUrl}/api/v1/data-sources/test-connection`, {
+      method: 'POST',
+      headers: authHeaders(manager.accessToken),
+      body: JSON.stringify({
+        dataSourceId: saved.id,
+        dialect: 'postgresql',
+        connectionConfig: {
+          host: '127.0.0.1',
+          port: 5432,
+          database: 'sales',
+          username: 'sales_ro',
+          tlsEnabled: false,
+        },
+      }),
+    });
+    expect(tlsDowngradeRes.status).toBe(400);
+
+    // Supplying a new password allows testing the modified target (returns 200 connection result, never echoes password).
+    rateLimits.clearAll();
+    const withNewPwRes = await fetch(`${baseUrl}/api/v1/data-sources/test-connection`, {
+      method: 'POST',
+      headers: authHeaders(manager.accessToken),
+      body: JSON.stringify({
+        dataSourceId: saved.id,
+        dialect: 'postgresql',
+        connectionConfig: {
+          host: '127.0.0.1',
+          port: 1,
+          database: 'sales',
+          username: 'other_ro',
+          tlsEnabled: false,
+        },
+        password: 'NewSuppliedPassword#99',
+      }),
+    });
+    expect(withNewPwRes.status).toBe(200);
+    const withNewPwRaw = await withNewPwRes.text();
+    expect(withNewPwRaw).not.toContain('NewSuppliedPassword#99');
+    expect(withNewPwRaw).not.toContain('StoredSecretPassword#42');
+  });
 });

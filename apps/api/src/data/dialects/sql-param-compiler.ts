@@ -84,6 +84,8 @@ export function extractNamedParams(dialect: DataSourceDialect, sql: string): str
  * Validates and compiles `:paramName` placeholders into dialect-native bindings:
  * - PostgreSQL: positional `$1, $2, ...` reusing the same index for repeated names
  * - MySQL: `?` placeholders duplicating values in appearance order
+ * - SQL Server: named `@p1, @p2, ...` reusing the same index for repeated names (no array params)
+ * - DM8: sequential positional `:1, :2, ...` in appearance order (no array params)
  */
 export function compileNamedParams(
   dialect: DataSourceDialect,

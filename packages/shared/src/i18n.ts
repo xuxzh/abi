@@ -187,6 +187,8 @@ export const SHARED_MESSAGES: Record<Locale, Record<string, string>> = {
     'dataSource.selfConnectBlocked': '禁止直连 ABI 平台数据库自身',
     'dataSource.loopbackBlocked': '生产环境禁止连接本机回环地址',
     'dataSource.invalidConnectionConfig': '连接配置不合法或包含禁止字段',
+    'dataSource.reenterPasswordOnTargetChange':
+      '修改主机、端口、用户名或关闭 TLS 时，请重新输入数据库密码后再测试连接',
     'dataSource.secretDecryptionFailed': '数据源凭据解密失败',
     'dataSource.connectionFailed': '连接业务数据库失败',
     'dataSource.tlsFailed': 'TLS 证书校验或握手失败',
@@ -328,6 +330,8 @@ export const SHARED_MESSAGES: Record<Locale, Record<string, string>> = {
     'dataSource.selfConnectBlocked': 'Connecting directly to the ABI platform database is forbidden',
     'dataSource.loopbackBlocked': 'Loopback addresses are forbidden in production',
     'dataSource.invalidConnectionConfig': 'Connection configuration is invalid or contains forbidden fields',
+    'dataSource.reenterPasswordOnTargetChange':
+      'Please re-enter the database password when changing host, port, username, or disabling TLS',
     'dataSource.secretDecryptionFailed': 'Failed to decrypt data source credential',
     'dataSource.connectionFailed': 'Failed to connect to business database',
     'dataSource.tlsFailed': 'TLS certificate verification or handshake failed',
