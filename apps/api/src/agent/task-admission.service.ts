@@ -38,11 +38,11 @@ import {
 } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
 import { CLOCK, type Clock } from '../core/clock/clock.js';
-import { unpackMutationRows } from '../core/database/pg-helpers.js';
+import { getNaturalMinuteWindow } from '../core/clock/rate-limit-window.js';
+import { toIsoString, unpackMutationRows } from '../core/database/pg-helpers.js';
 import { PlatformDatabaseService } from '../core/database/platform-database.service.js';
 import type { MutationAuditMeta } from '../core/http/mutation-meta.js';
 import { AuthorizationService, type AuthContext } from '../identity/index.js';
-import { getNaturalMinuteWindow } from '../models/model-probe-rate-limiter.service.js';
 import { AuditWriteService } from '../system/audit/audit-write.service.js';
 import { ExecutionLockService } from './execution-lock.service.js';
 import { SkillCatalogService } from './skill-catalog.service.js';
@@ -245,10 +245,6 @@ async function loadExecutionBudgets(manager: EntityManager): Promise<ResolvedExe
     upstreamIdleTimeoutMs: pick('agent.upstreamIdleTimeoutMs'),
     cancelGraceMs: pick('agent.cancelGraceMs'),
   };
-}
-
-function toIsoString(value: Date | string): string {
-  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
 }
 
 function toTaskReceipt(row: TaskRow): TaskReceipt {

@@ -25,7 +25,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { unpackMutationRows } from '../core/database/pg-helpers.js';
+import { toIsoString, unpackMutationRows } from '../core/database/pg-helpers.js';
 import { PlatformDatabaseService } from '../core/database/platform-database.service.js';
 import type { MutationAuditMeta } from '../core/http/mutation-meta.js';
 import type { AuthContext } from '../identity/index.js';
@@ -40,10 +40,6 @@ interface ConversationRow {
   last_activity_at: Date | string;
   created_at: Date | string;
   updated_at: Date | string;
-}
-
-function toIsoString(value: Date | string): string {
-  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
 }
 
 function toConversationDetail(row: ConversationRow): ConversationDetail {

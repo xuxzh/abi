@@ -28,6 +28,7 @@ import {
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { CLOCK, type Clock } from '../core/clock/clock.js';
+import { toIsoString } from '../core/database/pg-helpers.js';
 import { PlatformDatabaseService } from '../core/database/platform-database.service.js';
 import type { MutationAuditMeta } from '../core/http/mutation-meta.js';
 import {
@@ -126,10 +127,6 @@ interface PersistedTaskEventRow {
   event_type: string;
   payload: Record<string, unknown>;
   created_at: Date | string;
-}
-
-function toIsoString(value: Date | string): string {
-  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
 }
 
 function formatSseFrame(eventName: string, data: unknown, id?: number): string {

@@ -30,13 +30,13 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { CLOCK, type Clock } from '../core/clock/clock.js';
+import { getNaturalMinuteWindow } from '../core/clock/rate-limit-window.js';
 import { toIsoString } from '../core/database/pg-helpers.js';
 import { PlatformDatabaseService } from '../core/database/platform-database.service.js';
 import type { MutationAuditMeta } from '../core/http/mutation-meta.js';
 import { redactSensitiveText } from '../core/security/redact.js';
 import { DataSourceSchemaService, scopeRefKey } from '../data/data-source-schema.service.js';
 import { AuthorizationService, type AuthContext } from '../identity/index.js';
-import { getNaturalMinuteWindow } from '../models/model-probe-rate-limiter.service.js';
 import { AuditWriteService } from '../system/audit/audit-write.service.js';
 
 const EXPORT_SETTING_KEYS = [

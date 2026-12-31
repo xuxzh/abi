@@ -203,6 +203,27 @@ export default tseslint.config(
     },
   },
   {
+    files: ['apps/api/src/**/*.ts'],
+    ignores: ['**/*.spec.ts', 'apps/api/src/core/database/pg-helpers.ts'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: 'FunctionDeclaration[id.name=/^(toIsoString|escapeLikePattern)$/]',
+          message: 'Import toIsoString / escapeLikePattern from core/database/pg-helpers.js instead of redeclaring them locally.',
+        },
+        {
+          selector: 'TSParameterProperty[decorators.length>0]:has(Decorator[expression.callee.name="Optional"]):has(TSTypeReference[typeName.name="AuthorizationService"])',
+          message: 'Never mark AuthorizationService @Optional() in production code; authorization must fail closed.',
+        },
+        {
+          selector: 'BinaryExpression[operator=/^(===|!==)$/][left.operator="typeof"][left.argument.property.name=/^(hasResourceAccess|getEffectivePermissions)$/]',
+          message: 'Never guard AuthorizationService methods with typeof ... === "function" fallbacks in production code.',
+        },
+      ],
+    },
+  },
+  {
     files: [
       'apps/api/src/**/*.ts',
       'apps/web/src/**/*.{ts,tsx}',

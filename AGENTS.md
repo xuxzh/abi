@@ -26,12 +26,13 @@ Formal specs live in `docs/` (`product.md`, `architecture.md`, `roadmap.md`, `mi
 - Selective migration only (no bulk copying, no git history merge, no backward compatibility). Record exact source SHA and changes in `docs/migration.md`.
 
 ## Commands
+Source of truth is `package.json`. Key non-obvious workflows:
 - `pnpm dev`: start isolated dev PG 18 (`127.0.0.1:55400`), apply migrations, watch `shared`, run `api` (`3400`) & `web` (`5400`).
-- `pnpm check`: run `lint`, `typecheck`, `test`, and `build` in sequence.
-- `pnpm lint` / `pnpm typecheck` / `pnpm test` / `pnpm build`: default checks (unit tests do not require live DB/LLM).
-- `pnpm test:integration` / `pnpm test:integration:docker`: PostgreSQL 18 integration tests (explicit `ABI_TEST_DB_URL` + `DEMO_DB_*`; `:docker` spawns isolated PG 18 with `abi_demo`).
-- `pnpm --filter @abi/api test:dialects`: real Docker dialect container tests (PostgreSQL 18, MySQL 8.4, SQL Server 2022).
-- `pnpm test:e2e:m1:docker` / `pnpm test:e2e:m2:docker`: full-stack Playwright E2E against isolated built stack (`PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` optional).
+- `pnpm check`: default gate (`lint`, `typecheck`, unit `test`, `build`; no live DB/LLM needed).
+- `pnpm test:ai` / `pnpm test:ai:real`: deterministic offline dual-protocol mock eval vs explicitly authorized live LLM endpoint.
+- `pnpm test:integration:docker`: spawns isolated non-superuser PG 18 + `abi_demo` via `scripts/with-ephemeral-pg.mjs`.
+- `pnpm test:e2e:m{1..4}:docker`: full-stack Playwright E2E against isolated built stack (`PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` optional).
+- `pnpm --filter @abi/api test:dialects`: real Docker dialect container tests (PG 18, MySQL 8.4, SQL Server 2022).
 - `pnpm db:migrate` / `pnpm db:migrate:status`: run or inspect PG 18 migrations.
 - `docker compose up -d`: full local stack (`8480` web/api, `8481` sandbox placeholder; PG internal only).
 

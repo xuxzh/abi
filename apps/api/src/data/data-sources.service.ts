@@ -28,6 +28,7 @@ import {
 } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
 import { CLOCK, type Clock } from '../core/clock/clock.js';
+import { escapeLikePattern } from '../core/database/pg-helpers.js';
 import { DataSourceSecretEntity } from '../core/database/entities/data-source-secret.entity.js';
 import { DataSourceEntity } from '../core/database/entities/data-source.entity.js';
 import { ResourceGrantEntity } from '../core/database/entities/resource-grant.entity.js';
@@ -269,10 +270,6 @@ function buildCapabilityMap(
     map.set(cap.dialect, cap);
   }
   return map;
-}
-
-function escapeLikePattern(value: string): string {
-  return value.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_');
 }
 
 @Injectable()

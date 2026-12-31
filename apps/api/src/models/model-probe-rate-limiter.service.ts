@@ -4,28 +4,14 @@ import {
 } from '@abi/shared';
 import { HttpException, HttpStatus, Inject, Injectable } from '@nestjs/common';
 import { CLOCK, type Clock } from '../core/clock/clock.js';
+import { getNaturalMinuteWindow } from '../core/clock/rate-limit-window.js';
 import { PlatformDatabaseService } from '../core/database/platform-database.service.js';
 
 export const PROBE_RATE_LIMIT_SCOPE = 'capability_probe';
 // Rate limit buckets expire at window end so daily/startup retention sweeps remove them within 24h (ADR 0004 Q49).
 const BUCKET_RETENTION_MS = 0;
 
-export function getNaturalMinuteWindow(now: Date): {
-  windowStart: Date;
-  nextWindowStart: Date;
-  retryAfterSeconds: number;
-  expiresAt: Date;
-} {
-  const windowStartMs = Math.floor(now.getTime() / 60_000) * 60_000;
-  const nextWindowStartMs = windowStartMs + 60_000;
-  const retryAfterSeconds = Math.max(1, Math.ceil((nextWindowStartMs - now.getTime()) / 1000));
-  return {
-    windowStart: new Date(windowStartMs),
-    nextWindowStart: new Date(nextWindowStartMs),
-    retryAfterSeconds,
-    expiresAt: new Date(nextWindowStartMs + BUCKET_RETENTION_MS),
-  };
-}
+export { getNaturalMinuteWindow };
 
 export interface ProbeSlotHandle {
   readonly release: () => void;
@@ -75,7 +61,10 @@ export class ModelProbeRateLimiterService {
 
     try {
       const now = this.clock.now();
-      const { windowStart, retryAfterSeconds, expiresAt } = getNaturalMinuteWindow(now);
+      const { windowStart, retryAfterSeconds, expiresAt } = getNaturalMinuteWindow(
+        now,
+        BUCKET_RETENTION_MS,
+      );
 
       const rows = await this.db.query<{ count: number }>(
         `INSERT INTO abi_agent_rate_bucket (scope, subject_key, window_start, count, expires_at)

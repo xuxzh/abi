@@ -35,6 +35,7 @@ import {
 } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
 import { CLOCK, type Clock } from '../core/clock/clock.js';
+import { toIsoString } from '../core/database/pg-helpers.js';
 import { DataSourceApprovedColumnEntity } from '../core/database/entities/data-source-approved-column.entity.js';
 import { PlatformDatabaseService } from '../core/database/platform-database.service.js';
 import type { MutationAuditMeta } from '../core/http/mutation-meta.js';
@@ -172,10 +173,6 @@ function compareRefs(left: ApprovedScopeColumnRef, right: ApprovedScopeColumnRef
     left.table.localeCompare(right.table) ||
     left.column.localeCompare(right.column)
   );
-}
-
-function toIsoString(value: Date | string): string {
-  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
 }
 
 function normalizeSnapshotTables(tables: readonly SnapshotTable[]): SnapshotTable[] {

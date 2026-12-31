@@ -35,6 +35,7 @@ import { CLOCK, type Clock } from '../core/clock/clock.js';
 import { unpackMutationRows } from '../core/database/pg-helpers.js';
 import { PlatformDatabaseService } from '../core/database/platform-database.service.js';
 import type { MutationAuditMeta } from '../core/http/mutation-meta.js';
+import { getNaturalMinuteWindow } from '../core/clock/rate-limit-window.js';
 import { AuthorizationService, type AuthContext } from '../identity/index.js';
 import {
   ModelProvidersService,
@@ -42,7 +43,6 @@ import {
   ModelUsageService,
   PiAiClientService,
   calculateEstimatedModelCost,
-  getNaturalMinuteWindow,
   hasReportedUsage,
   sanitizePiAiErrorCode,
   type PiAiInvocationTarget,
