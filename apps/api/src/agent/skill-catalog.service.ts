@@ -7,8 +7,10 @@ import {
 import {
   BadRequestException,
   ConflictException,
+  Inject,
   Injectable,
   Logger,
+  Optional,
   type OnModuleInit,
 } from '@nestjs/common';
 import { createHash } from 'node:crypto';
@@ -100,6 +102,8 @@ function resolveContainedFile(skillsRootReal: string, entryPath: string): string
   return realCandidate;
 }
 
+export const SKILL_CATALOG_ROOT = Symbol('SKILL_CATALOG_ROOT');
+
 @Injectable()
 export class SkillCatalogService implements OnModuleInit {
   private readonly logger = new Logger(SkillCatalogService.name);
@@ -108,7 +112,7 @@ export class SkillCatalogService implements OnModuleInit {
   private readonly validSkills = new Map<string, CatalogEntry>();
   private readonly invalidSkills = new Map<string, InvalidReason>();
 
-  constructor(skillsRoot?: string) {
+  constructor(@Optional() @Inject(SKILL_CATALOG_ROOT) skillsRoot?: string) {
     this.skillsRoot = skillsRoot ? resolve(skillsRoot) : defaultSkillsDir();
   }
 
