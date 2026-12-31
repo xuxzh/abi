@@ -28,6 +28,12 @@ import { DataSourceAccessGrantsTab } from './DataSourceAccessGrantsTab';
 import { DataSourceForm } from './DataSourceForm';
 import { DataSourceSchemaScopeTab } from './DataSourceSchemaScopeTab';
 import {
+  DemoSourceButtons,
+  DemoSourceConfirmBanner,
+  useDemoSourceMutations,
+  type DemoPendingConfirm,
+} from './DemoSourceControls';
+import {
   DATA_SOURCES_QUERY_KEY,
   DATA_SOURCE_DIALECTS_QUERY_KEY,
   dataSourcesListQueryKey,
@@ -70,6 +76,7 @@ export function DataSourcesPage({ headerActions }: DataSourcesPageProps = {}) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<DetailTabId>('connection');
   const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(null);
+  const [demoConfirm, setDemoConfirm] = useState<DemoPendingConfirm>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
 
@@ -94,6 +101,44 @@ export function DataSourcesPage({ headerActions }: DataSourcesPageProps = {}) {
 
   const items = listQuery.data?.items ?? [];
   const dialects = dialectsQuery.data ?? [];
+  const demoSource = items.find((item) => item.isDemo) ?? null;
+
+  const demoMutations = useDemoSourceMutations({
+    onProvisionSuccess: (res) => {
+      setDemoConfirm(null);
+      setActionError(null);
+      setIsCreating(false);
+      setSelectedId(res.dataSource.id);
+      setActionSuccess(
+        t(
+          res.created ? 'dataSources:demoEnableSuccess' : 'dataSources:demoRebuildSuccess',
+          {
+            tables: res.tableCount,
+            approved: res.approvedColumnCount,
+            excluded: res.excludedSensitiveColumnCount,
+          },
+        ),
+      );
+    },
+    onRemoveSuccess: (res) => {
+      setDemoConfirm(null);
+      setActionError(null);
+      if (res.dataSourceId && selectedId === res.dataSourceId) {
+        setSelectedId(null);
+      }
+      setActionSuccess(
+        t('dataSources:demoRemoveSuccess', {
+          grants: res.revokedGrantCount,
+          tables: res.tablesDropped,
+        }),
+      );
+    },
+    onError: (message) => {
+      setDemoConfirm(null);
+      setActionSuccess(null);
+      setActionError(message);
+    },
+  });
 
   const effectiveSelected =
     !isCreating && selectedId
@@ -178,6 +223,22 @@ export function DataSourcesPage({ headerActions }: DataSourcesPageProps = {}) {
 
         <div className="flex flex-wrap items-center gap-2">
           {headerActions}
+          {hasManagePermission && (
+            <DemoSourceButtons
+              hasDemoSource={demoSource !== null}
+              isPending={demoMutations.isPending}
+              onEnable={() => {
+                setActionError(null);
+                setActionSuccess(null);
+                demoMutations.provisionMutation.mutate();
+              }}
+              onRequestConfirm={(mode) => {
+                setActionError(null);
+                setActionSuccess(null);
+                setDemoConfirm(mode);
+              }}
+            />
+          )}
           <Button
             type="button"
             variant="secondary"
@@ -211,6 +272,13 @@ export function DataSourcesPage({ headerActions }: DataSourcesPageProps = {}) {
       {actionSuccess && (
         <Alert className="border-success/40 bg-success/10 text-success">{actionSuccess}</Alert>
       )}
+      <DemoSourceConfirmBanner
+        mode={demoConfirm}
+        isPending={demoMutations.isPending}
+        onCancel={() => setDemoConfirm(null)}
+        onConfirmRebuild={() => demoMutations.provisionMutation.mutate()}
+        onConfirmRemove={() => demoMutations.removeMutation.mutate()}
+      />
 
       <div className="grid gap-6 lg:grid-cols-12">
         <div className="space-y-4 lg:col-span-4">

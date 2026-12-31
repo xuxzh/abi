@@ -191,4 +191,68 @@ describe('app-config', () => {
       /MODEL_CONFIGURED/,
     );
   });
+
+  it('loads optional isolated Demo DB credentials via env vars or *_FILE and fails closed on partial config without echoing secrets', () => {
+    const defaultCfg = loadAppConfig(baseEnv());
+    expect(defaultCfg.demoDb).toBeNull();
+
+    const dir = mkdtempSync(join(tmpdir(), 'abi-config-demo-'));
+    tempDirs.push(dir);
+    const ownerPwFile = join(dir, 'demo_owner_password');
+    const roPwFile = join(dir, 'demo_ro_password');
+    writeFileSync(ownerPwFile, 'owner-secret-value!\n');
+    writeFileSync(roPwFile, 'ro-secret-value!\n');
+
+    const cfg = loadAppConfig(
+      baseEnv({
+        DEMO_DB_HOST: 'postgres',
+        DEMO_DB_PORT: '5432',
+        DEMO_DB_NAME: 'abi_demo',
+        DEMO_OWNER_USER: 'abi_demo_owner',
+        DEMO_OWNER_PASSWORD_FILE: ownerPwFile,
+        DEMO_RO_USER: 'abi_demo_ro',
+        DEMO_RO_PASSWORD_FILE: roPwFile,
+      }),
+    );
+    expect(cfg.demoDb).toEqual({
+      host: 'postgres',
+      port: 5432,
+      database: 'abi_demo',
+      ownerUser: 'abi_demo_owner',
+      ownerPassword: 'owner-secret-value!',
+      roUser: 'abi_demo_ro',
+      roPassword: 'ro-secret-value!',
+    });
+
+    expect(() =>
+      loadAppConfig(
+        baseEnv({
+          DEMO_DB_HOST: 'postgres',
+          DEMO_OWNER_PASSWORD: 'do-not-echo-this-password',
+        }),
+      ),
+    ).toThrowError(/DEMO_DB/);
+    expect(() =>
+      loadAppConfig(
+        baseEnv({
+          DEMO_DB_HOST: 'postgres',
+          DEMO_OWNER_PASSWORD: 'do-not-echo-this-password',
+        }),
+      ),
+    ).not.toThrowError(/do-not-echo-this-password/);
+
+    expect(() =>
+      loadAppConfig(
+        baseEnv({
+          DEMO_DB_HOST: 'postgres',
+          DEMO_DB_PORT: '99999',
+          DEMO_DB_NAME: 'abi_demo',
+          DEMO_OWNER_USER: 'abi_demo_owner',
+          DEMO_OWNER_PASSWORD: 'pw1',
+          DEMO_RO_USER: 'abi_demo_ro',
+          DEMO_RO_PASSWORD: 'pw2',
+        }),
+      ),
+    ).toThrowError(/DEMO_DB_PORT/);
+  });
 });

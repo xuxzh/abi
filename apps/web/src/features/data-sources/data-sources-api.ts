@@ -2,6 +2,8 @@ import {
   ApprovedScopeResponseSchema,
   DataSourceListResponseSchema,
   DataSourceSummarySchema,
+  DemoSourceProvisionResponseSchema,
+  DemoSourceRemoveResponseSchema,
   DialectListResponseSchema,
   RawSchemaWithScopeResponseSchema,
   SchemaSnapshotSchema,
@@ -12,6 +14,8 @@ import {
   type DataSourceListQuery,
   type DataSourceListResponse,
   type DataSourceSummary,
+  type DemoSourceProvisionResponse,
+  type DemoSourceRemoveResponse,
   type DialectCapabilities,
   type RawSchemaWithScopeResponse,
   type SchemaSnapshot,
@@ -162,5 +166,20 @@ export async function updateApprovedScope(
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ columns }),
+  });
+}
+
+export async function provisionDemoSource(
+  signal?: AbortSignal,
+): Promise<DemoSourceProvisionResponse> {
+  return fetchApiData('/api/v1/data-sources/demo/provision', DemoSourceProvisionResponseSchema, {
+    method: 'POST',
+    signal,
+  });
+}
+
+export async function removeDemoSource(): Promise<DemoSourceRemoveResponse> {
+  return fetchApiData('/api/v1/data-sources/demo', DemoSourceRemoveResponseSchema, {
+    method: 'DELETE',
   });
 }
