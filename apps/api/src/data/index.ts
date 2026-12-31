@@ -185,6 +185,18 @@ export {
   type SeedDemoSemanticsParams,
 } from './semantic-catalog.service.js';
 export {
+  SEMANTIC_SUGGESTION_RATE_LIMIT_SCOPE,
+  SemanticSuggestionService,
+} from './semantic-suggestion.service.js';
+export {
+  buildSemanticSuggestionPrompts,
+  parseAndValidateSemanticSuggestionOutput,
+  projectApprovedTableMetadata,
+  type ApprovedColumnMetadata,
+  type ApprovedTableMetadata,
+  type ValidatedSemanticSuggestions,
+} from './semantic-suggestion.helpers.js';
+export {
   projectConfirmedSemanticCatalog,
   projectManageSemanticCatalog,
   type RawSemanticAuditFields,

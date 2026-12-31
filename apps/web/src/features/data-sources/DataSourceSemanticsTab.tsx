@@ -2,6 +2,7 @@ import {
   SEMANTIC_COLUMN_ROLES,
   SEMANTIC_RELATION_CARDINALITIES,
   SEMANTIC_RELATION_JOIN_TYPES,
+  type ConfirmSemanticEntryTarget,
   type DataSourceSummary,
   type SemanticColumnRole,
   type SemanticDriftStatus,
@@ -28,9 +29,13 @@ import {
   deleteSemanticTable,
   deleteSemanticTerm,
   fetchManageSemantics,
+  updateSemanticRelation,
+  updateSemanticTerm,
   upsertSemanticColumn,
   upsertSemanticTable,
 } from './semantics-api';
+import { SemanticAiSuggestPanel } from './SemanticAiSuggestPanel';
+import { SemanticDraftReviewSection, type DraftSaveHandlers } from './SemanticDraftReviewSection';
 
 const SELECT_CLASS_NAME =
   'flex h-9 w-full rounded-sm border border-input bg-card px-3 py-1 text-sm text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50';
@@ -38,7 +43,7 @@ const SELECT_CLASS_NAME =
 const TEXTAREA_CLASS_NAME =
   'flex min-h-[72px] w-full rounded-sm border border-input bg-card px-3 py-2 text-sm text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 
-type SectionId = 'objects' | 'relations' | 'terms';
+type SectionId = 'objects' | 'relations' | 'terms' | 'drafts';
 
 function extractErrorMessage(error: unknown): string {
   if (error instanceof ApiClientError) {
@@ -139,7 +144,7 @@ export function DataSourceSemanticsTab({ dataSource }: { dataSource: DataSourceS
   const invalidate = () => queryClient.invalidateQueries({ queryKey });
 
   const confirmMutation = useMutation({
-    mutationFn: (target: { entryType: SemanticEntryType; id: string }) =>
+    mutationFn: (target: ConfirmSemanticEntryTarget) =>
       confirmSemanticEntries(dataSource.id, { entries: [target] }),
     onSuccess: () => {
       setFeedbackError(null);
@@ -151,6 +156,105 @@ export function DataSourceSemanticsTab({ dataSource }: { dataSource: DataSourceS
       setFeedbackError(extractErrorMessage(err));
     },
   });
+
+  const batchConfirmMutation = useMutation({
+    mutationFn: (entries: ConfirmSemanticEntryTarget[]) =>
+      confirmSemanticEntries(dataSource.id, { entries }),
+    onSuccess: (res) => {
+      setFeedbackError(null);
+      setFeedbackSuccess(
+        res.confirmedCount === 1
+          ? t('dataSources:semanticsConfirmSuccess')
+          : t('dataSources:semanticsBatchConfirmSuccess', { count: res.confirmedCount }),
+      );
+      void invalidate();
+    },
+    onError: (err) => {
+      setFeedbackSuccess(null);
+      setFeedbackError(extractErrorMessage(err));
+    },
+  });
+
+  const draftSaveHandlers: DraftSaveHandlers = {
+    saveTable: async (entry, patch) => {
+      try {
+        await upsertSemanticTable(dataSource.id, {
+          database: entry.database,
+          schema: entry.schema,
+          table: entry.table,
+          displayName: patch.displayName,
+          description: patch.description,
+          aliases: patch.aliases,
+          status: 'draft',
+        });
+        setFeedbackError(null);
+        setFeedbackSuccess(t('dataSources:semanticsSavedSuccess'));
+        await invalidate();
+      } catch (err) {
+        setFeedbackSuccess(null);
+        setFeedbackError(extractErrorMessage(err));
+      }
+    },
+    saveColumn: async (entry, patch) => {
+      try {
+        await upsertSemanticColumn(dataSource.id, {
+          database: entry.database,
+          schema: entry.schema,
+          table: entry.table,
+          column: entry.column,
+          displayName: patch.displayName,
+          description: patch.description,
+          aliases: patch.aliases,
+          semanticRole: patch.semanticRole,
+          unit: patch.unit,
+          enumValues: entry.enumValues,
+          status: 'draft',
+        });
+        setFeedbackError(null);
+        setFeedbackSuccess(t('dataSources:semanticsSavedSuccess'));
+        await invalidate();
+      } catch (err) {
+        setFeedbackSuccess(null);
+        setFeedbackError(extractErrorMessage(err));
+      }
+    },
+    saveRelation: async (entry, patch) => {
+      try {
+        await updateSemanticRelation(dataSource.id, entry.id, {
+          joinType: patch.joinType,
+          cardinality: patch.cardinality,
+          description: patch.description,
+          status: 'draft',
+        });
+        setFeedbackError(null);
+        setFeedbackSuccess(t('dataSources:semanticsSavedSuccess'));
+        await invalidate();
+      } catch (err) {
+        setFeedbackSuccess(null);
+        setFeedbackError(extractErrorMessage(err));
+      }
+    },
+    saveTerm: async (entry, patch) => {
+      try {
+        await updateSemanticTerm(dataSource.id, entry.id, {
+          name: patch.name,
+          aliases: patch.aliases,
+          definition: patch.definition,
+          filterSql: patch.filterSql,
+          aggregationSql: patch.aggregationSql,
+          unit: patch.unit,
+          currencyNote: patch.currencyNote,
+          status: 'draft',
+        });
+        setFeedbackError(null);
+        setFeedbackSuccess(t('dataSources:semanticsSavedSuccess'));
+        await invalidate();
+      } catch (err) {
+        setFeedbackSuccess(null);
+        setFeedbackError(extractErrorMessage(err));
+      }
+    },
+  };
 
   const upsertTableMutation = useMutation({
     mutationFn: () =>
@@ -365,6 +469,16 @@ export function DataSourceSemanticsTab({ dataSource }: { dataSource: DataSourceS
         <Alert className="border-success/40 bg-success/10 text-success">{feedbackSuccess}</Alert>
       )}
 
+      <SemanticAiSuggestPanel
+        dataSourceId={dataSource.id}
+        onGenerated={(result) => {
+          void invalidate();
+          if (result.createdCount > 0 || result.updatedDraftCount > 0) {
+            setSection('drafts');
+          }
+        }}
+      />
+
       {semanticsQuery.isLoading ? (
         <p className="text-sm text-muted-foreground">{t('common:loading')}</p>
       ) : semanticsQuery.isError ? (
@@ -439,7 +553,25 @@ export function DataSourceSemanticsTab({ dataSource }: { dataSource: DataSourceS
             >
               {t('dataSources:semanticsTabTerms', { count: data.terms.length })}
             </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={section === 'drafts' ? 'default' : 'secondary'}
+              onClick={() => setSection('drafts')}
+            >
+              {t('dataSources:semanticsTabDrafts', { count: data.summary.draftCount })}
+            </Button>
           </div>
+
+          {section === 'drafts' && (
+            <SemanticDraftReviewSection
+              data={data}
+              isBusy={batchConfirmMutation.isPending || deleteMutation.isPending}
+              onConfirmBatch={(entries) => batchConfirmMutation.mutate(entries)}
+              onDelete={(entryType, id) => deleteMutation.mutate({ entryType, id })}
+              onSaveDraft={draftSaveHandlers}
+            />
+          )}
 
           {section === 'objects' && (
             <div className="space-y-4">
