@@ -36,6 +36,28 @@ _Avoid_: ACL Entry, Whitelist, Share Rule
 服务端依据当前 **User** 的 **Function Permission** 投影出的固定导航与操作可见性清单，仅用于界面呈现，不构成鉴权依据。
 _Avoid_: Menu Tree, Dynamic Menu, Page Admission
 
+## Data & Query
+
+**Data Source**:
+ABI 中登记的外部只读业务数据库来源定义，包含连接目标元信息、独立保管的访问凭据、启停状态与演示源标记。
+_Avoid_: Connection, DB Config, External DB
+
+**Approved Scope**:
+挂接在某一 **Data Source** 上的显式白名单，精确列出允许查询的数据库对象与列集合；默认拒绝一切未登记或因上游结构变化新增的对象。
+_Avoid_: Whitelist, Allowed Tables, Schema Permission
+
+**Schema Snapshot**:
+从外部 **Data Source** 同步并缓存在平台内的原始目录元数据快照，用于管理面配置 **Approved Scope** 与识别结构漂移。
+_Avoid_: Metadata Cache, Catalog Dump
+
+**Controlled Query**:
+在服务端依次通过身份认证、**Function Permission**、**Resource Grant**、**Approved Scope** 与只读、限量、超时及取消约束执行的业务查询。
+_Avoid_: Ad-hoc Query, Playground Query, Raw SQL
+
+**Demo Source**:
+与平台数据及真实 **Data Source** 严格隔离的可选合成只读 **Data Source**，支持独立启用、重建与移除。
+_Avoid_: Seed Data, Mock DB, Test Source
+
 ## Audit & Governance
 
 **Operation Audit**:
