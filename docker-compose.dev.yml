@@ -1,0 +1,27 @@
+name: abi-dev
+
+services:
+  postgres:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: abi_dev
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: abi_dev_superuser_local_only
+      ABI_APP_USER: abi_dev
+      ABI_APP_DB: abi_dev
+      ABI_APP_PASSWORD: abi_dev_local_password
+    ports:
+      - "127.0.0.1:55400:5432"
+    volumes:
+      - abi_dev_postgres:/var/lib/postgresql
+      - ./deploy/postgres/01-harden-app-role.sh:/docker-entrypoint-initdb.d/01-harden-app-role.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U abi_dev -d abi_dev"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  abi_dev_postgres:
+    name: abi_dev_postgres

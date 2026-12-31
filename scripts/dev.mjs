@@ -1,0 +1,94 @@
+import { randomBytes } from 'node:crypto';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const ENV_FILE = resolve(ROOT, '.env.development');
+const DEV_COMPOSE = resolve(ROOT, 'docker-compose.dev.yml');
+
+const DEFAULT_DB_URL = 'postgresql://abi_dev:abi_dev_local_password@127.0.0.1:55400/abi_dev';
+
+function ensureDevEnv() {
+  if (!existsSync(ENV_FILE)) {
+    const content = [
+      `NODE_ENV=development`,
+      `PORT=3400`,
+      `HOST=127.0.0.1`,
+      `PLATFORM_DB_URL=${DEFAULT_DB_URL}`,
+      `JWT_SECRET=${randomBytes(32).toString('hex')}`,
+      `DATA_SOURCE_SECRET_KEY=${randomBytes(32).toString('base64')}`,
+      `STORAGE_PATH=./storage`,
+      '',
+    ].join('\n');
+    writeFileSync(ENV_FILE, content, { mode: 0o600 });
+    process.stdout.write('[dev] created local .env.development with generated secrets\n');
+  }
+
+  const parsed = {};
+  for (const line of readFileSync(ENV_FILE, 'utf8').split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const eq = trimmed.indexOf('=');
+    if (eq === -1) continue;
+    parsed[trimmed.slice(0, eq)] = trimmed.slice(eq + 1);
+  }
+  return parsed;
+}
+
+function runSync(cmd, args, env = process.env) {
+  const result = spawnSync(cmd, args, { cwd: ROOT, env, stdio: 'inherit' });
+  if (result.status !== 0) {
+    process.exit(result.status ?? 1);
+  }
+}
+
+function main() {
+  const devEnv = ensureDevEnv();
+  const childEnv = { ...process.env, ...devEnv };
+
+  process.stdout.write('[dev] starting isolated PostgreSQL 18 (abi-dev)...\n');
+  runSync('docker', ['compose', '-f', DEV_COMPOSE, 'up', '-d', '--wait', 'postgres'], childEnv);
+
+  process.stdout.write('[dev] building @abi/shared...\n');
+  runSync('pnpm', ['--filter', '@abi/shared', 'build'], childEnv);
+
+  process.stdout.write('[dev] applying database migrations...\n');
+  runSync('pnpm', ['--filter', '@abi/api', 'db:migrate'], childEnv);
+
+  const children = [
+    spawn('pnpm', ['--filter', '@abi/shared', 'dev'], { cwd: ROOT, env: childEnv, stdio: 'inherit' }),
+    spawn('pnpm', ['--filter', '@abi/api', 'dev'], { cwd: ROOT, env: childEnv, stdio: 'inherit' }),
+    spawn('pnpm', ['--filter', '@abi/web', 'dev'], {
+      cwd: ROOT,
+      env: { ...childEnv, VITE_API_PROXY_TARGET: `http://127.0.0.1:${devEnv.PORT ?? '3400'}` },
+      stdio: 'inherit',
+    }),
+  ];
+
+  let shuttingDown = false;
+  const shutdown = (signal) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    for (const child of children) {
+      if (!child.killed) child.kill(signal);
+    }
+    setTimeout(() => process.exit(0), 2000).unref();
+  };
+
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+
+  for (const child of children) {
+    child.on('exit', (code) => {
+      if (!shuttingDown && code !== 0) {
+        process.stderr.write(`[dev] child process exited with code ${code}\n`);
+        shutdown('SIGTERM');
+        process.exitCode = code ?? 1;
+      }
+    });
+  }
+}
+
+main();

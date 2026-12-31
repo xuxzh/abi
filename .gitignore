@@ -1,0 +1,31 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+dist-sandbox/
+*.tsbuildinfo
+
+# Local environments & secrets
+.env
+.env.*
+!.env.example
+
+# Test & coverage artifacts
+coverage/
+test-results/
+playwright-report/
+blob-report/
+
+# Local runtime & storage
+storage/
+tmp/
+temp/
+
+# Worktrees & IDE / OS
+.worktrees/
+.DS_Store
+*.log
+.idea/
+.vscode/

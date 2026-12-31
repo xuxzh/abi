@@ -1,0 +1,136 @@
+name: abi
+
+services:
+  init:
+    image: alpine:3.21
+    restart: "no"
+    entrypoint: ["/bin/sh", "/init/init-secrets.sh"]
+    volumes:
+      - ./deploy/init/init-secrets.sh:/init/init-secrets.sh:ro
+      - abi_secrets_db:/secrets/db
+      - abi_secrets_app:/secrets/app
+    networks:
+      - abi_internal
+
+  postgres:
+    image: postgres:18
+    restart: unless-stopped
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    environment:
+      POSTGRES_DB: abi
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD_FILE: /run/abi/secrets/db/postgres_superuser_password
+      ABI_APP_USER: abi_app
+      ABI_APP_DB: abi
+      ABI_APP_PASSWORD_FILE: /run/abi/secrets/db/postgres_password
+    volumes:
+      - abi_postgres:/var/lib/postgresql
+      - abi_secrets_db:/run/abi/secrets/db:ro
+      - ./deploy/postgres/01-harden-app-role.sh:/docker-entrypoint-initdb.d/01-harden-app-role.sh:ro
+    networks:
+      - abi_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U abi_app -d abi"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+  migrate:
+    image: "${ABI_API_IMAGE:-abi-api:local}"
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    restart: "no"
+    depends_on:
+      init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: abi
+      POSTGRES_USER: abi_app
+      POSTGRES_PASSWORD_FILE: /run/abi/secrets/db/postgres_password
+    volumes:
+      - abi_secrets_db:/run/abi/secrets/db:ro
+    command: ["node", "dist/core/database/migrate-cli.js", "apply"]
+    networks:
+      - abi_internal
+
+  api:
+    image: "${ABI_API_IMAGE:-abi-api:local}"
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      NODE_ENV: production
+      PORT: "3001"
+      HOST: "0.0.0.0"
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: abi
+      POSTGRES_USER: abi_app
+      POSTGRES_PASSWORD_FILE: /run/abi/secrets/db/postgres_password
+      JWT_SECRET_FILE: /run/abi/secrets/app/jwt_secret
+      DATA_SOURCE_SECRET_KEY_FILE: /run/abi/secrets/app/data_source_secret_key
+      STORAGE_PATH: /var/lib/abi/storage
+      SANDBOX_STATUS: placeholder
+      MODEL_CONFIGURED: "false"
+    volumes:
+      - abi_secrets_db:/run/abi/secrets/db:ro
+      - abi_secrets_app:/run/abi/secrets/app:ro
+      - abi_storage:/var/lib/abi/storage
+    networks:
+      - abi_internal
+      - abi_edge
+      - abi_egress
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:3001/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))\""]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+
+  web:
+    image: "${ABI_WEB_IMAGE:-abi-web:local}"
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "${ABI_HTTP_PORT:-8480}:80"
+      - "${ABI_SANDBOX_PORT:-8481}:8081"
+    networks:
+      - abi_edge
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:80/ >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+
+volumes:
+  abi_postgres:
+  abi_storage:
+  abi_secrets_db:
+  abi_secrets_app:
+
+networks:
+  abi_internal:
+    internal: true
+  abi_edge:
+    driver: bridge
+  abi_egress:
+    driver: bridge

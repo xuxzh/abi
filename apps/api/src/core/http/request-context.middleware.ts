@@ -1,0 +1,17 @@
+import type { NextFunction, Request, Response } from 'express';
+import { newTraceId, runWithRequest, runWithTraceId } from './request-context.js';
+
+const TRACE_HEADER = 'x-trace-id';
+const SAFE_TRACE_ID = /^[A-Za-z0-9._:-]{1,128}$/;
+
+export function requestContextMiddleware(req: Request, res: Response, next: NextFunction): void {
+  const incoming = req.header(TRACE_HEADER);
+  const traceId = incoming && SAFE_TRACE_ID.test(incoming) ? incoming : newTraceId();
+  res.setHeader(TRACE_HEADER, traceId);
+
+  runWithRequest(req, () => {
+    runWithTraceId(traceId, () => {
+      next();
+    });
+  });
+}
