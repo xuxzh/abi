@@ -1,4 +1,8 @@
 import { AccessLogEntity } from './access-log.entity.js';
+import { DataSourceApprovedColumnEntity } from './data-source-approved-column.entity.js';
+import { DataSourceSchemaSnapshotEntity } from './data-source-schema-snapshot.entity.js';
+import { DataSourceSecretEntity } from './data-source-secret.entity.js';
+import { DataSourceEntity } from './data-source.entity.js';
 import { InstanceMetaEntity } from './instance-meta.entity.js';
 import { OperationAuditLogEntity } from './operation-audit-log.entity.js';
 import { ResourceGrantEntity } from './resource-grant.entity.js';
@@ -12,6 +16,10 @@ import { UserEntity } from './user.entity.js';
 
 export {
   AccessLogEntity,
+  DataSourceApprovedColumnEntity,
+  DataSourceEntity,
+  DataSourceSchemaSnapshotEntity,
+  DataSourceSecretEntity,
   InstanceMetaEntity,
   OperationAuditLogEntity,
   ResourceGrantEntity,
@@ -36,4 +44,8 @@ export const PLATFORM_ENTITIES = [
   SystemSettingEntity,
   OperationAuditLogEntity,
   AccessLogEntity,
+  DataSourceEntity,
+  DataSourceSecretEntity,
+  DataSourceSchemaSnapshotEntity,
+  DataSourceApprovedColumnEntity,
 ] as const;

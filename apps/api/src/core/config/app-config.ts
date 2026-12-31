@@ -105,6 +105,7 @@ const RawConfigSchema = z
     STORAGE_PATH: z.string().min(1).default('./storage'),
     SANDBOX_STATUS: z.enum(['placeholder', 'ok']).default('placeholder'),
     MODEL_CONFIGURED: BooleanFlagSchema,
+    DMDB_MODULE_PATH: z.string().min(1).optional(),
   })
   .strict()
   .superRefine((data, ctx) => {
@@ -134,6 +135,7 @@ export interface AppConfig {
   readonly storagePath: string;
   readonly sandboxStatus: 'placeholder' | 'ok';
   readonly modelConfigured: boolean;
+  readonly dmdbModulePath?: string | null;
 }
 
 export const APP_CONFIG = Symbol('APP_CONFIG');
@@ -193,6 +195,7 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     STORAGE_PATH: env.STORAGE_PATH,
     SANDBOX_STATUS: env.SANDBOX_STATUS,
     MODEL_CONFIGURED: env.MODEL_CONFIGURED,
+    DMDB_MODULE_PATH: env.DMDB_MODULE_PATH?.trim() || undefined,
   };
 
   const result = RawConfigSchema.safeParse(candidate);
@@ -220,6 +223,7 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     storagePath: result.data.STORAGE_PATH,
     sandboxStatus: result.data.SANDBOX_STATUS,
     modelConfigured: result.data.MODEL_CONFIGURED,
+    dmdbModulePath: result.data.DMDB_MODULE_PATH ?? null,
   };
 }
 

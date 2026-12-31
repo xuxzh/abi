@@ -42,6 +42,22 @@
     "./users": {
       "types": "./dist/users.d.ts",
       "default": "./dist/users.js"
+    },
+    "./sensitive-column-rules": {
+      "types": "./dist/sensitive-column-rules.d.ts",
+      "default": "./dist/sensitive-column-rules.js"
+    },
+    "./data-sources": {
+      "types": "./dist/data-sources.d.ts",
+      "default": "./dist/data-sources.js"
+    },
+    "./data-source-schema": {
+      "types": "./dist/data-source-schema.d.ts",
+      "default": "./dist/data-source-schema.js"
+    },
+    "./controlled-query": {
+      "types": "./dist/controlled-query.d.ts",
+      "default": "./dist/controlled-query.js"
     }
   },
   "scripts": {
