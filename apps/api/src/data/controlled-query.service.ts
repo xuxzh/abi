@@ -56,6 +56,12 @@ interface DataSourceQueryRow {
   pool_max: number;
 }
 
+export type ControlledQueryChannel = 'sql_workbench' | 'agent_explore';
+
+export interface ExecuteControlledQueryOptions {
+  readonly channel?: ControlledQueryChannel;
+}
+
 export type ControlledQueryAuditExecutionStatus =
   | 'succeeded'
   | 'timeout'
@@ -133,28 +139,35 @@ export class ControlledQueryService {
     actor: AuthContext,
     meta: MutationAuditMeta,
     signal?: AbortSignal,
+    options?: ExecuteControlledQueryOptions,
   ): Promise<ControlledQueryResponse> {
+    const channel: ControlledQueryChannel = options?.channel ?? 'sql_workbench';
+    const requiredChannelPermission =
+      channel === 'agent_explore' ? 'chat.use' : 'sql_workbench.use';
     const maxRows = clampMaxRows(input.maxRows);
     const timeoutMs = clampTimeoutMs(input.timeoutMs);
     const sqlFingerprint = computeSqlFingerprint(input.sql);
     const sqlSnippet = buildRedactedSqlSnippet(input.sql);
 
     const baseDetail = {
+      channel,
       sqlFingerprint,
       sqlSnippet,
       maxRows,
       timeoutMs,
     };
 
-    // 1. Strict server-side authorization: data_source.use ∩ sql_workbench.use ∩ Resource Grant(use).
+    // 1. Strict server-side authorization:
+    //    - sql_workbench: data_source.use ∩ sql_workbench.use ∩ Resource Grant(use)
+    //    - agent_explore: data_source.use ∩ chat.use ∩ Resource Grant(use)
     //    NO admin/manage bypass. Throw with auditContext so ForbiddenAuditListener writes a single audit row.
     const effectivePermissions = new Set(await this.authz.getEffectivePermissions(actor.userId));
     const missingPermissions: string[] = [];
     if (!effectivePermissions.has('data_source.use')) {
       missingPermissions.push('data_source.use');
     }
-    if (!effectivePermissions.has('sql_workbench.use')) {
-      missingPermissions.push('sql_workbench.use');
+    if (!effectivePermissions.has(requiredChannelPermission)) {
+      missingPermissions.push(requiredChannelPermission);
     }
     if (missingPermissions.length > 0) {
       throw new ForbiddenException({

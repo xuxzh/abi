@@ -19,27 +19,31 @@ import {
 import { SHARED_MESSAGES, SUPPORTED_LOCALES } from '../i18n.js';
 
 describe('@abi/shared authz contracts', () => {
-  it('registers exactly 13 canonical M1 function permissions and rejects legacy codes', () => {
-    expect(FUNCTION_PERMISSIONS).toHaveLength(13);
-    expect(new Set(FUNCTION_PERMISSIONS).size).toBe(13);
+  it('registers exactly 14 canonical function permissions (including export.use) and rejects legacy codes', () => {
+    expect(FUNCTION_PERMISSIONS).toHaveLength(14);
+    expect(new Set(FUNCTION_PERMISSIONS).size).toBe(14);
 
     expect(FunctionPermissionSchema.safeParse('user.manage').success).toBe(true);
     expect(FunctionPermissionSchema.safeParse('chat.use').success).toBe(true);
+    expect(FunctionPermissionSchema.safeParse('export.use').success).toBe(true);
     expect(FunctionPermissionSchema.safeParse('report.view').success).toBe(false);
     expect(FunctionPermissionSchema.safeParse('board.manage').success).toBe(false);
     expect(FunctionPermissionSchema.safeParse('menu.manage').success).toBe(false);
   });
 
-  it('defines immutable builtin role permission sets matching the M1 spec', () => {
+  it('defines immutable builtin role permission sets matching the spec (creator and viewer lack export.use)', () => {
     expect(BUILTIN_ROLE_CODES).toEqual(['admin', 'creator', 'viewer']);
     expect(BUILTIN_ROLE_PERMISSIONS.admin).toEqual(FUNCTION_PERMISSIONS);
+    expect(BUILTIN_ROLE_PERMISSIONS.admin).toContain('export.use');
     expect(BUILTIN_ROLE_PERMISSIONS.creator).toEqual([
       'chat.use',
       'page.view',
       'page.create',
       'page.publish',
     ]);
+    expect(BUILTIN_ROLE_PERMISSIONS.creator).not.toContain('export.use');
     expect(BUILTIN_ROLE_PERMISSIONS.viewer).toEqual(['page.view']);
+    expect(BUILTIN_ROLE_PERMISSIONS.viewer).not.toContain('export.use');
   });
 
   it('validates canonical resource kinds and allowed actions strictly', () => {
@@ -60,8 +64,8 @@ describe('@abi/shared authz contracts', () => {
     expect(isValidResourceAction('model', 'view')).toBe(false);
   });
 
-  it('exposes complete localized permission catalog for all 13 canonical permissions', () => {
-    expect(PERMISSION_CATALOG).toHaveLength(13);
+  it('exposes complete localized permission catalog for all 14 canonical permissions', () => {
+    expect(PERMISSION_CATALOG).toHaveLength(14);
     expect(PERMISSION_CATALOG.map((item) => item.code)).toEqual([...FUNCTION_PERMISSIONS]);
 
     for (const item of PERMISSION_CATALOG) {

@@ -1,9 +1,12 @@
 import {
   CONNECTION_LIMITS,
+  DATA_SOURCE_EGRESS_POLICIES,
+  DEFAULT_DATA_SOURCE_EGRESS_POLICY,
   DEFAULT_DIALECT_PORTS,
   defaultDialectSchema,
   translateSharedMessage,
   type DataSourceDialect,
+  type DataSourceEgressPolicy,
   type DataSourceSummary,
   type DialectCapabilities,
   type TestDataSourceConnectionResponse,
@@ -86,6 +89,12 @@ export function DataSourceForm({
   const [poolMax, setPoolMax] = useState(
     String(initialDataSource?.connectionConfig.poolMax ?? CONNECTION_LIMITS.defaultPoolMax),
   );
+  const [egressPolicy, setEgressPolicy] = useState<DataSourceEgressPolicy>(
+    initialDataSource?.egressPolicy ?? DEFAULT_DATA_SOURCE_EGRESS_POLICY,
+  );
+  const [allowExport, setAllowExport] = useState<boolean>(
+    initialDataSource?.allowExport ?? true,
+  );
 
   const [formError, setFormError] = useState<string | null>(null);
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
@@ -164,12 +173,16 @@ export function DataSourceForm({
           name: name.trim(),
           dialect,
           connectionConfig,
+          egressPolicy,
+          allowExport,
           ...(trimmedPassword !== undefined ? { password: trimmedPassword } : {}),
         });
       }
       return updateDataSource(initialDataSource!.id, {
         name: name.trim(),
         connectionConfig,
+        egressPolicy,
+        allowExport,
         ...(trimmedPassword !== undefined ? { password: trimmedPassword } : {}),
       });
     },
@@ -382,6 +395,45 @@ export function DataSourceForm({
             onChange={(e) => setPoolMax(e.target.value)}
           />
         </div>
+      </div>
+
+      <div className="space-y-3 rounded-sm border border-border bg-muted/30 p-3">
+        <div className="space-y-1.5">
+          <Label htmlFor="ds-form-egress-policy">{t('dataSources:fieldEgressPolicy')}</Label>
+          <select
+            id="ds-form-egress-policy"
+            className={SELECT_CLASS_NAME}
+            value={egressPolicy}
+            onChange={(e) => setEgressPolicy(e.target.value as DataSourceEgressPolicy)}
+          >
+            {DATA_SOURCE_EGRESS_POLICIES.map((policy) => (
+              <option key={policy} value={policy}>
+                {policy === 'metadata_only'
+                  ? t('dataSources:egressPolicyMetadataOnly')
+                  : policy === 'controlled_aggregate'
+                    ? t('dataSources:egressPolicyControlledAggregate')
+                    : t('dataSources:egressPolicyControlledDetail')}
+              </option>
+            ))}
+          </select>
+          <p className="text-xs text-muted-foreground">
+            {egressPolicy === 'metadata_only'
+              ? t('dataSources:egressPolicyMetadataOnlyHint')
+              : egressPolicy === 'controlled_aggregate'
+                ? t('dataSources:egressPolicyControlledAggregateHint')
+                : t('dataSources:egressPolicyControlledDetailHint')}
+          </p>
+        </div>
+
+        <label className="flex cursor-pointer items-center gap-2 text-sm text-foreground">
+          <input
+            type="checkbox"
+            className="h-4 w-4"
+            checked={allowExport}
+            onChange={(e) => setAllowExport(e.target.checked)}
+          />
+          <span>{t('dataSources:fieldAllowExport')}</span>
+        </label>
       </div>
 
       <div className="space-y-2 rounded-sm border border-border bg-muted/30 p-3">

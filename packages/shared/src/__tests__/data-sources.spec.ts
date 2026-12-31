@@ -1,9 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
+  COLUMN_EGRESS_MODES,
+  COLUMN_MASKING_RULES,
+  ColumnEgressModeSchema,
+  ColumnMaskingRuleSchema,
   ControlledQueryRequestSchema,
   ControlledQueryResponseSchema,
   CreateDataSourceRequestSchema,
+  DATA_SOURCE_EGRESS_POLICIES,
+  DEFAULT_COLUMN_MASKING_RULE,
+  DEFAULT_DATA_SOURCE_EGRESS_POLICY,
   DataSourceDialectSchema,
+  DataSourceEgressPolicySchema,
   DataSourceSummarySchema,
   DemoSourceProvisionResponseSchema,
   DemoSourceRemoveResponseSchema,
@@ -12,10 +20,13 @@ import {
   SchemaSnapshotSchema,
   StructuredConnectionConfigSchema,
   UpdateApprovedScopeRequestSchema,
+  UpdateDataSourceRequestSchema,
   defaultDialectSchema,
   isExactDecimalLogicalType,
   isSensitiveColumnName,
   mapDialectNativeType,
+  resolveEffectiveColumnEgress,
+  validateColumnEgressTightening,
 } from '../index.js';
 
 describe('@abi/shared M2 data source contracts', () => {
@@ -209,6 +220,8 @@ describe('@abi/shared M2 data source contracts', () => {
       dialect: 'postgresql',
       status: 'active',
       isDemo: true,
+      egressPolicy: 'controlled_aggregate',
+      allowExport: true,
       connectionConfig: {
         host: '10.0.0.5',
         port: 5432,
@@ -293,6 +306,8 @@ describe('@abi/shared M2 data source contracts', () => {
           column: 'id',
           approvedAt: '2026-12-31T00:06:00.000Z',
           driftStatus: 'active',
+          egressMode: 'inherit',
+          maskingRule: null,
         },
       ],
       driftedEntries: [],
@@ -352,6 +367,8 @@ describe('@abi/shared M2 data source contracts', () => {
         dialect: 'postgresql',
         status: 'active',
         isDemo: true,
+        egressPolicy: 'controlled_aggregate',
+        allowExport: true,
         connectionConfig: {
           host: 'postgres',
           port: 5432,
@@ -410,5 +427,88 @@ describe('@abi/shared M2 data source contracts', () => {
         tablesDropped: 0,
       }).success,
     ).toBe(false);
+  });
+
+  it('validates M4 three-tier egress policies, column egress modes, masking rules, and monotonic tightening', () => {
+    expect(DATA_SOURCE_EGRESS_POLICIES).toEqual([
+      'metadata_only',
+      'controlled_aggregate',
+      'controlled_detail',
+    ]);
+    expect(DEFAULT_DATA_SOURCE_EGRESS_POLICY).toBe('controlled_aggregate');
+    expect(COLUMN_EGRESS_MODES).toEqual(['inherit', 'masked', 'block_egress']);
+    expect(COLUMN_MASKING_RULES).toEqual(['partial_mask', 'hash', 'redact']);
+    expect(DEFAULT_COLUMN_MASKING_RULE).toBe('partial_mask');
+
+    expect(DataSourceEgressPolicySchema.safeParse('allow_all').success).toBe(false);
+    expect(ColumnEgressModeSchema.safeParse('allow_detail').success).toBe(false);
+    expect(ColumnMaskingRuleSchema.safeParse('aes').success).toBe(false);
+
+    // Update accepts egressPolicy / allowExport independently
+    expect(UpdateDataSourceRequestSchema.safeParse({ egressPolicy: 'metadata_only' }).success).toBe(true);
+    expect(UpdateDataSourceRequestSchema.safeParse({ allowExport: false }).success).toBe(true);
+    expect(UpdateDataSourceRequestSchema.safeParse({}).success).toBe(false);
+
+    // Approved scope update accepts optional egressMode and maskingRule
+    expect(
+      UpdateApprovedScopeRequestSchema.safeParse({
+        columns: [
+          {
+            database: 'abi_demo',
+            schema: 'public',
+            table: 'customers',
+            column: 'phone',
+            egressMode: 'masked',
+            maskingRule: 'hash',
+          },
+          {
+            database: 'abi_demo',
+            schema: 'public',
+            table: 'customers',
+            column: 'email',
+            egressMode: 'block_egress',
+          },
+        ],
+      }).success,
+    ).toBe(true);
+
+    // Monotonic tightening: metadata_only rejects masked (cannot relax zero-value ceiling)
+    expect(validateColumnEgressTightening('metadata_only', 'inherit', null).ok).toBe(true);
+    expect(validateColumnEgressTightening('metadata_only', 'block_egress', null).ok).toBe(true);
+    expect(validateColumnEgressTightening('metadata_only', 'masked', 'partial_mask')).toMatchObject({
+      ok: false,
+      reason: 'cannot_relax_metadata_only',
+    });
+
+    // Non-masked mode rejects explicit maskingRule
+    expect(validateColumnEgressTightening('controlled_detail', 'inherit', 'hash')).toMatchObject({
+      ok: false,
+      reason: 'masking_rule_not_allowed',
+    });
+    expect(validateColumnEgressTightening('controlled_aggregate', 'block_egress', 'redact')).toMatchObject({
+      ok: false,
+      reason: 'masking_rule_not_allowed',
+    });
+
+    // Masked mode defaults maskingRule to partial_mask
+    expect(validateColumnEgressTightening('controlled_aggregate', 'masked', null)).toEqual({
+      ok: true,
+      egressMode: 'masked',
+      maskingRule: 'partial_mask',
+    });
+
+    // Effective resolution always respects source ceiling even if DB row was previously masked
+    expect(resolveEffectiveColumnEgress('metadata_only', 'masked', 'hash')).toEqual({
+      effectiveMode: 'block_egress',
+      maskingRule: null,
+    });
+    expect(resolveEffectiveColumnEgress('controlled_detail', 'masked', null)).toEqual({
+      effectiveMode: 'masked',
+      maskingRule: 'partial_mask',
+    });
+    expect(resolveEffectiveColumnEgress('controlled_aggregate', 'inherit', null)).toEqual({
+      effectiveMode: 'inherit',
+      maskingRule: null,
+    });
   });
 });

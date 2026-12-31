@@ -19,6 +19,8 @@ function entry(
     approvedAt: NOW,
     approvedBy: null,
     driftStatus,
+    egressMode: 'inherit',
+    maskingRule: null,
   };
 }
 

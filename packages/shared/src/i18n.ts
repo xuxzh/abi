@@ -174,6 +174,8 @@ export const SHARED_MESSAGES: Record<Locale, Record<string, string>> = {
     'permission.sql_workbench.use.description': '在受控只读 SQL 工作台中编写并执行查询',
     'permission.model.manage.label': '管理模型供应商',
     'permission.model.manage.description': '配置大语言模型供应商与调用策略',
+    'permission.export.use.label': '导出探索结果',
+    'permission.export.use.description': '按权同步导出数据探索结果为 CSV 或 Markdown',
     'system.settingVersionConflict': '系统设置已被其他会话修改，请刷新最新配置后重试',
     'system.settingNotFound': '系统设置项不存在',
     'system.duplicateSettingKey': '单次更新中存在重复的系统设置项',
@@ -204,6 +206,8 @@ export const SHARED_MESSAGES: Record<Locale, Record<string, string>> = {
     'dataSource.permissionDenied': '没有权限访问该数据源',
     'dataSource.invalidApprovedColumn': '审核范围包含无效、通配符或当前快照中不存在的列',
     'dataSource.demoNotConfigured': '当前实例未配置隔离演示库凭据',
+    'dataSource.egressPolicyRelaxForbidden': '列级外发配置只能收紧不能放宽数据源主策略上限',
+    'dataSource.invalidEgressConfig': '列级外发模式与脱敏规则组合无效',
     'controlledQuery.readOnlyViolation': '受控查询仅允许只读 SELECT 语句',
     'controlledQuery.scopeViolation': '查询引用了未在审核范围内的表或列',
     'controlledQuery.wildcardForbidden': '禁止使用 SELECT * 或 alias.*，请显式列出字段',
@@ -387,6 +391,9 @@ export const SHARED_MESSAGES: Record<Locale, Record<string, string>> = {
       'Author and run read-only queries in the SQL Workbench',
     'permission.model.manage.label': 'Manage Model Providers',
     'permission.model.manage.description': 'Configure LLM providers and model routing policies',
+    'permission.export.use.label': 'Export Exploration Results',
+    'permission.export.use.description':
+      'Export authorized exploration results as CSV or Markdown',
     'system.settingVersionConflict':
       'System setting was modified by another session; please reload and retry',
     'system.settingNotFound': 'System setting not found',
@@ -418,6 +425,9 @@ export const SHARED_MESSAGES: Record<Locale, Record<string, string>> = {
     'dataSource.permissionDenied': 'Permission denied for this data source',
     'dataSource.invalidApprovedColumn': 'Approved scope contains an invalid, wildcard, or unknown column not present in the latest snapshot',
     'dataSource.demoNotConfigured': 'Isolated demo database credentials are not configured',
+    'dataSource.egressPolicyRelaxForbidden':
+      'Column-level egress settings can only tighten and never relax the data source egress policy ceiling',
+    'dataSource.invalidEgressConfig': 'Invalid combination of column egress mode and masking rule',
     'controlledQuery.readOnlyViolation': 'Controlled queries allow only read-only SELECT statements',
     'controlledQuery.scopeViolation': 'Query references tables or columns outside the approved scope',
     'controlledQuery.wildcardForbidden': 'SELECT * and alias.* are forbidden; list columns explicitly',

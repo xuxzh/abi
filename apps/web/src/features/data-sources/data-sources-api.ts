@@ -8,7 +8,7 @@ import {
   RawSchemaWithScopeResponseSchema,
   SchemaSnapshotSchema,
   TestDataSourceConnectionResponseSchema,
-  type ApprovedScopeColumnRef,
+  type ApprovedScopeColumnUpdate,
   type ApprovedScopeResponse,
   type CreateDataSourceRequest,
   type DataSourceListQuery,
@@ -161,7 +161,7 @@ export async function fetchRawSchemaWithScope(
 
 export async function updateApprovedScope(
   id: string,
-  columns: ApprovedScopeColumnRef[],
+  columns: ApprovedScopeColumnUpdate[],
 ): Promise<ApprovedScopeResponse> {
   return fetchApiData(`/api/v1/data-sources/${id}/approved-scope`, ApprovedScopeResponseSchema, {
     method: 'PUT',
