@@ -10,6 +10,8 @@ import { PasswordService } from './password.service.js';
 import { PermissionGuard } from './permission.guard.js';
 import { RateLimitGuard } from './rate-limit.guard.js';
 import { RateLimitService } from './rate-limit.service.js';
+import { ResourceGrantsController } from './resource-grants.controller.js';
+import { ResourceGrantsService } from './resource-grants.service.js';
 import { RolesController } from './roles.controller.js';
 import { RolesService } from './roles.service.js';
 import { SessionService } from './session.service.js';
@@ -18,7 +20,13 @@ import { SetupService } from './setup.service.js';
 
 @Global()
 @Module({
-  controllers: [SetupController, AuthController, RolesController, NavController],
+  controllers: [
+    SetupController,
+    AuthController,
+    RolesController,
+    ResourceGrantsController,
+    NavController,
+  ],
   providers: [
     PasswordService,
     RateLimitService,
@@ -30,6 +38,7 @@ import { SetupService } from './setup.service.js';
     ForbiddenAuditListener,
     { provide: FORBIDDEN_AUDIT_HOOK, useExisting: ForbiddenAuditListener },
     RolesService,
+    ResourceGrantsService,
     SetupService,
     AuthService,
   ],
@@ -43,6 +52,7 @@ import { SetupService } from './setup.service.js';
     PermissionGuard,
     FORBIDDEN_AUDIT_HOOK,
     RolesService,
+    ResourceGrantsService,
     SetupService,
     AuthService,
   ],

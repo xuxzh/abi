@@ -11,6 +11,8 @@ export {
   AuthorizationService,
   type AssertLastActiveAdminOptions,
   type PermissionCheckResult,
+  type ResourceAccessCheckResult,
+  type ResourceAccessQuery,
 } from './authorization.service.js';
 export { ForbiddenAuditListener } from './forbidden-audit.listener.js';
 export { IdentityModule } from './identity.module.js';
@@ -21,6 +23,7 @@ export {
   RequirePermissions,
 } from './permission.guard.js';
 export { RolesService, type RoleMutationAuditMeta } from './roles.service.js';
+export { ResourceGrantsService } from './resource-grants.service.js';
 export {
   RATE_LIMIT_META_KEY,
   RateLimit,
