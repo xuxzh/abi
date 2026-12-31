@@ -58,6 +58,10 @@
     "./controlled-query": {
       "types": "./dist/controlled-query.d.ts",
       "default": "./dist/controlled-query.js"
+    },
+    "./models": {
+      "types": "./dist/models.d.ts",
+      "default": "./dist/models.js"
     }
   },
   "scripts": {

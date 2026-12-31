@@ -97,6 +97,7 @@ const RawConfigSchema = z
     PLATFORM_DB_POOL_MAX: PoolMaxSchema,
     JWT_SECRET: z.string().min(32, 'must be at least 32 characters'),
     DATA_SOURCE_SECRET_KEY: Base64Key32Schema,
+    MODEL_SECRET_KEY: Base64Key32Schema.optional(),
     BOOTSTRAP_ADMIN_TOKEN: z.string().min(16, 'must be at least 16 characters').optional(),
     ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().int().min(1).max(86400).default(900),
     AUTH_RATE_LIMIT_ENABLED: BooleanTrueFlagSchema,
@@ -137,6 +138,7 @@ export interface AppConfig {
   readonly platformDbPoolMax: number;
   readonly jwtSecret: string;
   readonly dataSourceSecretKey: string;
+  readonly modelSecretKey?: string | null;
   readonly bootstrapAdminToken: string | null;
   readonly accessTokenTtlSeconds: number;
   readonly authRateLimitEnabled: boolean;
@@ -249,6 +251,7 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     PLATFORM_DB_POOL_MAX: env.PLATFORM_DB_POOL_MAX,
     JWT_SECRET: readEnvOrFile(env, 'JWT_SECRET'),
     DATA_SOURCE_SECRET_KEY: readEnvOrFile(env, 'DATA_SOURCE_SECRET_KEY'),
+    MODEL_SECRET_KEY: readEnvOrFile(env, 'MODEL_SECRET_KEY'),
     BOOTSTRAP_ADMIN_TOKEN: readEnvOrFile(env, 'BOOTSTRAP_ADMIN_TOKEN'),
     ACCESS_TOKEN_TTL_SECONDS: env.ACCESS_TOKEN_TTL_SECONDS,
     AUTH_RATE_LIMIT_ENABLED: env.AUTH_RATE_LIMIT_ENABLED,
@@ -277,6 +280,7 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     platformDbPoolMax: result.data.PLATFORM_DB_POOL_MAX,
     jwtSecret: result.data.JWT_SECRET,
     dataSourceSecretKey: result.data.DATA_SOURCE_SECRET_KEY,
+    modelSecretKey: result.data.MODEL_SECRET_KEY ?? null,
     bootstrapAdminToken: result.data.BOOTSTRAP_ADMIN_TOKEN ?? null,
     accessTokenTtlSeconds: result.data.ACCESS_TOKEN_TTL_SECONDS,
     authRateLimitEnabled: result.data.AUTH_RATE_LIMIT_ENABLED,

@@ -4,6 +4,9 @@ import { DataSourceSchemaSnapshotEntity } from './data-source-schema-snapshot.en
 import { DataSourceSecretEntity } from './data-source-secret.entity.js';
 import { DataSourceEntity } from './data-source.entity.js';
 import { InstanceMetaEntity } from './instance-meta.entity.js';
+import { ModelProviderSecretEntity } from './model-provider-secret.entity.js';
+import { ModelProviderEntity } from './model-provider.entity.js';
+import { ModelEntity } from './model.entity.js';
 import { OperationAuditLogEntity } from './operation-audit-log.entity.js';
 import { ResourceGrantEntity } from './resource-grant.entity.js';
 import { RoleMemberEntity } from './role-member.entity.js';
@@ -21,6 +24,9 @@ export {
   DataSourceSchemaSnapshotEntity,
   DataSourceSecretEntity,
   InstanceMetaEntity,
+  ModelEntity,
+  ModelProviderEntity,
+  ModelProviderSecretEntity,
   OperationAuditLogEntity,
   ResourceGrantEntity,
   RoleEntity,
@@ -48,4 +54,7 @@ export const PLATFORM_ENTITIES = [
   DataSourceSecretEntity,
   DataSourceSchemaSnapshotEntity,
   DataSourceApprovedColumnEntity,
+  ModelProviderEntity,
+  ModelProviderSecretEntity,
+  ModelEntity,
 ] as const;

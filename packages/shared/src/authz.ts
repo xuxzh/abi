@@ -315,6 +315,7 @@ export const NavigationCapabilitiesSchema = z
         users: z.boolean(),
         roles: z.boolean(),
         resourceGrants: z.boolean(),
+        models: z.boolean(),
         systemSettings: z.boolean(),
         audit: z.boolean(),
       })
@@ -343,6 +344,7 @@ export function projectNavigationCapabilities(
     users: has('user.manage'),
     roles: has('role.manage'),
     resourceGrants: has('role.manage'),
+    models: has('model.manage'),
     systemSettings: has('system.settings.read') || has('system.settings.write'),
     audit: has('audit.read'),
   };
