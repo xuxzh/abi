@@ -13,6 +13,9 @@ import {
   DialectRegistryService,
   defaultDriverResolver,
 } from './dialects/dialect-registry.service.js';
+import { MysqlAdapter } from './dialects/mysql/mysql.adapter.js';
+import { PostgresqlAdapter } from './dialects/postgresql/postgresql.adapter.js';
+import { ExternalPoolManagerService } from './pool-manager/external-pool-manager.service.js';
 
 @Module({
   controllers: [DataSourcesController],
@@ -21,14 +24,24 @@ import {
     DataSourceSecretService,
     { provide: DNS_LOOKUP, useValue: defaultDnsLookup },
     ConnectionSecurityGuardService,
-    { provide: DIALECT_ADAPTERS, useValue: [] },
+    PostgresqlAdapter,
+    MysqlAdapter,
+    {
+      provide: DIALECT_ADAPTERS,
+      useFactory: (pg: PostgresqlAdapter, mysql: MysqlAdapter) => [pg, mysql],
+      inject: [PostgresqlAdapter, MysqlAdapter],
+    },
     { provide: DRIVER_RESOLVER, useValue: defaultDriverResolver },
     DialectRegistryService,
+    ExternalPoolManagerService,
   ],
   exports: [
     DataSourceSecretService,
     ConnectionSecurityGuardService,
     DialectRegistryService,
+    ExternalPoolManagerService,
+    PostgresqlAdapter,
+    MysqlAdapter,
     DNS_LOOKUP,
     DIALECT_ADAPTERS,
     DRIVER_RESOLVER,

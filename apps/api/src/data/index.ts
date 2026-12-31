@@ -43,9 +43,47 @@ export {
   type DialectTestResult,
 } from './dialects/dialect-adapter.js';
 export {
+  DialectExecutionError,
+  computeSqlLineColumn,
+  extractVendorCode,
+  normalizeQueryCellValue,
+  redactDialectErrorMessage,
+} from './dialects/dialect-error.js';
+export {
   DRIVER_RESOLVER,
   DialectRegistryService,
   defaultDriverResolver,
   type DriverProbeResult,
   type DriverResolver,
 } from './dialects/dialect-registry.service.js';
+export {
+  MysqlAdapter,
+  type MysqlManagedPool,
+} from './dialects/mysql/mysql.adapter.js';
+export {
+  PostgresqlAdapter,
+  type PostgresqlManagedPool,
+} from './dialects/postgresql/postgresql.adapter.js';
+export {
+  scanSqlNoise,
+  stripSqlNoise,
+  type SqlNoiseKind,
+  type SqlNoiseOptions,
+  type SqlNoiseScanResult,
+  type SqlNoiseSpan,
+} from './dialects/sql-lexer.js';
+export {
+  compileNamedParams,
+  extractNamedParams,
+  type CompiledNamedQuery,
+  type NamedParamOccurrence,
+} from './dialects/sql-param-compiler.js';
+export {
+  assertReadOnlySql,
+  stripSingleTrailingSemicolon,
+} from './dialects/sql-read-only-policy.js';
+export {
+  ExternalPoolManagerService,
+  buildPoolFingerprint,
+  normalizePoolMax,
+} from './pool-manager/external-pool-manager.service.js';
