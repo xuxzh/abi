@@ -1,0 +1,13 @@
+{
+  "manifestVersion": 1,
+  "skills": [
+    {
+      "id": "structured-answer",
+      "version": "1.0.0",
+      "description": "Organizes complex questions, option comparisons, and step-by-step breakdowns into clear structured Markdown.",
+      "taskTypes": ["structured_answer", "comparison", "decomposition"],
+      "entry": "structured-answer/1.0.0/SKILL.md",
+      "sha256": "f9987616c3dc6a77223ac254f1ccff9ed703a6f02a9ab6aa82d7069bd39bdacb"
+    }
+  ]
+}

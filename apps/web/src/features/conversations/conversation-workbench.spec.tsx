@@ -77,6 +77,17 @@ describe('ConversationWorkbenchPage & store', () => {
       page: 1,
       pageSize: 50,
     });
+    vi.spyOn(conversationsApi, 'fetchSkills').mockResolvedValue({
+      items: [
+        {
+          id: 'structured-answer',
+          version: '1.0.0',
+          description: 'Structured output',
+          taskTypes: ['structured_answer'],
+          sha256: 'a'.repeat(64),
+        },
+      ],
+    });
     vi.spyOn(conversationsApi, 'fetchConversationDetail').mockImplementation(async (id) => {
       if (id === CONV_1.id) return CONV_1;
       if (id === CONV_2.id) return CONV_2;
@@ -140,6 +151,7 @@ describe('ConversationWorkbenchPage & store', () => {
     const draftInput = screen.getByLabelText('Message draft') as HTMLTextAreaElement;
     const skillSelect = screen.getByLabelText('Skill') as HTMLSelectElement;
 
+    await screen.findByRole('option', { name: 'structured-answer' });
     fireEvent.change(draftInput, { target: { value: 'Draft for one' } });
     fireEvent.change(skillSelect, { target: { value: 'structured-answer' } });
 

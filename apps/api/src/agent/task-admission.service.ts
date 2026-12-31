@@ -36,6 +36,7 @@ import type { MutationAuditMeta } from '../core/http/mutation-meta.js';
 import type { AuthContext } from '../identity/index.js';
 import { getNaturalMinuteWindow } from '../models/model-probe-rate-limiter.service.js';
 import { AuditWriteService } from '../system/audit/audit-write.service.js';
+import { SkillCatalogService } from './skill-catalog.service.js';
 import { computeTaskRequestFingerprint } from './task-fingerprint.js';
 
 /** Transaction-scoped PG advisory lock key ('ABI3') serializing user/global active-task checks. */
@@ -151,6 +152,7 @@ export class TaskAdmissionService {
     @Inject(AuditWriteService) private readonly audit: AuditWriteService,
     @Inject(CLOCK) private readonly clock: Clock,
     @Optional() @Inject(TASK_DISPATCHER) private dispatcher?: TaskDispatcher,
+    @Optional() @Inject(SkillCatalogService) private readonly skillCatalog?: SkillCatalogService,
   ) {}
 
   setDispatcherIfUnset(dispatcher: TaskDispatcher): void {
@@ -261,6 +263,13 @@ export class TaskAdmissionService {
           input.modelId,
         );
 
+        const resolvedSkill = this.skillCatalog
+          ? this.skillCatalog.resolveSkillForAdmission({
+              content: input.content,
+              explicitSkillId: input.skillId,
+            })
+          : { pinned: null, effectiveContent: input.content };
+
         // 4. Serialize cross-conversation active-task quota checks with a transaction-scoped advisory lock.
         await manager.query('SELECT pg_advisory_xact_lock($1)', [
           TASK_ADMISSION_CONCURRENCY_LOCK_KEY,
@@ -358,6 +367,7 @@ export class TaskAdmissionService {
           action: effectiveAction,
           explicitAction: input.action ?? null,
           content: input.content,
+          effectiveContent: resolvedSkill.effectiveContent,
           modelIdSpecified: Object.prototype.hasOwnProperty.call(input, 'modelId'),
           explicitModelId: input.modelId ?? null,
           skillIdSpecified: Object.prototype.hasOwnProperty.call(input, 'skillId'),
@@ -382,6 +392,7 @@ export class TaskAdmissionService {
           outputPricePerMillion: resolvedModel.output_price_per_million,
           cacheReadPricePerMillion: resolvedModel.cache_read_price_per_million,
           cacheWritePricePerMillion: resolvedModel.cache_write_price_per_million,
+          skill: resolvedSkill.pinned,
           budgets: {
             maxModelCalls: TASK_MAX_MODEL_CALLS,
             maxToolCalls: TASK_MAX_TOOL_CALLS,
@@ -404,6 +415,7 @@ export class TaskAdmissionService {
              model_id,
              provider_id,
              skill_id,
+             skill_version,
              input_snapshot,
              config_snapshot,
              next_event_seq,
@@ -412,7 +424,7 @@ export class TaskAdmissionService {
              updated_at
            )
            VALUES (
-             $1, $2, $3, $4, $5, $6, $7, 'accepted', $8, $9, $10, $11::jsonb, $12::jsonb, 2, $13, $13, $13
+             $1, $2, $3, $4, $5, $6, $7, 'accepted', $8, $9, $10, $11, $12::jsonb, $13::jsonb, 2, $14, $14, $14
            )
            RETURNING
              id,
@@ -438,7 +450,8 @@ export class TaskAdmissionService {
             input.relatedTaskId ?? null,
             resolvedModel.id,
             resolvedModel.provider_id,
-            input.skillId ?? null,
+            resolvedSkill.pinned?.id ?? null,
+            resolvedSkill.pinned?.version ?? null,
             JSON.stringify(inputSnapshot),
             JSON.stringify(configSnapshot),
             now.toISOString(),
