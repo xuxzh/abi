@@ -9,7 +9,7 @@ import {
   type UserSessionSummary,
   type UserStatus,
 } from '@abi/shared';
-import { Inject, Injectable, UnauthorizedException } from '@nestjs/common';
+import { Inject, Injectable, Optional, UnauthorizedException } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { SignJWT, jwtVerify } from 'jose';
 import type { EntityManager } from 'typeorm';
@@ -20,6 +20,7 @@ import { UserSessionEntity } from '../core/database/entities/user-session.entity
 import { UserEntity } from '../core/database/entities/user.entity.js';
 import { unpackMutationRows } from '../core/database/pg-helpers.js';
 import { PlatformDatabaseService } from '../core/database/platform-database.service.js';
+import { SecurityInvalidationService } from '../core/runtime/security-invalidation.service.js';
 import { AuditWriteService } from '../system/audit/audit-write.service.js';
 import type { AuthContext } from './auth-context.js';
 import {
@@ -87,6 +88,9 @@ export class SessionService {
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(CLOCK) private readonly clock: Clock,
     @Inject(AuditWriteService) private readonly audit: AuditWriteService,
+    @Optional()
+    @Inject(SecurityInvalidationService)
+    private readonly invalidation?: SecurityInvalidationService,
   ) {
     this.jwtSecretKey = new TextEncoder().encode(config.jwtSecret);
   }
@@ -635,7 +639,11 @@ export class SessionService {
       [now, reason.slice(0, 64), sessionId],
       manager,
     );
-    return unpackMutationRows<{ id: string }>(raw).length > 0;
+    const revoked = unpackMutationRows<{ id: string }>(raw).length > 0;
+    if (revoked) {
+      this.invalidation?.emit({ type: 'session_revoked', sessionId });
+    }
+    return revoked;
   }
 
   async revokeSessionByRefreshToken(
@@ -654,7 +662,15 @@ export class SessionService {
       manager,
     );
     const row = unpackMutationRows<{ id: string; user_id: string }>(raw)[0];
-    return row ? { sessionId: row.id, userId: row.user_id } : null;
+    if (row) {
+      this.invalidation?.emit({
+        type: 'session_revoked',
+        sessionId: row.id,
+        userId: row.user_id,
+      });
+      return { sessionId: row.id, userId: row.user_id };
+    }
+    return null;
   }
 
   async revokeAllUserSessions(
@@ -680,7 +696,11 @@ export class SessionService {
 
     sql += ' RETURNING id';
     const raw = await this.db.query(sql, params, manager);
-    return unpackMutationRows<{ id: string }>(raw).length;
+    const count = unpackMutationRows<{ id: string }>(raw).length;
+    if (count > 0) {
+      this.invalidation?.emit({ type: 'session_revoked', userId });
+    }
+    return count;
   }
 
   setRefreshCookie(

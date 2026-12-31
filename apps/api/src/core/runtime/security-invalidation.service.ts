@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 
 export type SecurityInvalidationEvent =
   | { readonly type: 'user_disabled'; readonly userId: string }
+  | { readonly type: 'session_revoked'; readonly userId?: string; readonly sessionId?: string }
   | { readonly type: 'user_roles_changed'; readonly userId: string }
   | { readonly type: 'role_permissions_changed'; readonly roleId: string }
   | { readonly type: 'role_members_changed'; readonly roleId: string; readonly userIds: readonly string[] }

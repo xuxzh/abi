@@ -3,6 +3,8 @@ import {
   TASK_MAX_OUTPUT_TOKENS,
   TASK_MAX_TOOL_CALLS,
   TASK_MODEL_REQUEST_TIMEOUT_MS,
+  TASK_SSE_SNAPSHOT_BYTES,
+  TASK_SSE_SNAPSHOT_INTERVAL_MS,
   TASK_TIMEOUT_MS,
   TASK_UPSTREAM_IDLE_TIMEOUT_MS,
   type ModelCurrency,
@@ -62,6 +64,7 @@ import {
   type TaskAborter,
   type TaskDispatcher,
 } from './task-admission.service.js';
+import { TaskEventStreamService } from './task-event-stream.service.js';
 import {
   ToolRegistry,
   createGuardedAgentTools,
@@ -269,6 +272,9 @@ export class AgentRunnerService
     @Optional()
     @Inject(ExecutionLockService)
     private readonly executionLock?: ExecutionLockService,
+    @Optional()
+    @Inject(TaskEventStreamService)
+    private readonly streams?: TaskEventStreamService,
   ) {}
 
   onModuleInit(): void {
@@ -324,6 +330,9 @@ export class AgentRunnerService
       case 'user_disabled':
       case 'user_roles_changed':
         return task.owner_user_id === event.userId;
+      case 'session_revoked':
+        // Ordinary session logout/revocation disconnects SSE only; eligible tasks keep running (ADR 0004 Q35).
+        return false;
       case 'role_members_changed':
         return event.userIds.includes(task.owner_user_id);
       case 'role_permissions_changed':
@@ -349,6 +358,9 @@ export class AgentRunnerService
       }
       if (!check.ok && check.failure.terminationCategory === 'security') {
         entry.securityFailure = check.failure;
+        // Immediately purge buffered deltas and close live SSE streams (ADR 0004 Q54),
+        // without waiting for an in-flight upstream request to unwind.
+        this.streams?.terminateTaskForSecurity(entry.task.id, entry.task.conversation_id);
         entry.controller.abort(new Error(check.failure.code));
       }
     } catch (error) {
@@ -531,7 +543,7 @@ export class AgentRunnerService
 
       // Create placeholder assistant message and record task.started + message.started events.
       const nowIso = this.clock.now().toISOString();
-      assistantMessageId = await this.db.runInTransaction(async (manager) => {
+      const startedMeta = await this.db.runInTransaction(async (manager) => {
         const msgRows = (await manager.query(
           `INSERT INTO abi_agent_message (
              conversation_id, task_id, owner_user_id, role, status, content, covered_event_seq, created_at, updated_at
@@ -558,6 +570,18 @@ export class AgentRunnerService
         const nextSeq = Number(seqRows[0]?.next_event_seq ?? 4);
         const startedSeq = nextSeq - 2;
         const msgStartedSeq = nextSeq - 1;
+        const startedPayload = {
+          taskId: task.id,
+          conversationId: task.conversation_id,
+          modelId: cfg.modelId,
+          providerId: cfg.providerId,
+          startedAt: nowIso,
+        };
+        const msgStartedPayload = {
+          taskId: task.id,
+          messageId: msgId,
+          role: 'assistant' as const,
+        };
 
         await manager.query(
           `INSERT INTO abi_agent_task_event (conversation_id, task_id, seq, event_type, payload, created_at)
@@ -568,25 +592,74 @@ export class AgentRunnerService
             task.conversation_id,
             task.id,
             startedSeq,
-            JSON.stringify({
-              taskId: task.id,
-              conversationId: task.conversation_id,
-              modelId: cfg.modelId,
-              providerId: cfg.providerId,
-              startedAt: nowIso,
-            }),
+            JSON.stringify(startedPayload),
             msgStartedSeq,
-            JSON.stringify({
-              taskId: task.id,
-              messageId: msgId,
-              role: 'assistant',
-            }),
+            JSON.stringify(msgStartedPayload),
             nowIso,
           ],
         );
 
-        return msgId;
+        return { msgId, startedSeq, msgStartedSeq, startedPayload, msgStartedPayload };
       });
+
+      assistantMessageId = startedMeta.msgId;
+      this.streams?.publishPersistedEvent({
+        conversationId: task.conversation_id,
+        taskId: task.id,
+        seq: startedMeta.startedSeq,
+        eventType: 'task.started',
+        payload: startedMeta.startedPayload,
+        at: nowIso,
+      });
+      this.streams?.publishPersistedEvent({
+        conversationId: task.conversation_id,
+        taskId: task.id,
+        seq: startedMeta.msgStartedSeq,
+        eventType: 'message.started',
+        payload: startedMeta.msgStartedPayload,
+        at: nowIso,
+      });
+
+      let lastSnapshotAtMs = this.clock.now().getTime();
+      let bytesSinceSnapshot = 0;
+      let lastDeltaSeq = startedMeta.msgStartedSeq;
+      let snapshotInFlight = false;
+      const flushSnapshot = (force: boolean) => {
+        if (!assistantMessageId || activeEntry?.securityFailure || snapshotInFlight) {
+          return;
+        }
+        const nowMs = this.clock.now().getTime();
+        if (
+          !force &&
+          nowMs - lastSnapshotAtMs < TASK_SSE_SNAPSHOT_INTERVAL_MS &&
+          bytesSinceSnapshot < TASK_SSE_SNAPSHOT_BYTES
+        ) {
+          return;
+        }
+        snapshotInFlight = true;
+        lastSnapshotAtMs = nowMs;
+        bytesSinceSnapshot = 0;
+        const snapshotContent = accumulatedText;
+        const coveredSeq = lastDeltaSeq;
+        const msgId = assistantMessageId;
+        void this.db
+          .query(
+            `UPDATE abi_agent_message
+             SET content = $2,
+                 covered_event_seq = GREATEST(covered_event_seq, $3),
+                 updated_at = $4
+             WHERE id = $1 AND status = 'streaming'`,
+            [msgId, snapshotContent, coveredSeq, this.clock.now().toISOString()],
+          )
+          .catch((err) => {
+            this.logger.warn(
+              `Snapshot flush failed for message ${msgId}: ${err instanceof Error ? err.message : 'unknown'}`,
+            );
+          })
+          .finally(() => {
+            snapshotInFlight = false;
+          });
+      };
 
       // On-demand skill loading with strict SHA-256 & path containment re-verification.
       let systemPrompt = PLAIN_CHAT_SYSTEM_PROMPT;
@@ -933,6 +1006,17 @@ export class AgentRunnerService
               if (event.type === 'text_delta' && typeof event.delta === 'string') {
                 streamedText += event.delta;
                 accumulatedText += event.delta;
+                if (assistantMessageId && event.delta.length > 0 && !activeEntry?.securityFailure) {
+                  lastDeltaSeq =
+                    this.streams?.emitDelta(
+                      task.conversation_id,
+                      task.id,
+                      assistantMessageId,
+                      event.delta,
+                    ) ?? lastDeltaSeq;
+                  bytesSinceSnapshot += Buffer.byteLength(event.delta, 'utf8');
+                  flushSnapshot(false);
+                }
               }
               if (event.type === 'done') {
                 finalMessage = sanitizeAssistantMessage(event.message);
@@ -1664,8 +1748,9 @@ export class AgentRunnerService
           : input.nextStatus === 'interrupted'
             ? 'task.interrupted'
             : 'task.failed';
+    const minNextSeq = this.streams?.getNextMinSeq(input.taskId) ?? 1;
 
-    return this.db.runInTransaction(async (manager) => {
+    const committed = await this.db.runInTransaction(async (manager) => {
       const updated = extractRows<{ next_event_seq: number; status: TaskStatus }>(
         await manager.query(
           `UPDATE abi_agent_task
@@ -1675,7 +1760,7 @@ export class AgentRunnerService
                last_error_code = $6,
                last_error_message_key = $7,
                finished_at = $8,
-               next_event_seq = next_event_seq + 1,
+               next_event_seq = GREATEST(next_event_seq, $9) + 1,
                updated_at = $8
            WHERE id = $1
              AND execution_id = $2
@@ -1690,6 +1775,7 @@ export class AgentRunnerService
             input.errorCode,
             input.errorMessageKey,
             nowIso,
+            minNextSeq,
           ],
         ),
       );
@@ -1701,6 +1787,18 @@ export class AgentRunnerService
 
       const eventSeq = Number(row.next_event_seq) - 1;
       const safeContent = input.assistantStatus === 'hidden' ? '' : input.assistantContent;
+      const terminalPayload = {
+        taskId: input.taskId,
+        assistantMessageId: input.assistantMessageId,
+        status: input.nextStatus,
+        reasonCode: input.reasonCode,
+        terminationCategory: input.terminationCategory,
+        modelCallsUsed: input.modelCallsUsed,
+        durationMs: Math.max(0, Math.round(input.durationMs)),
+        errorCode: input.errorCode,
+        errorMessageKey: input.errorMessageKey,
+        usage: input.usageSummary,
+      };
 
       await manager.query(
         `UPDATE abi_agent_message
@@ -1720,18 +1818,7 @@ export class AgentRunnerService
           input.taskId,
           eventSeq,
           eventType,
-          JSON.stringify({
-            taskId: input.taskId,
-            assistantMessageId: input.assistantMessageId,
-            status: input.nextStatus,
-            reasonCode: input.reasonCode,
-            terminationCategory: input.terminationCategory,
-            modelCallsUsed: input.modelCallsUsed,
-            durationMs: Math.max(0, Math.round(input.durationMs)),
-            errorCode: input.errorCode,
-            errorMessageKey: input.errorMessageKey,
-            usage: input.usageSummary,
-          }),
+          JSON.stringify(terminalPayload),
           nowIso,
         ],
       );
@@ -1765,8 +1852,27 @@ export class AgentRunnerService
       );
 
       this.taskAdmission.clearCancelGraceTimer?.(input.taskId);
-      return row.status;
+      return { status: row.status, eventSeq, terminalPayload };
     });
+
+    if (!committed) {
+      return null;
+    }
+
+    if (input.terminationCategory === 'security') {
+      this.streams?.terminateTaskForSecurity(input.taskId, input.conversationId);
+    } else {
+      this.streams?.publishPersistedEvent({
+        conversationId: input.conversationId,
+        taskId: input.taskId,
+        seq: committed.eventSeq,
+        eventType,
+        payload: committed.terminalPayload,
+        at: nowIso,
+      });
+    }
+
+    return committed.status;
   }
 }
 

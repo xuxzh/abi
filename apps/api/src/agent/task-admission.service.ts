@@ -44,6 +44,7 @@ import { getNaturalMinuteWindow } from '../models/model-probe-rate-limiter.servi
 import { AuditWriteService } from '../system/audit/audit-write.service.js';
 import { ExecutionLockService } from './execution-lock.service.js';
 import { SkillCatalogService } from './skill-catalog.service.js';
+import { TaskEventStreamService } from './task-event-stream.service.js';
 import { computeTaskRequestFingerprint } from './task-fingerprint.js';
 
 /** Transaction-scoped PG advisory lock key ('ABI3') serializing user/global active-task checks. */
@@ -204,6 +205,9 @@ export class TaskAdmissionService implements OnModuleDestroy {
     @Optional() @Inject(TASK_DISPATCHER) private dispatcher?: TaskDispatcher,
     @Optional() @Inject(ExecutionLockService) private readonly executionLock?: ExecutionLockService,
     @Optional() @Inject(SkillCatalogService) private readonly skillCatalog?: SkillCatalogService,
+    @Optional()
+    @Inject(TaskEventStreamService)
+    private readonly streams?: TaskEventStreamService,
   ) {}
 
   setDispatcherIfUnset(dispatcher: TaskDispatcher): void {
@@ -977,6 +981,13 @@ export class TaskAdmissionService implements OnModuleDestroy {
     const now = this.clock.now();
     const nowIso = now.toISOString();
 
+    type PendingSseEvent = {
+      readonly seq: number;
+      readonly eventType: 'task.cancelled' | 'task.cancelling';
+      readonly payload: Record<string, unknown>;
+    };
+
+    const emitHolder: { value: PendingSseEvent | null } = { value: null };
     let result: CancelTaskResponse;
     try {
       result = await this.db.runInTransaction(async (manager) => {
@@ -1033,7 +1044,10 @@ export class TaskAdmissionService implements OnModuleDestroy {
         const previousStatus = task.status;
 
         if (task.status === 'accepted') {
-          const eventSeq = Number(task.next_event_seq);
+          const eventSeq = Math.max(
+            Number(task.next_event_seq),
+            this.streams?.getNextMinSeq(taskId) ?? 1,
+          );
           const updated = extractRows<TaskCancelRow>(
             await manager.query(
               `UPDATE abi_agent_task
@@ -1041,7 +1055,7 @@ export class TaskAdmissionService implements OnModuleDestroy {
                    reason_code = 'USER_CANCELLED',
                    termination_category = 'user_cancel',
                    finished_at = $3,
-                   next_event_seq = next_event_seq + 1,
+                   next_event_seq = $4,
                    updated_at = $3
                WHERE id = $1 AND conversation_id = $2 AND status = 'accepted'
                RETURNING
@@ -1049,10 +1063,18 @@ export class TaskAdmissionService implements OnModuleDestroy {
                  request_fingerprint_version, request_fingerprint, action,
                  status, reason_code, termination_category, execution_id,
                  next_event_seq, accepted_at, cancelling_at, finished_at`,
-              [taskId, conversationId, nowIso],
+              [taskId, conversationId, nowIso, eventSeq + 1],
             ),
           );
           const row = updated[0]!;
+
+          const cancelPayload = {
+            taskId,
+            conversationId,
+            status: 'cancelled' as const,
+            reasonCode: 'USER_CANCELLED',
+            terminationCategory: 'user_cancel' as const,
+          };
 
           await manager.query(
             `INSERT INTO abi_agent_task_event (conversation_id, task_id, seq, event_type, payload, created_at)
@@ -1061,13 +1083,7 @@ export class TaskAdmissionService implements OnModuleDestroy {
               conversationId,
               taskId,
               eventSeq,
-              JSON.stringify({
-                taskId,
-                conversationId,
-                status: 'cancelled',
-                reasonCode: 'USER_CANCELLED',
-                terminationCategory: 'user_cancel',
-              }),
+              JSON.stringify(cancelPayload),
               nowIso,
             ],
           );
@@ -1095,6 +1111,12 @@ export class TaskAdmissionService implements OnModuleDestroy {
             manager,
           );
 
+          emitHolder.value = {
+            seq: eventSeq,
+            eventType: 'task.cancelled',
+            payload: cancelPayload,
+          };
+
           return {
             conversationId: row.conversation_id,
             taskId: row.id,
@@ -1109,7 +1131,10 @@ export class TaskAdmissionService implements OnModuleDestroy {
         }
 
         if (task.status === 'running') {
-          const eventSeq = Number(task.next_event_seq);
+          const eventSeq = Math.max(
+            Number(task.next_event_seq),
+            this.streams?.getNextMinSeq(taskId) ?? 1,
+          );
           const updated = extractRows<TaskCancelRow>(
             await manager.query(
               `UPDATE abi_agent_task
@@ -1117,7 +1142,7 @@ export class TaskAdmissionService implements OnModuleDestroy {
                    reason_code = 'USER_CANCELLED',
                    termination_category = 'user_cancel',
                    cancelling_at = $3,
-                   next_event_seq = next_event_seq + 1,
+                   next_event_seq = $4,
                    updated_at = $3
                WHERE id = $1 AND conversation_id = $2 AND status = 'running'
                RETURNING
@@ -1125,10 +1150,18 @@ export class TaskAdmissionService implements OnModuleDestroy {
                  request_fingerprint_version, request_fingerprint, action,
                  status, reason_code, termination_category, execution_id,
                  next_event_seq, accepted_at, cancelling_at, finished_at`,
-              [taskId, conversationId, nowIso],
+              [taskId, conversationId, nowIso, eventSeq + 1],
             ),
           );
           const row = updated[0]!;
+
+          const cancellingPayload = {
+            taskId,
+            conversationId,
+            status: 'cancelling' as const,
+            reasonCode: 'USER_CANCELLED',
+            terminationCategory: 'user_cancel' as const,
+          };
 
           await manager.query(
             `INSERT INTO abi_agent_task_event (conversation_id, task_id, seq, event_type, payload, created_at)
@@ -1137,13 +1170,7 @@ export class TaskAdmissionService implements OnModuleDestroy {
               conversationId,
               taskId,
               eventSeq,
-              JSON.stringify({
-                taskId,
-                conversationId,
-                status: 'cancelling',
-                reasonCode: 'USER_CANCELLED',
-                terminationCategory: 'user_cancel',
-              }),
+              JSON.stringify(cancellingPayload),
               nowIso,
             ],
           );
@@ -1170,6 +1197,12 @@ export class TaskAdmissionService implements OnModuleDestroy {
             },
             manager,
           );
+
+          emitHolder.value = {
+            seq: eventSeq,
+            eventType: 'task.cancelling',
+            payload: cancellingPayload,
+          };
 
           return {
             conversationId: row.conversation_id,
@@ -1208,7 +1241,17 @@ export class TaskAdmissionService implements OnModuleDestroy {
       throw error;
     }
 
-    // After commit: propagate AbortSignal and enforce the 5s cancel grace window.
+    // After commit: notify active SSE subscribers, propagate AbortSignal, and enforce grace window.
+    if (emitHolder.value) {
+      this.streams?.publishPersistedEvent({
+        conversationId,
+        taskId,
+        seq: emitHolder.value.seq,
+        eventType: emitHolder.value.eventType,
+        payload: emitHolder.value.payload,
+        at: nowIso,
+      });
+    }
     if (result.acceptedCancel && result.status === 'cancelling') {
       this.aborter?.abortTask(taskId);
       this.scheduleCancelGraceTimeout(conversationId, taskId);
@@ -1249,13 +1292,13 @@ export class TaskAdmissionService implements OnModuleDestroy {
                reason_code = COALESCE(reason_code, 'USER_CANCELLED'),
                termination_category = COALESCE(termination_category, 'user_cancel'),
                finished_at = $3,
-               next_event_seq = next_event_seq + 1,
+               next_event_seq = GREATEST(next_event_seq, $4) + 1,
                updated_at = $3
            WHERE id = $1
              AND conversation_id = $2
              AND status = 'cancelling'
            RETURNING id, assistant_message_id, next_event_seq, termination_category`,
-          [taskId, conversationId, nowIso],
+          [taskId, conversationId, nowIso, this.streams?.getNextMinSeq(taskId) ?? 1],
         ),
       );
       const row = updated[0];
@@ -1287,6 +1330,15 @@ export class TaskAdmissionService implements OnModuleDestroy {
         }
       }
 
+      const gracePayload = {
+        taskId,
+        conversationId,
+        status: 'cancelled' as const,
+        reasonCode: 'USER_CANCELLED',
+        terminationCategory: row.termination_category ?? ('user_cancel' as const),
+        graceExpired: true,
+      };
+
       await manager.query(
         `INSERT INTO abi_agent_task_event (conversation_id, task_id, seq, event_type, payload, created_at)
          VALUES ($1, $2, $3, 'task.cancelled', $4::jsonb, $5)`,
@@ -1294,17 +1346,23 @@ export class TaskAdmissionService implements OnModuleDestroy {
           conversationId,
           taskId,
           eventSeq,
-          JSON.stringify({
-            taskId,
-            conversationId,
-            status: 'cancelled',
-            reasonCode: 'USER_CANCELLED',
-            terminationCategory: row.termination_category ?? 'user_cancel',
-            graceExpired: true,
-          }),
+          JSON.stringify(gracePayload),
           nowIso,
         ],
       );
+
+      if (row.termination_category === 'security') {
+        this.streams?.terminateTaskForSecurity(taskId, conversationId);
+      } else {
+        this.streams?.publishPersistedEvent({
+          conversationId,
+          taskId,
+          seq: eventSeq,
+          eventType: 'task.cancelled',
+          payload: gracePayload,
+          at: nowIso,
+        });
+      }
 
       return true;
     });

@@ -12,6 +12,7 @@ import { EXECUTION_LOCK_EXIT_HANDLER, ExecutionLockService } from './execution-l
 import { SkillCatalogService } from './skill-catalog.service.js';
 import { SkillsController } from './skills.controller.js';
 import { TASK_DISPATCHER, TaskAdmissionService } from './task-admission.service.js';
+import { TaskEventStreamService } from './task-event-stream.service.js';
 import { TaskRecoveryService } from './task-recovery.service.js';
 import { TasksController } from './tasks.controller.js';
 import { ToolRegistry } from './tool-runtime.js';
@@ -24,6 +25,7 @@ import { ToolRegistry } from './tool-runtime.js';
     ExecutionLockService,
     ConversationsService,
     TaskAdmissionService,
+    TaskEventStreamService,
     AgentRunnerService,
     DataRetentionService,
     SkillCatalogService,
@@ -40,6 +42,7 @@ import { ToolRegistry } from './tool-runtime.js';
   exports: [
     ConversationsService,
     TaskAdmissionService,
+    TaskEventStreamService,
     AgentRunnerService,
     DataRetentionService,
     ExecutionLockService,
