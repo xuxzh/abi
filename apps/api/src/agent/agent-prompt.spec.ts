@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest';
 import {
   MAX_CONTEXT_QA_PAIRS,
   PLAIN_CHAT_SYSTEM_PROMPT,
+  buildHistoryPolicyPlaceholder,
   buildModelContextMessages,
   checkPlainChatContextWindow,
   estimateTextTokens,
   extractSafeAssistantText,
+  formatConfirmedContextPrompt,
 } from './agent-prompt.js';
 
 describe('agent-prompt', () => {
@@ -127,5 +129,30 @@ describe('agent-prompt', () => {
     expect(result.fits).toBe(false);
     expect(result.reasonCode).toBe('CONTEXT_WINDOW_EXCEEDED');
     expect(result.messages).toHaveLength(0);
+  });
+
+  it('formats confirmed exploration context only when non-empty and builds zero-value policy placeholders', () => {
+    expect(formatConfirmedContextPrompt(null)).toBeNull();
+    expect(formatConfirmedContextPrompt({})).toBeNull();
+    const formatted = formatConfirmedContextPrompt({
+      appliedMetricCodes: ['effective_sales'],
+      preferredCurrency: 'CNY',
+      confirmedClarifications: [
+        {
+          clarificationId: '11111111-1111-4111-8111-111111111111',
+          summary: 'Status? -> Completed orders only',
+          confirmedAt: '2026-12-31T12:00:00.000Z',
+        },
+      ],
+    });
+    expect(formatted).toContain('effective_sales');
+    expect(formatted).toContain('CNY');
+    expect(formatted).toContain('Completed orders only');
+
+    expect(buildHistoryPolicyPlaceholder('permission_denied')).toMatch(/revoked or denied/i);
+    expect(buildHistoryPolicyPlaceholder('data_source_inactive')).toMatch(/inactive/i);
+    expect(buildHistoryPolicyPlaceholder('egress_tightened', 'metadata_only')).toContain(
+      'metadata_only',
+    );
   });
 });

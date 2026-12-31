@@ -2,6 +2,9 @@ import {
   TASK_MAX_TOOL_CALLS,
   type DataSourceScope,
   type DataSourceScopeMode,
+  type ExplorationClarificationRequestedPayload,
+  type ExplorationPresentationReadyPayload,
+  type ExplorationQueryExecutedPayload,
   type FunctionPermission,
 } from '@abi/shared';
 import type {
@@ -31,7 +34,16 @@ export interface ToolTaskRuntimeContext {
   readonly providerId: string;
   readonly taskSalt: string;
   readonly dataSourceScope: DataSourceScope;
-  readonly onClarificationRequested?: (clarificationId: string) => void;
+  readonly onClarificationRequested?: (
+    clarificationId: string,
+    payload?: ExplorationClarificationRequestedPayload,
+  ) => void | Promise<void>;
+  readonly onQueryExecuted?: (
+    payload: ExplorationQueryExecutedPayload,
+  ) => void | Promise<void>;
+  readonly onPresentationReady?: (
+    payload: ExplorationPresentationReadyPayload,
+  ) => void | Promise<void>;
 }
 
 export interface ToolExecutionContext {

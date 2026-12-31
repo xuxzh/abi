@@ -1,4 +1,5 @@
 import {
+  ExplorationConfirmedContextSchema,
   TASK_MAX_MODEL_CALLS,
   TASK_MAX_MODEL_RETRIES,
   TASK_MAX_OUTPUT_TOKENS,
@@ -8,8 +9,13 @@ import {
   TASK_SSE_SNAPSHOT_INTERVAL_MS,
   TASK_TIMEOUT_MS,
   TASK_UPSTREAM_IDLE_TIMEOUT_MS,
+  resolveEffectiveColumnEgress,
+  type ApprovedScopeColumnRef,
+  type DataSourceEgressPolicy,
   type DataSourceScope,
   type DataSourceScopeMode,
+  type ExplorationConfirmedContext,
+  type ExplorationEgressDecision,
   type ModelCurrency,
   type ModelProviderAuthMode,
   type ModelProviderProtocol,
@@ -33,7 +39,7 @@ import {
   type TranscriptContext,
   type Usage,
 } from '@earendil-works/pi-ai';
-import { Inject, Injectable, Logger, Optional, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
+import { Inject, Injectable, Logger, NotFoundException, Optional, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { CLOCK, type Clock } from '../core/clock/clock.js';
 import { APP_CONFIG, type AppConfig } from '../core/config/app-config.js';
@@ -64,10 +70,14 @@ import {
   MAX_CONTEXT_QA_PAIRS,
   PLAIN_CHAT_SYSTEM_PROMPT,
   buildExplorationSystemPrompt,
+  buildHistoryPolicyPlaceholder,
   buildModelContextMessages,
   extractSafeAssistantText,
+  formatConfirmedContextPrompt,
   type CompletedQaPair,
+  type HistoryRedactionReason,
 } from './agent-prompt.js';
+import { DataSourceSchemaService, scopeRefKey } from '../data/data-source-schema.service.js';
 import { generateTaskEgressSalt } from '../data/egress-gate.js';
 import { ExplorationToolsService } from './exploration-tools.service.js';
 import { SkillCatalogService } from './skill-catalog.service.js';
@@ -105,6 +115,7 @@ interface TaskSnapshotRow {
     contextStartTaskId?: string | null;
     contextStartAt?: string | null;
     dataSourceScope?: DataSourceScope | null;
+    confirmedContext?: ExplorationConfirmedContext | null;
   };
   config_snapshot: {
     modelId: string;
@@ -272,6 +283,9 @@ export class AgentRunnerService
     @Optional()
     @Inject(ExplorationToolsService)
     private readonly explorationTools?: ExplorationToolsService,
+    @Optional()
+    @Inject(DataSourceSchemaService)
+    private readonly dataSourceSchema?: DataSourceSchemaService,
   ) {}
 
   onModuleInit(): void {
@@ -714,6 +728,13 @@ export class AgentRunnerService
 
       // On-demand skill loading with strict SHA-256 & path containment re-verification.
       let systemPrompt = baseSystemPrompt;
+      if (isExplorationMode) {
+        const confirmedContext = await this.resolveTaskConfirmedContext(task);
+        const confirmedBlock = formatConfirmedContextPrompt(confirmedContext);
+        if (confirmedBlock) {
+          systemPrompt = `${systemPrompt}\n\n${confirmedBlock}`;
+        }
+      }
       const effectiveUserContent = task.input_snapshot.effectiveContent ?? task.input_snapshot.content;
       if (cfg.skill) {
         if (!this.skillCatalog) {
@@ -1555,8 +1576,32 @@ export class AgentRunnerService
           providerId: cfg.providerId,
           taskSalt,
           dataSourceScope,
-          onClarificationRequested: () => {
+          onQueryExecuted: async (payload) => {
+            await this.recordPersistedTaskEvent(
+              task.conversation_id,
+              task.id,
+              'exploration.query_executed',
+              payload as unknown as Record<string, unknown>,
+            );
+          },
+          onPresentationReady: async (payload) => {
+            await this.recordPersistedTaskEvent(
+              task.conversation_id,
+              task.id,
+              'exploration.presentation_ready',
+              payload as unknown as Record<string, unknown>,
+            );
+          },
+          onClarificationRequested: async (_clarificationId, payload) => {
             clarificationRequested = true;
+            if (payload) {
+              await this.recordPersistedTaskEvent(
+                task.conversation_id,
+                task.id,
+                'exploration.clarification_requested',
+                payload as unknown as Record<string, unknown>,
+              );
+            }
           },
         },
         signal: taskAbort.signal,
@@ -1840,6 +1885,260 @@ export class AgentRunnerService
     return { mode: 'none' };
   }
 
+  private async resolveTaskConfirmedContext(
+    task: TaskSnapshotRow,
+  ): Promise<ExplorationConfirmedContext | null> {
+    if (task.input_snapshot.confirmedContext) {
+      const parsed = ExplorationConfirmedContextSchema.safeParse(
+        task.input_snapshot.confirmedContext,
+      );
+      return parsed.success ? parsed.data : null;
+    }
+    const rows = (await this.db.query(
+      `SELECT confirmed_context
+       FROM abi_agent_conversation
+       WHERE id = $1
+       LIMIT 1`,
+      [task.conversation_id],
+    )) as Array<{ confirmed_context?: unknown }>;
+    const parsed = ExplorationConfirmedContextSchema.safeParse(rows[0]?.confirmed_context);
+    return parsed.success ? parsed.data : null;
+  }
+
+  /**
+   * Re-verifies every historical turn that produced an Exploration Result against
+   * the user's live `data_source.use` permission, live Resource Grant, active status,
+   * Approved Scope / drift status, and latest Egress Policy (ADR 0005 Q14).
+   * Failing turns have their assistant content replaced with a zero-value policy placeholder.
+   */
+  private async revalidateExplorationHistoryPairs(
+    ownerUserId: string,
+    pairs: CompletedQaPair[],
+  ): Promise<CompletedQaPair[]> {
+    if (pairs.length === 0) return pairs;
+    const taskIds = pairs.map((p) => p.taskId);
+    const resultRows = (await this.db.query(
+      `SELECT task_id, data_source_id, referenced_columns, egress_decision
+       FROM abi_exploration_query_result
+       WHERE task_id = ANY($1::uuid[])
+         AND owner_user_id = $2`,
+      [taskIds, ownerUserId],
+    )) as Array<{
+      task_id: string;
+      data_source_id: string | null;
+      referenced_columns: ApprovedScopeColumnRef[] | null;
+      egress_decision: ExplorationEgressDecision;
+    }>;
+
+    if (!Array.isArray(resultRows) || resultRows.length === 0) {
+      return pairs;
+    }
+
+    const byTaskId = new Map<string, typeof resultRows>();
+    for (const row of resultRows) {
+      const list = byTaskId.get(row.task_id) ?? [];
+      list.push(row);
+      byTaskId.set(row.task_id, list);
+    }
+
+    const hasExplorePerm = await this.authorization.hasPermissions(ownerUserId, [
+      'chat.use',
+      'data_source.use',
+    ]);
+
+    type DsCheckState =
+      | { readonly ok: false; readonly reason: HistoryRedactionReason; readonly livePolicy?: DataSourceEgressPolicy }
+      | {
+          readonly ok: true;
+          readonly egressPolicy: DataSourceEgressPolicy;
+          readonly activeKeys: Set<string>;
+          readonly driftedKeys: Set<string>;
+          readonly blockedKeys: Set<string>;
+        };
+
+    const dsCache = new Map<string, DsCheckState>();
+    const checkDataSource = async (dsId: string): Promise<DsCheckState> => {
+      const cached = dsCache.get(dsId);
+      if (cached) return cached;
+
+      if (!hasExplorePerm) {
+        const res: DsCheckState = { ok: false, reason: 'permission_denied' };
+        dsCache.set(dsId, res);
+        return res;
+      }
+
+      const hasGrant =
+        typeof this.authorization.hasResourceAccess === 'function'
+          ? await this.authorization.hasResourceAccess({
+              userId: ownerUserId,
+              requiredPermission: 'data_source.use',
+              resourceKind: 'data_source',
+              resourceId: dsId,
+              action: 'use',
+            })
+          : true;
+      if (!hasGrant) {
+        const res: DsCheckState = { ok: false, reason: 'permission_denied' };
+        dsCache.set(dsId, res);
+        return res;
+      }
+
+      if (this.dataSourceSchema) {
+        try {
+          const catalog = await this.dataSourceSchema.loadApprovedActiveCatalog(dsId);
+          if (catalog.status !== 'active') {
+            const res: DsCheckState = {
+              ok: false,
+              reason: 'data_source_inactive',
+              livePolicy: catalog.egressPolicy,
+            };
+            dsCache.set(dsId, res);
+            return res;
+          }
+          const activeKeys = new Set<string>();
+          const blockedKeys = new Set<string>();
+          for (const entry of catalog.activeEntries) {
+            const key = scopeRefKey(entry);
+            activeKeys.add(key);
+            const eff = resolveEffectiveColumnEgress(
+              catalog.egressPolicy,
+              entry.egressMode,
+              entry.maskingRule,
+            );
+            if (eff.effectiveMode === 'block_egress') {
+              blockedKeys.add(key);
+            }
+          }
+          const driftedKeys = new Set(catalog.driftedEntries.map((entry) => scopeRefKey(entry)));
+          const res: DsCheckState = {
+            ok: true,
+            egressPolicy: catalog.egressPolicy,
+            activeKeys,
+            driftedKeys,
+            blockedKeys,
+          };
+          dsCache.set(dsId, res);
+          return res;
+        } catch (error) {
+          if (error instanceof NotFoundException) {
+            const res: DsCheckState = { ok: false, reason: 'data_source_deleted' };
+            dsCache.set(dsId, res);
+            return res;
+          }
+          throw error;
+        }
+      }
+
+      const dsRows = (await this.db.query(
+        `SELECT status, egress_policy FROM abi_data_source WHERE id = $1 LIMIT 1`,
+        [dsId],
+      )) as Array<{ status: string; egress_policy: DataSourceEgressPolicy }>;
+      const ds = dsRows[0];
+      if (!ds) {
+        const res: DsCheckState = { ok: false, reason: 'data_source_deleted' };
+        dsCache.set(dsId, res);
+        return res;
+      }
+      if (ds.status !== 'active') {
+        const res: DsCheckState = {
+          ok: false,
+          reason: 'data_source_inactive',
+          livePolicy: ds.egress_policy,
+        };
+        dsCache.set(dsId, res);
+        return res;
+      }
+      const res: DsCheckState = {
+        ok: true,
+        egressPolicy: ds.egress_policy,
+        activeKeys: new Set(),
+        driftedKeys: new Set(),
+        blockedKeys: new Set(),
+      };
+      dsCache.set(dsId, res);
+      return res;
+    };
+
+    const sanitized: CompletedQaPair[] = [];
+    for (const pair of pairs) {
+      const associated = byTaskId.get(pair.taskId);
+      if (!associated || associated.length === 0) {
+        sanitized.push(pair);
+        continue;
+      }
+
+      let redactReason: HistoryRedactionReason | null = null;
+      let redactPolicy: DataSourceEgressPolicy | undefined;
+
+      for (const row of associated) {
+        if (!row.data_source_id) {
+          redactReason = 'data_source_deleted';
+          break;
+        }
+        const dsState = await checkDataSource(row.data_source_id);
+        if (!dsState.ok) {
+          redactReason = dsState.reason;
+          redactPolicy = dsState.livePolicy;
+          break;
+        }
+
+        const refs = Array.isArray(row.referenced_columns) ? row.referenced_columns : [];
+        if (this.dataSourceSchema) {
+          for (const ref of refs) {
+            const key = scopeRefKey(ref);
+            if (dsState.driftedKeys.has(key)) {
+              redactReason = 'scope_drifted';
+              break;
+            }
+            if (!dsState.activeKeys.has(key)) {
+              redactReason = 'unapproved_column';
+              break;
+            }
+          }
+          if (redactReason) break;
+        }
+
+        const sentValuesToModel =
+          row.egress_decision === 'aggregate_allowed' ||
+          row.egress_decision === 'detail_allowed';
+        if (sentValuesToModel) {
+          if (dsState.egressPolicy === 'metadata_only') {
+            redactReason = 'egress_tightened';
+            redactPolicy = dsState.egressPolicy;
+            break;
+          }
+          if (
+            dsState.egressPolicy === 'controlled_aggregate' &&
+            row.egress_decision === 'detail_allowed'
+          ) {
+            redactReason = 'egress_tightened';
+            redactPolicy = dsState.egressPolicy;
+            break;
+          }
+          if (
+            this.dataSourceSchema &&
+            refs.some((ref) => dsState.blockedKeys.has(scopeRefKey(ref)))
+          ) {
+            redactReason = 'egress_tightened';
+            redactPolicy = dsState.egressPolicy;
+            break;
+          }
+        }
+      }
+
+      if (redactReason) {
+        sanitized.push({
+          ...pair,
+          assistantContent: buildHistoryPolicyPlaceholder(redactReason, redactPolicy),
+        });
+      } else {
+        sanitized.push(pair);
+      }
+    }
+
+    return sanitized;
+  }
+
   private async resolveEffectivePermissions(userId: string) {
     if (typeof this.authorization.getEffectivePermissions === 'function') {
       return this.authorization.getEffectivePermissions(userId);
@@ -1950,7 +2249,7 @@ export class AgentRunnerService
       }
     }
 
-    return pairs;
+    return this.revalidateExplorationHistoryPairs(task.owner_user_id, pairs);
   }
 
   private async verifyLiveEligibilityAndConfig(
@@ -2188,30 +2487,74 @@ export class AgentRunnerService
     return typeof used === 'number' ? used : null;
   }
 
+  private async recordPersistedTaskEvent(
+    conversationId: string,
+    taskId: string,
+    eventType:
+      | 'exploration.query_executed'
+      | 'exploration.presentation_ready'
+      | 'exploration.clarification_requested',
+    payload: Record<string, unknown>,
+  ): Promise<void> {
+    const nowIso = this.clock.now().toISOString();
+    const minNextSeq = this.streams?.getNextMinSeq(taskId) ?? 1;
+    const seq = await this.db.runInTransaction(async (manager) => {
+      const seqRows = unpackMutationRows<{ next_event_seq: number }>(
+        await manager.query(
+          `UPDATE abi_agent_task
+           SET next_event_seq = GREATEST(next_event_seq, $3) + 1,
+               updated_at = $2
+           WHERE id = $1
+           RETURNING next_event_seq`,
+          [taskId, nowIso, minNextSeq],
+        ),
+      );
+      const allocatedSeq = Number(seqRows[0]?.next_event_seq ?? 2) - 1;
+      await manager.query(
+        `INSERT INTO abi_agent_task_event (conversation_id, task_id, seq, event_type, payload, created_at)
+         VALUES ($1, $2, $3, $4, $5::jsonb, $6)`,
+        [conversationId, taskId, allocatedSeq, eventType, JSON.stringify(payload), nowIso],
+      );
+      return allocatedSeq;
+    });
+
+    this.streams?.publishPersistedEvent({
+      conversationId,
+      taskId,
+      seq,
+      eventType,
+      payload,
+      at: nowIso,
+    });
+  }
+
   private async recordToolEvent(
     conversationId: string,
     taskId: string,
     event: SanitizedToolEvent,
   ): Promise<void> {
     const nowIso = this.clock.now().toISOString();
-    await this.db.runInTransaction(async (manager) => {
+    const minNextSeq = this.streams?.getNextMinSeq(taskId) ?? 1;
+    const seq = await this.db.runInTransaction(async (manager) => {
       const seqRows = unpackMutationRows<{ next_event_seq: number }>(
         await manager.query(
           `UPDATE abi_agent_task
-           SET next_event_seq = next_event_seq + 1,
+           SET next_event_seq = GREATEST(next_event_seq, $3) + 1,
                updated_at = $2
            WHERE id = $1
            RETURNING next_event_seq`,
-          [taskId, nowIso],
+          [taskId, nowIso, minNextSeq],
         ),
       );
-      const seq = Number(seqRows[0]?.next_event_seq ?? 2) - 1;
+      const allocatedSeq = Number(seqRows[0]?.next_event_seq ?? 2) - 1;
       await manager.query(
         `INSERT INTO abi_agent_task_event (conversation_id, task_id, seq, event_type, payload, created_at)
          VALUES ($1, $2, $3, $4, $5::jsonb, $6)`,
-        [conversationId, taskId, seq, event.eventType, JSON.stringify(event.payload), nowIso],
+        [conversationId, taskId, allocatedSeq, event.eventType, JSON.stringify(event.payload), nowIso],
       );
+      return allocatedSeq;
     });
+    this.streams?.syncLastSeq(taskId, conversationId, seq);
   }
 
   private async finalizeTask(input: {

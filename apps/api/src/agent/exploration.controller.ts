@@ -1,8 +1,10 @@
 import type {
+  ClearConfirmedContextResponse,
+  ConfirmedContextResponse,
   ConversationExplorationSummary,
   ExplorationQueryResultReadResponse,
 } from '@abi/shared';
-import { Controller, Get, Inject, Param, Req, UseGuards } from '@nestjs/common';
+import { Controller, Delete, Get, Inject, Param, Req, UseGuards } from '@nestjs/common';
 import type { Request } from 'express';
 import { z } from 'zod';
 import { buildMutationMeta } from '../core/http/mutation-meta.js';
@@ -43,6 +45,28 @@ export class ExplorationController {
     @Req() request: Request,
   ): Promise<ConversationExplorationSummary> {
     return this.exploration.getConversationExplorationSummary(
+      auth,
+      conversationId,
+      buildMutationMeta(request),
+    );
+  }
+
+  @Get('conversations/:conversationId/exploration/confirmed-context')
+  async getConfirmedContext(
+    @Param('conversationId', new ZodValidationPipe(UuidParamSchema)) conversationId: string,
+    @CurrentAuth() auth: AuthContext,
+    @Req() request: Request,
+  ): Promise<ConfirmedContextResponse> {
+    return this.exploration.getConfirmedContext(auth, conversationId, buildMutationMeta(request));
+  }
+
+  @Delete('conversations/:conversationId/exploration/confirmed-context')
+  async clearConfirmedContext(
+    @Param('conversationId', new ZodValidationPipe(UuidParamSchema)) conversationId: string,
+    @CurrentAuth() auth: AuthContext,
+    @Req() request: Request,
+  ): Promise<ClearConfirmedContextResponse> {
+    return this.exploration.clearConfirmedContext(
       auth,
       conversationId,
       buildMutationMeta(request),

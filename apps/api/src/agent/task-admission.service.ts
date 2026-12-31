@@ -1,5 +1,6 @@
 import {
   DEFAULT_SYSTEM_SETTINGS,
+  ExplorationConfirmedContextSchema,
   SystemSettingValueSchemas,
   TASK_CANCEL_GRACE_MS,
   TASK_RATE_LIMIT_SCOPE,
@@ -7,6 +8,10 @@ import {
   isSameModelRecipient,
   isTerminalTaskStatus,
   type CancelTaskResponse,
+  type DataSourceScope,
+  type DataSourceScopeMode,
+  type ExplorationClarificationOption,
+  type ExplorationConfirmedContext,
   type ModelCurrency,
   type ModelProviderProtocol,
   type SealRequestResponse,
@@ -20,6 +25,7 @@ import {
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   HttpException,
   HttpStatus,
   Inject,
@@ -35,13 +41,16 @@ import { CLOCK, type Clock } from '../core/clock/clock.js';
 import { unpackMutationRows } from '../core/database/pg-helpers.js';
 import { PlatformDatabaseService } from '../core/database/platform-database.service.js';
 import type { MutationAuditMeta } from '../core/http/mutation-meta.js';
-import type { AuthContext } from '../identity/index.js';
+import { AuthorizationService, type AuthContext } from '../identity/index.js';
 import { getNaturalMinuteWindow } from '../models/model-probe-rate-limiter.service.js';
 import { AuditWriteService } from '../system/audit/audit-write.service.js';
 import { ExecutionLockService } from './execution-lock.service.js';
 import { SkillCatalogService } from './skill-catalog.service.js';
 import { TaskEventStreamService } from './task-event-stream.service.js';
-import { computeTaskRequestFingerprint } from './task-fingerprint.js';
+import {
+  computeTaskRequestFingerprint,
+  doesTaskRequestMatchStoredFingerprint,
+} from './task-fingerprint.js';
 
 /** Transaction-scoped PG advisory lock key ('ABI3') serializing user/global active-task checks. */
 const TASK_ADMISSION_CONCURRENCY_LOCK_KEY = 0x41424933;
@@ -62,6 +71,19 @@ interface ConversationLockRow {
   status: 'active' | 'archived';
   context_start_task_id: string | null;
   context_start_at: Date | string | null;
+  active_data_source_mode?: DataSourceScopeMode | null;
+  active_data_source_id?: string | null;
+  confirmed_context?: unknown;
+}
+
+interface OpenClarificationRow {
+  id: string;
+  conversation_id: string;
+  owner_user_id: string;
+  question: string;
+  options: ExplorationClarificationOption[];
+  allow_free_text: boolean;
+  status: string;
 }
 
 interface LastTaskRow {
@@ -270,6 +292,9 @@ export class TaskAdmissionService implements OnModuleDestroy {
     @Optional()
     @Inject(TaskEventStreamService)
     private readonly streams?: TaskEventStreamService,
+    @Optional()
+    @Inject(AuthorizationService)
+    private readonly authorization?: AuthorizationService,
   ) {}
 
   setDispatcherIfUnset(dispatcher: TaskDispatcher): void {
@@ -317,7 +342,15 @@ export class TaskAdmissionService implements OnModuleDestroy {
       result = await this.db.runInTransaction(async (manager) => {
         // 1. Lock the conversation row first (fixed lock order prevents deadlocks).
         const convRows = (await manager.query(
-          `SELECT id, owner_user_id, status, context_start_task_id, context_start_at
+          `SELECT
+             id,
+             owner_user_id,
+             status,
+             context_start_task_id,
+             context_start_at,
+             active_data_source_mode,
+             active_data_source_id,
+             confirmed_context
            FROM abi_agent_conversation
            WHERE id = $1
            FOR UPDATE`,
@@ -359,10 +392,12 @@ export class TaskAdmissionService implements OnModuleDestroy {
 
         const existing = existingRows[0];
         if (existing) {
-          const storedHash = existing.request_fingerprint.trim();
           if (
-            existing.request_fingerprint_version !== fingerprint.version ||
-            storedHash !== fingerprint.hash
+            !doesTaskRequestMatchStoredFingerprint(
+              input,
+              existing.request_fingerprint_version,
+              existing.request_fingerprint,
+            )
           ) {
             throw new ConflictException({
               errorCode: 'CONFLICT',
@@ -397,6 +432,164 @@ export class TaskAdmissionService implements OnModuleDestroy {
             errorCode: 'CONFLICT',
             messageKey: 'task.conversationArchived',
           });
+        }
+
+        // Resolve effective dataSourceScope: explicit input overrides persisted conversation scope.
+        const effectiveDataSourceScope: DataSourceScope = input.dataSourceScope
+          ? input.dataSourceScope
+          : conv.active_data_source_mode === 'authorized_all'
+            ? { mode: 'authorized_all' }
+            : conv.active_data_source_mode === 'single' && conv.active_data_source_id
+              ? { mode: 'single', dataSourceId: conv.active_data_source_id }
+              : { mode: 'none' };
+
+        // Live authorization & active-status check on every submit when exploration is active.
+        if (effectiveDataSourceScope.mode !== 'none' && this.authorization) {
+          const hasExplorePerm = await this.authorization.hasPermissions(
+            auth.userId,
+            ['chat.use', 'data_source.use'],
+            manager,
+          );
+          if (!hasExplorePerm) {
+            throw new ForbiddenException({
+              errorCode: 'FORBIDDEN',
+              messageKey: 'task.dataSourceAccessDenied',
+            });
+          }
+          if (effectiveDataSourceScope.mode === 'single') {
+            const hasGrant = await this.authorization.hasResourceAccess(
+              {
+                userId: auth.userId,
+                requiredPermission: 'data_source.use',
+                resourceKind: 'data_source',
+                resourceId: effectiveDataSourceScope.dataSourceId,
+                action: 'use',
+              },
+              manager,
+            );
+            if (!hasGrant) {
+              throw new ForbiddenException({
+                errorCode: 'FORBIDDEN',
+                messageKey: 'task.dataSourceAccessDenied',
+              });
+            }
+            const dsRows = (await manager.query(
+              `SELECT status FROM abi_data_source WHERE id = $1 LIMIT 1`,
+              [effectiveDataSourceScope.dataSourceId],
+            )) as Array<{ status: string }>;
+            if (!dsRows[0] || dsRows[0].status !== 'active') {
+              throw new ConflictException({
+                errorCode: 'CONFLICT',
+                messageKey: 'task.dataSourceInactive',
+              });
+            }
+          }
+        }
+
+        // Validate optional clarification response against an open clarification in this conversation.
+        let validatedClarification: {
+          readonly id: string;
+          readonly responsePayload: {
+            readonly selectedOptionIds?: string[];
+            readonly freeText?: string;
+          };
+          readonly summary: string;
+        } | null = null;
+
+        if (input.clarificationResponse) {
+          const clarResp = input.clarificationResponse;
+          const clarRows = (await manager.query(
+            `SELECT id, conversation_id, owner_user_id, question, options, allow_free_text, status
+             FROM abi_exploration_clarification
+             WHERE id = $1 AND conversation_id = $2
+             FOR UPDATE`,
+            [clarResp.clarificationId, conversationId],
+          )) as OpenClarificationRow[];
+
+          const clar = clarRows[0];
+          if (!clar || clar.owner_user_id !== auth.userId) {
+            throw new NotFoundException({
+              errorCode: 'NOT_FOUND',
+              messageKey: 'exploration.clarificationNotFound',
+            });
+          }
+          if (clar.status !== 'open') {
+            throw new ConflictException({
+              errorCode: 'CONFLICT',
+              messageKey: 'exploration.clarificationNotOpen',
+            });
+          }
+
+          const options = Array.isArray(clar.options) ? clar.options : [];
+          const optionMap = new Map(options.map((o) => [o.id, o]));
+          const selectedIds = clarResp.selectedOptionIds ?? [];
+          const selectedLabels: string[] = [];
+          for (const optId of selectedIds) {
+            const matched = optionMap.get(optId);
+            if (!matched) {
+              throw new BadRequestException({
+                errorCode: 'VALIDATION_ERROR',
+                messageKey: 'exploration.clarificationOptionInvalid',
+              });
+            }
+            selectedLabels.push(matched.label);
+          }
+
+          const freeText = clarResp.freeText?.trim() ?? '';
+          if (freeText.length > 0 && !clar.allow_free_text) {
+            throw new BadRequestException({
+              errorCode: 'VALIDATION_ERROR',
+              messageKey: 'exploration.clarificationFreeTextForbidden',
+            });
+          }
+
+          const summaryParts: string[] = [];
+          if (selectedLabels.length > 0) {
+            summaryParts.push(selectedLabels.join(', '));
+          }
+          if (freeText.length > 0) {
+            summaryParts.push(freeText);
+          }
+          const summary = `${clar.question.slice(0, 120)} -> ${summaryParts.join(' | ')}`.slice(
+            0,
+            500,
+          );
+
+          validatedClarification = {
+            id: clar.id,
+            responsePayload: {
+              ...(selectedIds.length > 0 ? { selectedOptionIds: selectedIds } : {}),
+              ...(freeText.length > 0 ? { freeText } : {}),
+            },
+            summary,
+          };
+        }
+
+        // Compute next confirmed_context (never stores raw business rows).
+        // Provider switch with current_turn_only clears prior confirmed_context atomically.
+        const existingContextParsed =
+          input.historyMode === 'current_turn_only'
+            ? null
+            : ExplorationConfirmedContextSchema.safeParse(conv.confirmed_context);
+        let nextConfirmedContext: ExplorationConfirmedContext =
+          existingContextParsed && existingContextParsed.success
+            ? { ...existingContextParsed.data }
+            : {};
+
+        if (validatedClarification) {
+          const prevList = nextConfirmedContext.confirmedClarifications ?? [];
+          const appended = [
+            ...prevList,
+            {
+              clarificationId: validatedClarification.id,
+              summary: validatedClarification.summary,
+              confirmedAt: now.toISOString(),
+            },
+          ].slice(-20);
+          nextConfirmedContext = {
+            ...nextConfirmedContext,
+            confirmedClarifications: appended,
+          };
         }
 
         const effectiveAction: TaskAction = input.action ?? 'send';
@@ -688,6 +881,14 @@ export class TaskAdmissionService implements OnModuleDestroy {
           relatedTaskId: input.relatedTaskId ?? null,
           contextStartTaskId: conv.context_start_task_id,
           contextStartAt: conv.context_start_at ? toIsoString(conv.context_start_at) : null,
+          dataSourceScope: effectiveDataSourceScope,
+          clarificationResponse: validatedClarification
+            ? {
+                clarificationId: validatedClarification.id,
+                ...validatedClarification.responsePayload,
+              }
+            : null,
+          confirmedContext: nextConfirmedContext,
         };
 
         const configSnapshot = {
@@ -831,12 +1032,35 @@ export class TaskAdmissionService implements OnModuleDestroy {
           ],
         );
 
+        if (validatedClarification) {
+          await manager.query(
+            `UPDATE abi_exploration_clarification
+             SET status = 'answered',
+                 answered_by_task_id = $1,
+                 response_payload = $2::jsonb,
+                 answered_at = $3,
+                 updated_at = $3
+             WHERE id = $4 AND conversation_id = $5 AND owner_user_id = $6 AND status = 'open'`,
+            [
+              task.id,
+              JSON.stringify(validatedClarification.responsePayload),
+              now.toISOString(),
+              validatedClarification.id,
+              conversationId,
+              auth.userId,
+            ],
+          );
+        }
+
         await manager.query(
           `UPDATE abi_agent_conversation
            SET last_activity_at = $1,
                updated_at = $1,
                context_start_task_id = CASE WHEN $3::boolean THEN $4::uuid ELSE context_start_task_id END,
-               context_start_at = CASE WHEN $3::boolean THEN $5::timestamptz ELSE context_start_at END
+               context_start_at = CASE WHEN $3::boolean THEN $5::timestamptz ELSE context_start_at END,
+               active_data_source_mode = $6,
+               active_data_source_id = $7::uuid,
+               confirmed_context = $8::jsonb
            WHERE id = $2`,
           [
             now.toISOString(),
@@ -844,6 +1068,11 @@ export class TaskAdmissionService implements OnModuleDestroy {
             input.historyMode === 'current_turn_only',
             task.id,
             toIsoString(task.accepted_at),
+            effectiveDataSourceScope.mode,
+            effectiveDataSourceScope.mode === 'single'
+              ? effectiveDataSourceScope.dataSourceId
+              : null,
+            JSON.stringify(nextConfirmedContext),
           ],
         );
 

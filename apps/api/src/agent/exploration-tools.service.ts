@@ -792,6 +792,17 @@ export class ExplorationToolsService implements OnModuleInit {
             );
           }
 
+          await runtime.onQueryExecuted?.({
+            resultId: saved.id,
+            dataSourceId: args.dataSourceId,
+            rowCount: saved.rowCount,
+            truncated: saved.truncated,
+            durationMs: queryRes.durationMs,
+            egressPolicy: meta.egressPolicy,
+            egressDecision: evaluation.egressDecision,
+            sqlFingerprint: meta.sqlFingerprint,
+          });
+
           return {
             summary: `Executed read-only query (${saved.rowCount} row(s), decision=${evaluation.egressDecision}).`,
             modelPayload: evaluation.payload,
@@ -882,7 +893,13 @@ export class ExplorationToolsService implements OnModuleInit {
           allowFreeText: args.allowFreeText,
           contextSummary: args.contextSummary ?? null,
         });
-        runtime.onClarificationRequested?.(created.id);
+        await runtime.onClarificationRequested?.(created.id, {
+          clarificationId: created.id,
+          question: created.question,
+          ambiguityTags: created.ambiguityTags,
+          options: created.options,
+          allowFreeText: created.allowFreeText,
+        });
 
         return {
           summary: 'Clarification requested; awaiting user response.',
@@ -943,6 +960,12 @@ export class ExplorationToolsService implements OnModuleInit {
             taskId: runtime.taskId,
             ownerUserId: runtime.ownerUserId,
             input: args,
+          });
+          await runtime.onPresentationReady?.({
+            presentationId: saved.id,
+            title: saved.title,
+            blockTypes: saved.blocks.map((block) => block.type),
+            blockCount: saved.blocks.length,
           });
           return {
             summary: `Saved presentation (${saved.blocks.length} block(s)).`,
