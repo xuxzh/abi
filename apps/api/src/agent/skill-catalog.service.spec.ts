@@ -25,20 +25,158 @@ afterEach(() => {
 });
 
 describe('SkillCatalogService', () => {
-  it('loads the repository built-in structured-answer 1.0.0 manifest and verifies integrity', () => {
+  it('loads the repository built-in manifest with all 4 skills and verifies integrity', () => {
     const repoSkillsDir = resolve(process.cwd(), '../../skills');
     const catalog = new SkillCatalogService(repoSkillsDir);
     catalog.onModuleInit();
 
     const skills = catalog.listSkills();
-    expect(skills).toHaveLength(1);
-    expect(skills[0]).toMatchObject({
-      id: 'structured-answer',
-      version: '1.0.0',
+    expect(skills).toHaveLength(4);
+    expect(skills.map((s) => s.id).sort()).toEqual([
+      'data-discovery',
+      'sql-development',
+      'structured-answer',
+      'trend-analysis',
+    ]);
+    for (const skill of skills) {
+      expect(skill.version).toBe('1.0.0');
+      expect(skill.sha256).toMatch(/^[a-f0-9]{64}$/);
+      // Default list returns metadata only, never file body.
+      expect('body' in (skill as Record<string, unknown>)).toBe(false);
+      expect('content' in (skill as Record<string, unknown>)).toBe(false);
+      // Loading verified body works for every built-in skill.
+      const resolved = catalog.resolveSkillForAdmission({
+        content: `/${skill.id} analyze this`,
+        explicitSkillId: undefined,
+      });
+      expect(resolved.pinned?.id).toBe(skill.id);
+      expect(resolved.pinned?.selectionSource).toBe('slash_command');
+      const body = catalog.loadVerifiedSkillBody(resolved.pinned!);
+      expect(body.length).toBeGreaterThan(100);
+    }
+  });
+
+  it('generalizes slash commands and deterministic auto-match across X06 analysis skills', () => {
+    const dir = makeTempSkillsDir();
+    const skillDefs = [
+      { id: 'structured-answer', taskTypes: ['structured_answer'] },
+      { id: 'data-discovery', taskTypes: ['data_discovery'] },
+      { id: 'sql-development', taskTypes: ['sql_development'] },
+      { id: 'trend-analysis', taskTypes: ['trend_analysis'] },
+    ];
+    const manifestSkills = skillDefs.map((s) => {
+      const body = `# ${s.id}\nRead-only guidance.\n`;
+      mkdirSync(join(dir, `${s.id}/1.0.0`), { recursive: true });
+      writeFileSync(join(dir, `${s.id}/1.0.0/SKILL.md`), body, 'utf8');
+      return {
+        id: s.id,
+        version: '1.0.0',
+        description: `${s.id} skill`,
+        taskTypes: s.taskTypes,
+        entry: `${s.id}/1.0.0/SKILL.md`,
+        sha256: sha256(body),
+      };
     });
-    // Default list returns metadata only, never file body.
-    expect('body' in (skills[0] as Record<string, unknown>)).toBe(false);
-    expect('content' in (skills[0] as Record<string, unknown>)).toBe(false);
+    writeFileSync(
+      join(dir, 'manifest.json'),
+      JSON.stringify({ manifestVersion: 1, skills: manifestSkills }),
+      'utf8',
+    );
+
+    const catalog = new SkillCatalogService(dir);
+    catalog.onModuleInit();
+
+    expect(
+      catalog.resolveSkillForAdmission({
+        content: '/data-discovery Find revenue tables and metric definitions',
+        explicitSkillId: undefined,
+      }).pinned,
+    ).toMatchObject({ id: 'data-discovery', selectionSource: 'slash_command' });
+
+    expect(
+      catalog.resolveSkillForAdmission({
+        content: '/sql-development Write a GROUP BY query',
+        explicitSkillId: undefined,
+      }).pinned,
+    ).toMatchObject({ id: 'sql-development', selectionSource: 'slash_command' });
+
+    expect(
+      catalog.resolveSkillForAdmission({
+        content: '/trend-analysis Check monthly sales MoM growth',
+        explicitSkillId: undefined,
+      }).pinned,
+    ).toMatchObject({ id: 'trend-analysis', selectionSource: 'slash_command' });
+
+    // Unknown slash prefix stays plain chat (not treated as an error).
+    const unknownSlash = catalog.resolveSkillForAdmission({
+      content: '/unknown-cmd hello world',
+      explicitSkillId: undefined,
+    });
+    expect(unknownSlash.pinned).toBeNull();
+    expect(unknownSlash.effectiveContent).toBe('/unknown-cmd hello world');
+
+    // Deterministic auto-match picks the appropriate X06 skill.
+    expect(
+      catalog.resolveSkillForAdmission({
+        content: '请帮我分析最近6个月的有效销售额同比和环比趋势',
+        explicitSkillId: undefined,
+      }).pinned?.id,
+    ).toBe('trend-analysis');
+
+    expect(
+      catalog.resolveSkillForAdmission({
+        content: '帮我写一段按客户聚合的 SQL 查询语句',
+        explicitSkillId: undefined,
+      }).pinned?.id,
+    ).toBe('sql-development');
+
+    expect(
+      catalog.resolveSkillForAdmission({
+        content: '帮我查一下有哪些表结构、字段和已确认指标口径',
+        explicitSkillId: undefined,
+      }).pinned?.id,
+    ).toBe('data-discovery');
+  });
+
+  it('fails closed when a slash-commanded X06 skill failed SHA-256 verification at startup', () => {
+    const dir = makeTempSkillsDir();
+    mkdirSync(join(dir, 'trend-analysis/1.0.0'), { recursive: true });
+    writeFileSync(join(dir, 'trend-analysis/1.0.0/SKILL.md'), 'tampered body', 'utf8');
+    writeFileSync(
+      join(dir, 'manifest.json'),
+      JSON.stringify({
+        manifestVersion: 1,
+        skills: [
+          {
+            id: 'trend-analysis',
+            version: '1.0.0',
+            description: 'Trend analysis',
+            taskTypes: ['trend_analysis'],
+            entry: 'trend-analysis/1.0.0/SKILL.md',
+            sha256: 'f'.repeat(64),
+          },
+        ],
+      }),
+      'utf8',
+    );
+
+    const catalog = new SkillCatalogService(dir);
+    catalog.onModuleInit();
+
+    expect(catalog.listSkills()).toEqual([]);
+    expect(() =>
+      catalog.resolveSkillForAdmission({
+        content: '/trend-analysis monthly sales',
+        explicitSkillId: undefined,
+      }),
+    ).toThrow(SkillIntegrityError);
+    // Plain chat continues unaffected.
+    expect(
+      catalog.resolveSkillForAdmission({
+        content: 'What is 2 + 2?',
+        explicitSkillId: undefined,
+      }),
+    ).toEqual({ pinned: null, effectiveContent: 'What is 2 + 2?' });
   });
 
   it('prefers explicit skillId or /structured-answer over deterministic auto-selection', () => {

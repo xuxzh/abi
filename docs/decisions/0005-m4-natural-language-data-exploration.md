@@ -35,8 +35,10 @@ M4 在既有统一对话工作台（`/workspace`、`/workspace/:conversationId`�
 | `0020_m4_semantic_catalog.sql` | 新建 `abi_semantic_table`、`abi_semantic_column`、`abi_semantic_relation`、`abi_semantic_term` | 全部通过 `data_source_id REFERENCES abi_data_source(id) ON DELETE CASCADE` 挂靠单源，统一含 `status ('draft' \| 'confirmed')`、`source_origin ('manual' \| 'ai_suggested' \| 'demo_seed')`、`confirmed_by`、`confirmed_at`；分别承载表说明/别名、列说明/别名/语义角色/单位/枚举 JSONB、表间关联（来源列、目标列、连接类型、基数）、业务术语与指标口径（`kind ('term' \| 'metric')`、`code`、业务定义、SQL 聚合/过滤片段、`referenced_columns` JSONB、单位/币种口径说明） |
 | `0021_m4_exploration_runtime.sql` | 扩展 `abi_agent_conversation`；新建 `abi_exploration_query_result`、`abi_exploration_presentation`、`abi_exploration_clarification` | `abi_agent_conversation` 增 `active_data_source_mode`（默认 `'none'`）、`active_data_source_id`（`ON DELETE SET NULL`）与 `confirmed_context JSONB`（仅存已确认口径/偏好，严禁存原始业务行）；`abi_exploration_query_result` 保存有界受控查询结果、`sql_text`、`sql_fingerprint`、`param_names`、`referenced_columns`、`columns`、`rows`、`row_count`、`truncated`、`duration_ms`、`egress_policy_applied`、`egress_decision`、`expires_at`；`abi_exploration_presentation` 保存校验通过的 S11 呈现块与披露元数据；`abi_exploration_clarification` 保存澄清问题、选项、自由输入标记、状态（`open` / `answered` / `superseded` / `dismissed`）及应答关联 |
 | `0022_m4_exploration_settings.sql` | 写入 `abi_system_setting` 默认键 | 配置探索结果保留期、导出行数/体积/频率限额、模型外发行数/字节上限，并调整 M4 单任务默认模型调用/工具调用预算 |
+| `0023_m4_semantic_suggestion_usage_purpose.sql` | 扩展 `abi_model_usage`（`usage_purpose`） | 区分语义建议草稿生成的模型调用用途与普通对话调用，便于审计与用量核算 |
+| `0024_m4_result_masked_columns.sql` | 扩展 `abi_exploration_query_result` | 新增可空 `egress_modes_applied JSONB`（记录执行时各引用列的生效外发模式与脱敏规则快照），供多轮历史复验识别 `inherit -> masked` 收紧与脱敏规则变更（旧行缺失快照时按 fail-closed 脱敏） |
 
-具体实施拆分子任务时，可按需在 `0019`–`0022` 编号区间内严格顺序落地，保持单向演进、幂等且与 `abi_instance_meta.schema_baseline` 对齐。
+具体实施拆分子任务时，按 `0019`–`0024` 编号区间严格顺序落地，保持单向演进、幂等且与 `abi_instance_meta.schema_baseline` 对齐。
 
 ## 3. 三档外发策略（Egress Policy）与双视图执行链路（Q2、Q3、Q11）
 
@@ -169,7 +171,7 @@ M4 在既有统一对话工作台（`/workspace`、`/workspace/:conversationId`�
 | 验证层 | 入口 | 必查行为与对账证据 |
 | --- | --- | --- |
 | 纯单测与组件边界 | `pnpm check` | S06/S08/S11 契约、Egress Gate 三档裁剪与列级脱敏、顶层聚合形状校验、语义漂移状态计算、CSV 公式注入防护（含前导空白与负数保真）、前端 ECharts 白名单安全适配器与澄清/工作区边界测试 |
-| 隔离 PG 18 + `abi_demo` 集成测试 | `pnpm test:integration:docker` | `0019`–`0022` 迁移幂等与最小权限；语义 CRUD 与 AI 草稿确认（验证零业务行外发）；`ControlledQueryService` `agent_explore` 渠道隔离；三档外发载荷检查；**执行中撤权**（运行期撤 `data_source` `use` 立即阻断并隐藏历史结果）；**越界查询**（查 `customers.phone` / `SELECT *`）；**结构漂移**（对 `abi_demo` 执行 `ALTER TABLE ADD/DROP COLUMN` 并同步快照后阻断过期列并标出失效口径）；**结果截断提示**；**导出越权**（无 `export.use` / 已撤权 / `allow_export = false`）、超限、重启后频控持续生效与公式注入防护 |
+| 隔离 PG 18 + `abi_demo` 集成测试 | `pnpm test:integration:docker` | `0019`–`0024` 迁移幂等与最小权限；语义 CRUD 与 AI 草稿确认（验证零业务行外发）；`ControlledQueryService` `agent_explore` 渠道隔离；三档外发载荷检查；**执行中撤权**（运行期撤 `data_source` `use` 立即阻断并隐藏历史结果）；**越界查询**（查 `customers.phone` / `SELECT *`）；**结构漂移**（对 `abi_demo` 执行 `ALTER TABLE ADD/DROP COLUMN` 并同步快照后阻断过期列并标出失效口径）；**结果截断提示**；**导出越权**（无 `export.use` / 已撤权 / `allow_export = false`）、超限、重启后频控持续生效与公式注入防护 |
 | 确定性 AI 评估与标准答案对账 | `pnpm test:ai` | 扩展本地双协议（OpenAI Chat Completions & Anthropic Messages）脚本化 Mock 模型 + **Outbound Payload Inspector**（逐字节检查全部发往 Mock 模型的 HTTP 请求体），配合基于 `buildDemoDataset()` 用 `BigInt` 独立计算的精确十进制标准答案：对账「每月有效销售额（排除 `cancelled`，按月与 `CNY`/`USD` 分列）」与「多轮追问按客户拆分」；断言 `metadata_only` 模式下用户看到精确结果但模型实收 HTTP body 零业务数值 |
 | 全栈 Playwright E2E | `pnpm test:e2e:m4:docker`（接入 CI） | 隔离非超管 PG 18 + `abi_demo` + 构建产物 API/Web + 本地双协议 Mock 模型：真实浏览器走通 Demo Source 启用与示例语义、每月有效销售额渲染（指标卡/表格/ECharts 图表/SQL 与来源口径披露）、按客户拆分多轮追问、歧义澄清与点选恢复、三档外发切换与载荷核对、执行中撤权/越界/漂移/截断反馈、无权与有权导出及 `/settings/audit` 脱敏核验（保留 M1–M3 回归） |
 | 获授权真实模型（可选独立入口） | `pnpm test:ai:real` | 显式授权运行，CI 默认不执行；缺授权端点时在 `docs/migration.md` 如实标为「未验证（缺授权端点）」 |

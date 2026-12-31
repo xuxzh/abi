@@ -15,6 +15,7 @@ export const FUNCTION_PERMISSIONS = [
   'data_source.manage',
   'sql_workbench.use',
   'model.manage',
+  'export.use',
 ] as const;
 
 export const FunctionPermissionSchema = z.enum(FUNCTION_PERMISSIONS);
@@ -108,6 +109,12 @@ export const PERMISSION_CATALOG: readonly PermissionCatalogDefinition[] = [
     category: 'product',
     labelKey: 'permission.model.manage.label',
     descriptionKey: 'permission.model.manage.description',
+  },
+  {
+    code: 'export.use',
+    category: 'product',
+    labelKey: 'permission.export.use.label',
+    descriptionKey: 'permission.export.use.description',
   },
 ];
 

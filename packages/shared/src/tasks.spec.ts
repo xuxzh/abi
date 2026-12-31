@@ -7,6 +7,7 @@ import {
   TASK_CANCEL_GRACE_MS,
   TASK_MAX_INPUT_BYTES,
   TASK_MODEL_REQUEST_TIMEOUT_MS,
+  TASK_REQUEST_FINGERPRINT_VERSION,
   TASK_SSE_BUFFER_MAX_BYTES,
   TASK_SSE_BUFFER_MAX_ITEMS,
   TASK_SSE_BUFFER_RETENTION_MS,
@@ -293,8 +294,9 @@ describe('tasks shared contract', () => {
     ).toBe(false);
   });
 
-  it('defines version 1 SSE event contract covering all 13 ADR events and stream control notifications', () => {
+  it('defines version 1 SSE event contract covering all 16 ADR events and stream control notifications', () => {
     expect(TASK_SSE_EVENT_VERSION).toBe(1);
+    expect(TASK_REQUEST_FINGERPRINT_VERSION).toBe(2);
     expect(TASK_SSE_HEARTBEAT_INTERVAL_MS).toBe(15_000);
     expect(TASK_SSE_BUFFER_MAX_ITEMS).toBe(512);
     expect(TASK_SSE_BUFFER_MAX_BYTES).toBe(512 * 1024);
@@ -312,6 +314,9 @@ describe('tasks shared contract', () => {
       'tool.started',
       'tool.completed',
       'tool.failed',
+      'exploration.query_executed',
+      'exploration.presentation_ready',
+      'exploration.clarification_requested',
       'task.succeeded',
       'task.failed',
       'task.cancelled',
@@ -469,5 +474,116 @@ describe('tasks shared contract', () => {
       tasks: [],
     });
     expect(messagesPayload.messages[0]?.coveredEventSeq).toBe(12);
+  });
+
+  it('accepts optional dataSourceScope and clarificationResponse in SubmitTaskRequestSchema (v2)', () => {
+    const withScope = SubmitTaskRequestSchema.parse({
+      clientRequestId: UUID_1,
+      content: 'monthly sales',
+      dataSourceScope: { mode: 'single', dataSourceId: UUID_2 },
+    });
+    expect(withScope.dataSourceScope).toEqual({ mode: 'single', dataSourceId: UUID_2 });
+    expect(withScope.clarificationResponse).toBeUndefined();
+
+    const withClarification = SubmitTaskRequestSchema.parse({
+      clientRequestId: UUID_1,
+      content: 'Only completed orders in CNY',
+      dataSourceScope: { mode: 'authorized_all' },
+      clarificationResponse: {
+        clarificationId: UUID_3,
+        selectedOptionIds: ['completed_only'],
+        freeText: 'split by currency',
+      },
+    });
+    expect(withClarification.clarificationResponse?.clarificationId).toBe(UUID_3);
+    expect(withClarification.clarificationResponse?.selectedOptionIds).toEqual(['completed_only']);
+
+    // Empty clarification response (neither option nor free text) must be rejected.
+    expect(
+      SubmitTaskRequestSchema.safeParse({
+        clientRequestId: UUID_1,
+        content: 'reply',
+        clarificationResponse: { clarificationId: UUID_3 },
+      }).success,
+    ).toBe(false);
+
+    // Invalid single scope without dataSourceId must be rejected.
+    expect(
+      SubmitTaskRequestSchema.safeParse({
+        clientRequestId: UUID_1,
+        content: 'query',
+        dataSourceScope: { mode: 'single' },
+      }).success,
+    ).toBe(false);
+  });
+
+  it('validates the 3 redacted exploration SSE events strictly and rejects cell values', () => {
+    const base = {
+      v: 1 as const,
+      conversationId: UUID_1,
+      taskId: UUID_2,
+      at: '2026-12-31T15:00:00.000Z',
+    };
+    const fp = 'a'.repeat(64);
+
+    const queryEvt = parseTaskSseEvent('exploration.query_executed', {
+      ...base,
+      seq: 5,
+      payload: {
+        resultId: UUID_3,
+        dataSourceId: UUID_1,
+        rowCount: 12,
+        truncated: false,
+        durationMs: 42,
+        egressPolicy: 'controlled_aggregate',
+        egressDecision: 'aggregate_allowed',
+        sqlFingerprint: fp,
+      },
+    });
+    expect(queryEvt?.event).toBe('exploration.query_executed');
+
+    // Reject business row payload leakage via .strict()
+    expect(
+      parseTaskSseEvent('exploration.query_executed', {
+        ...base,
+        seq: 5,
+        payload: {
+          resultId: UUID_3,
+          dataSourceId: UUID_1,
+          rowCount: 1,
+          truncated: false,
+          durationMs: 10,
+          egressPolicy: 'controlled_aggregate',
+          egressDecision: 'aggregate_allowed',
+          sqlFingerprint: fp,
+          rows: [['secret-cell-value']],
+        },
+      }),
+    ).toBeNull();
+
+    const presEvt = parseTaskSseEvent('exploration.presentation_ready', {
+      ...base,
+      seq: 6,
+      payload: {
+        presentationId: UUID_3,
+        title: 'Monthly Effective Sales',
+        blockTypes: ['kpi_cards', 'table', 'chart'],
+        blockCount: 3,
+      },
+    });
+    expect(presEvt?.event).toBe('exploration.presentation_ready');
+
+    const clarEvt = parseTaskSseEvent('exploration.clarification_requested', {
+      ...base,
+      seq: 7,
+      payload: {
+        clarificationId: UUID_3,
+        question: 'Which order status should be included?',
+        ambiguityTags: ['metric', 'status'],
+        options: [{ id: 'completed', label: 'Completed only' }],
+        allowFreeText: true,
+      },
+    });
+    expect(clarEvt?.event).toBe('exploration.clarification_requested');
   });
 });

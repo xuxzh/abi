@@ -130,6 +130,8 @@ describe('DataSourceSecretCrypto (AES-256-GCM + v1 + AAD)', () => {
         dialect: 'postgresql',
         status: 'active',
         isDemo: false,
+        egressPolicy: 'controlled_aggregate',
+        allowExport: true,
         host: '10.0.1.10',
         port: 5432,
         databaseName: 'orders',

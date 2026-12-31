@@ -1,4 +1,10 @@
 import { z } from 'zod';
+import { DataSourceEgressPolicySchema } from './data-sources.js';
+import { EgressDecisionSchema } from './egress-gate.js';
+import {
+  DataSourceScopeSchema,
+  ExplorationClarificationOptionSchema,
+} from './exploration.js';
 import { ModelProviderProtocolSchema } from './models.js';
 
 export const TASK_STATUSES = [
@@ -83,19 +89,20 @@ export function canTransitionTaskStatus(from: TaskStatus, to: TaskStatus): boole
   return TASK_ALLOWED_TRANSITIONS[from].includes(to);
 }
 
-export const TASK_REQUEST_FINGERPRINT_VERSION = 1;
+export const TASK_REQUEST_FINGERPRINT_VERSION = 2;
 export const TASK_MAX_ACTIVE_PER_USER = 2;
 export const TASK_MAX_ACTIVE_GLOBAL = 8;
 export const TASK_MAX_ACTIVE_PER_CONVERSATION = 1;
 export const TASK_RATE_LIMIT_PER_USER_PER_MINUTE = 20;
 export const TASK_MAX_INPUT_BYTES = 32 * 1024;
 export const TASK_MAX_OUTPUT_TOKENS = 4096;
-export const TASK_MAX_MODEL_CALLS = 6;
+export const TASK_MAX_MODEL_CALLS = 10;
 export const TASK_MAX_MODEL_RETRIES = 2;
 export const TASK_RETRY_BASE_DELAYS_MS = [500, 1500] as const;
 export const TASK_RETRY_JITTER_RATIO = 0.2;
 export const TASK_RETRY_MAX_RETRY_AFTER_MS = 30_000;
-export const TASK_MAX_TOOL_CALLS = 10;
+export const TASK_MAX_TOOL_CALLS = 15;
+export const TASK_MAX_TOOL_CALLS_CEILING = 50;
 export const TASK_TIMEOUT_MS = 180_000;
 export const TASK_MODEL_REQUEST_TIMEOUT_MS = 90_000;
 export const TASK_UPSTREAM_IDLE_TIMEOUT_MS = 30_000;
@@ -135,6 +142,26 @@ export function isSameModelRecipient(
   );
 }
 
+export const SubmitClarificationResponseSchema = z
+  .object({
+    clarificationId: z.string().uuid(),
+    selectedOptionIds: z.array(z.string().trim().min(1).max(64)).max(8).optional(),
+    freeText: z.string().trim().max(1000).optional(),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    const hasSelected = Array.isArray(value.selectedOptionIds) && value.selectedOptionIds.length > 0;
+    const hasFreeText = typeof value.freeText === 'string' && value.freeText.trim().length > 0;
+    if (!hasSelected && !hasFreeText) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['selectedOptionIds'],
+        message: 'Clarification response must include at least one selected option or free text',
+      });
+    }
+  });
+export type SubmitClarificationResponse = z.infer<typeof SubmitClarificationResponseSchema>;
+
 export const SubmitTaskRequestSchema = z
   .object({
     clientRequestId: z.string().uuid(),
@@ -147,6 +174,8 @@ export const SubmitTaskRequestSchema = z
     historyMode: TaskHistoryModeSchema.optional(),
     confirmedRecipient: ConfirmedRecipientSchema.nullable().optional(),
     relatedTaskId: z.string().uuid().nullable().optional(),
+    dataSourceScope: DataSourceScopeSchema.optional(),
+    clarificationResponse: SubmitClarificationResponseSchema.optional(),
   })
   .strict()
   .superRefine((value, ctx) => {
@@ -342,6 +371,9 @@ export const TASK_SSE_EVENT_TYPES = [
   'tool.started',
   'tool.completed',
   'tool.failed',
+  'exploration.query_executed',
+  'exploration.presentation_ready',
+  'exploration.clarification_requested',
   'task.succeeded',
   'task.failed',
   'task.cancelled',
@@ -504,6 +536,45 @@ export const ToolFailedPayloadSchema = z
   })
   .strict();
 
+export const ExplorationQueryExecutedPayloadSchema = z
+  .object({
+    resultId: z.string().uuid(),
+    dataSourceId: z.string().uuid(),
+    rowCount: z.number().int().nonnegative(),
+    truncated: z.boolean(),
+    durationMs: z.number().int().nonnegative(),
+    egressPolicy: DataSourceEgressPolicySchema,
+    egressDecision: EgressDecisionSchema,
+    sqlFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+  })
+  .strict();
+export type ExplorationQueryExecutedPayload = z.infer<typeof ExplorationQueryExecutedPayloadSchema>;
+
+export const ExplorationPresentationReadyPayloadSchema = z
+  .object({
+    presentationId: z.string().uuid(),
+    title: z.string().min(1).max(200),
+    blockTypes: z.array(z.enum(['kpi_cards', 'table', 'chart'])).max(20),
+    blockCount: z.number().int().nonnegative(),
+  })
+  .strict();
+export type ExplorationPresentationReadyPayload = z.infer<
+  typeof ExplorationPresentationReadyPayloadSchema
+>;
+
+export const ExplorationClarificationRequestedPayloadSchema = z
+  .object({
+    clarificationId: z.string().uuid(),
+    question: z.string().min(1).max(500),
+    ambiguityTags: z.array(z.string().min(1).max(64)).max(8),
+    options: z.array(ExplorationClarificationOptionSchema).max(8),
+    allowFreeText: z.boolean(),
+  })
+  .strict();
+export type ExplorationClarificationRequestedPayload = z.infer<
+  typeof ExplorationClarificationRequestedPayloadSchema
+>;
+
 export const TaskTerminalPayloadSchema = z
   .object({
     taskId: z.string().uuid().optional(),
@@ -539,6 +610,9 @@ export const TaskSsePayloadSchemas = {
   'tool.started': ToolStartedPayloadSchema,
   'tool.completed': ToolCompletedPayloadSchema,
   'tool.failed': ToolFailedPayloadSchema,
+  'exploration.query_executed': ExplorationQueryExecutedPayloadSchema,
+  'exploration.presentation_ready': ExplorationPresentationReadyPayloadSchema,
+  'exploration.clarification_requested': ExplorationClarificationRequestedPayloadSchema,
   'task.succeeded': TaskTerminalPayloadSchema,
   'task.failed': TaskTerminalPayloadSchema,
   'task.cancelled': TaskTerminalPayloadSchema,
@@ -607,6 +681,27 @@ export const TaskSseEventSchema = z.discriminatedUnion('event', [
       ...TaskSseEnvelopeBaseShape,
       event: z.literal('tool.failed'),
       payload: ToolFailedPayloadSchema,
+    })
+    .strict(),
+  z
+    .object({
+      ...TaskSseEnvelopeBaseShape,
+      event: z.literal('exploration.query_executed'),
+      payload: ExplorationQueryExecutedPayloadSchema,
+    })
+    .strict(),
+  z
+    .object({
+      ...TaskSseEnvelopeBaseShape,
+      event: z.literal('exploration.presentation_ready'),
+      payload: ExplorationPresentationReadyPayloadSchema,
+    })
+    .strict(),
+  z
+    .object({
+      ...TaskSseEnvelopeBaseShape,
+      event: z.literal('exploration.clarification_requested'),
+      payload: ExplorationClarificationRequestedPayloadSchema,
     })
     .strict(),
   z

@@ -6,6 +6,13 @@ export {
   type DataRetentionPurgeOptions,
 } from './data-retention.service.js';
 export {
+  ExplorationPersistenceService,
+  type CreateExplorationClarificationInput,
+  type SaveExplorationPresentationInput,
+  type SaveExplorationQueryResultInput,
+  type SavedExplorationQueryResult,
+} from './exploration-persistence.service.js';
+export {
   ABI_EXECUTION_ADVISORY_LOCK_KEY,
   EXECUTION_LOCK_EXIT_HANDLER,
   EXECUTION_SHUTDOWN_BUDGET_MS,

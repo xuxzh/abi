@@ -652,12 +652,16 @@ describe('M2-5 schema snapshot, approved scope, drift detection, and catalog iso
 
     // Check audit trail contains sync & scope diff entries
     const audits = await adminPool.query<{ action: string; detail: Record<string, unknown> }>(
-      `SELECT action, detail FROM abi_operation_audit_log WHERE action IN ('data_source.sync_schema', 'data_source.update_approved_scope')`,
+      `SELECT action, detail FROM abi_operation_audit_log WHERE action IN ('data_source.sync_schema', 'data_source.update_approved_scope') ORDER BY occurred_at ASC, id ASC`,
     );
     expect(audits.rows.filter((r) => r.action === 'data_source.sync_schema').length).toBe(3);
     const scopeAudits = audits.rows.filter((r) => r.action === 'data_source.update_approved_scope');
     expect(scopeAudits.length).toBe(3);
-    expect(scopeAudits[0]?.detail.beforeCount).toBe(0);
-    expect(scopeAudits[0]?.detail.afterCount).toBe(3);
+    expect(
+      scopeAudits.map((r) => ({
+        beforeCount: r.detail.beforeCount,
+        afterCount: r.detail.afterCount,
+      })),
+    ).toContainEqual({ beforeCount: 0, afterCount: 3 });
   });
 });

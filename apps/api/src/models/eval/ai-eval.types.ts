@@ -79,6 +79,11 @@ export interface AiEvalReport {
     readonly status: 'passed' | 'failed';
     readonly protocols: readonly ProtocolEvalReport[];
   } | null;
+  readonly explorationEvalTier?: {
+    readonly evidenceTier: 'mock_http';
+    readonly status: 'passed' | 'failed';
+    readonly scenarios: readonly FakeScenarioResult[];
+  } | null;
   readonly realProviderTier: {
     readonly evidenceTier: 'real_provider';
     readonly status: 'passed' | 'failed' | 'unverified' | 'refused';

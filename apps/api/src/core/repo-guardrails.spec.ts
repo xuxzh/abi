@@ -85,4 +85,37 @@ describe('repo guardrails', () => {
 
     expect(missing).toEqual([]);
   });
+
+  it('prevents new "当前账号" copy in i18n resources (use "当前用户" per GLOSSARY.md)', () => {
+    const allowedLegacyKeys = new Set([
+      "packages/shared/src/i18n.ts:'task.modelUnavailable'",
+      'apps/web/src/i18n/resources.ts:forbiddenDescription',
+      'apps/web/src/i18n/resources.ts:forbiddenBanner',
+      'apps/web/src/i18n/resources.ts:subtitle',
+      'apps/web/src/i18n/resources.ts:sessionsCardDescription',
+      'apps/web/src/i18n/resources.ts:systemReadOnlyNotice',
+      'apps/web/src/i18n/resources.ts:useOnlyNotice',
+      'apps/web/src/i18n/resources.ts:grantsReadOnlyDescription',
+      'apps/web/src/i18n/resources.ts:missingDataSourceUseNotice',
+      'apps/web/src/i18n/resources.ts:recentChatsPageDescription',
+    ]);
+
+    const violations: string[] = [];
+    for (const relPath of [
+      'packages/shared/src/i18n.ts',
+      'apps/web/src/i18n/resources.ts',
+    ]) {
+      const content = readFileSync(resolve(REPO_ROOT, relPath), 'utf8');
+      for (const line of content.split(/\r?\n/)) {
+        if (!line.includes('当前账号')) continue;
+        const key = line.trim().split(':')[0]?.trim() ?? '';
+        const id = `${relPath}:${key}`;
+        if (!allowedLegacyKeys.has(id)) {
+          violations.push(`${id} -> ${line.trim()}`);
+        }
+      }
+    }
+
+    expect(violations).toEqual([]);
+  });
 });

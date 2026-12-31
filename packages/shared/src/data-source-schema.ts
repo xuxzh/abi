@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import { DataSourceDialectSchema, LogicalColumnTypeSchema } from './data-sources.js';
+import {
+  ColumnEgressModeSchema,
+  ColumnMaskingRuleSchema,
+  DataSourceDialectSchema,
+  LogicalColumnTypeSchema,
+} from './data-sources.js';
 
 export const DataSourceTableTypeSchema = z.enum(['table', 'view']);
 export type DataSourceTableType = z.infer<typeof DataSourceTableTypeSchema>;
@@ -89,8 +94,16 @@ export const ApprovedScopeEntrySchema = ApprovedScopeColumnRefSchema.extend({
   approvedBy: z.string().uuid().nullable().optional(),
   approvedAt: z.string(),
   driftStatus: ApprovedScopeDriftStatusSchema,
+  egressMode: ColumnEgressModeSchema,
+  maskingRule: ColumnMaskingRuleSchema.nullable(),
 }).strict();
 export type ApprovedScopeEntry = z.infer<typeof ApprovedScopeEntrySchema>;
+
+export const ApprovedScopeColumnUpdateSchema = ApprovedScopeColumnRefSchema.extend({
+  egressMode: ColumnEgressModeSchema.optional(),
+  maskingRule: ColumnMaskingRuleSchema.nullable().optional(),
+}).strict();
+export type ApprovedScopeColumnUpdate = z.infer<typeof ApprovedScopeColumnUpdateSchema>;
 
 export const ApprovedScopeResponseSchema = z
   .object({
@@ -103,7 +116,7 @@ export type ApprovedScopeResponse = z.infer<typeof ApprovedScopeResponseSchema>;
 
 export const UpdateApprovedScopeRequestSchema = z
   .object({
-    columns: z.array(ApprovedScopeColumnRefSchema).max(10_000),
+    columns: z.array(ApprovedScopeColumnUpdateSchema).max(10_000),
   })
   .strict();
 export type UpdateApprovedScopeRequest = z.infer<typeof UpdateApprovedScopeRequestSchema>;

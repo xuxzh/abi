@@ -3,13 +3,18 @@ import {
   defaultDialectSchema,
   isSensitiveColumnName,
   mapDialectNativeType,
+  validateColumnEgressTightening,
   type ApprovedScopeColumnRef,
+  type ApprovedScopeColumnUpdate,
   type ApprovedScopeDriftStatus,
   type ApprovedScopeEntry,
   type ApprovedScopeResponse,
   type CatalogTable,
+  type ColumnEgressMode,
+  type ColumnMaskingRule,
   type DataSourceCatalogResponse,
   type DataSourceDialect,
+  type DataSourceEgressPolicy,
   type DataSourceStatus,
   type RawSchemaWithScopeResponse,
   type SchemaSnapshot,
@@ -30,6 +35,7 @@ import {
 } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
 import { CLOCK, type Clock } from '../core/clock/clock.js';
+import { toIsoString } from '../core/database/pg-helpers.js';
 import { DataSourceApprovedColumnEntity } from '../core/database/entities/data-source-approved-column.entity.js';
 import { PlatformDatabaseService } from '../core/database/platform-database.service.js';
 import type { MutationAuditMeta } from '../core/http/mutation-meta.js';
@@ -53,7 +59,40 @@ export interface ApprovedScopeRowInput {
   readonly column: string;
   readonly approvedBy: string | null;
   readonly approvedAt: Date | string;
+  readonly egressMode?: ColumnEgressMode;
+  readonly maskingRule?: ColumnMaskingRule | null;
 }
+
+export interface PlannedApprovedScopeAdd {
+  readonly ref: ApprovedScopeColumnRef;
+  readonly egressMode: ColumnEgressMode;
+  readonly maskingRule: ColumnMaskingRule | null;
+}
+
+export interface PlannedApprovedScopeEgressUpdate {
+  readonly ref: ApprovedScopeColumnRef;
+  readonly previousMode: ColumnEgressMode;
+  readonly previousMaskingRule: ColumnMaskingRule | null;
+  readonly nextMode: ColumnEgressMode;
+  readonly nextMaskingRule: ColumnMaskingRule | null;
+}
+
+export type ApprovedScopeEgressPlanResult =
+  | {
+      readonly ok: true;
+      readonly normalizedRefs: ApprovedScopeColumnRef[];
+      readonly added: PlannedApprovedScopeAdd[];
+      readonly removed: ApprovedScopeColumnRef[];
+      readonly egressUpdated: PlannedApprovedScopeEgressUpdate[];
+    }
+  | {
+      readonly ok: false;
+      readonly reason:
+        | 'cannot_relax_metadata_only'
+        | 'masking_rule_not_allowed'
+        | 'conflicting_duplicate_column';
+      readonly ref: ApprovedScopeColumnRef;
+    };
 
 export interface ApprovedScopeComparison {
   readonly entries: ApprovedScopeEntry[];
@@ -67,9 +106,12 @@ export interface ApprovedScopeDiff {
 
 export interface ApprovedActiveCatalogProjection {
   readonly dataSourceId: string;
+  readonly name: string;
   readonly dialect: DataSourceDialect;
   readonly database: string;
   readonly status: DataSourceStatus;
+  readonly egressPolicy: DataSourceEgressPolicy;
+  readonly allowExport: boolean;
   readonly syncedAt: string | null;
   readonly tables: CatalogTable[];
   readonly activeEntries: ApprovedScopeEntry[];
@@ -81,6 +123,8 @@ interface DataSourceConnRow {
   name: string;
   dialect: DataSourceDialect;
   status: DataSourceStatus;
+  egress_policy: DataSourceEgressPolicy;
+  allow_export: boolean;
   host: string;
   port: number;
   database_name: string;
@@ -108,6 +152,8 @@ interface ApprovedColumnDbRow {
   schema_name: string;
   table_name: string;
   column_name: string;
+  egress_mode: ColumnEgressMode;
+  masking_rule: ColumnMaskingRule | null;
   approved_by: string | null;
   approved_at: Date | string;
 }
@@ -127,10 +173,6 @@ function compareRefs(left: ApprovedScopeColumnRef, right: ApprovedScopeColumnRef
     left.table.localeCompare(right.table) ||
     left.column.localeCompare(right.column)
   );
-}
-
-function toIsoString(value: Date | string): string {
-  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
 }
 
 function normalizeSnapshotTables(tables: readonly SnapshotTable[]): SnapshotTable[] {
@@ -219,6 +261,8 @@ export function compareApprovedScopeWithSnapshot(
         approvedBy: row.approvedBy,
         approvedAt: toIsoString(row.approvedAt),
         driftStatus,
+        egressMode: row.egressMode ?? 'inherit',
+        maskingRule: row.maskingRule ?? null,
       };
     })
     .sort(compareRefs);
@@ -370,6 +414,141 @@ export function diffApprovedScope(
   };
 }
 
+/**
+ * Computes added/removed columns plus validated per-column egress updates under the
+ * data source egress ceiling. Newly approved columns matching sensitive-column rules
+ * default to `block_egress` when no explicit mode is supplied; existing columns preserve
+ * their stored egress settings when omitted from the request.
+ */
+export function planApprovedScopeEgress(
+  dataSourcePolicy: DataSourceEgressPolicy,
+  requestedColumns: readonly ApprovedScopeColumnUpdate[],
+  existingRows: readonly ApprovedScopeRowInput[],
+): ApprovedScopeEgressPlanResult {
+  const existingMap = new Map<string, ApprovedScopeRowInput>(
+    existingRows.map((row) => [scopeRefKey(row), row]),
+  );
+
+  const requestedMap = new Map<
+    string,
+    {
+      readonly ref: ApprovedScopeColumnRef;
+      readonly egressMode?: ColumnEgressMode;
+      readonly maskingRule?: ColumnMaskingRule | null;
+    }
+  >();
+
+  for (const item of requestedColumns) {
+    const ref: ApprovedScopeColumnRef = {
+      database: item.database.trim(),
+      schema: item.schema.trim(),
+      table: item.table.trim(),
+      column: item.column.trim(),
+    };
+    const key = scopeRefKey(ref);
+    const prev = requestedMap.get(key);
+    if (prev) {
+      if (prev.egressMode !== item.egressMode || prev.maskingRule !== item.maskingRule) {
+        return { ok: false, reason: 'conflicting_duplicate_column', ref };
+      }
+      continue;
+    }
+    requestedMap.set(key, {
+      ref,
+      ...(item.egressMode !== undefined ? { egressMode: item.egressMode } : {}),
+      ...(item.maskingRule !== undefined ? { maskingRule: item.maskingRule } : {}),
+    });
+  }
+
+  const normalizedRefs = Array.from(requestedMap.values())
+    .map((entry) => entry.ref)
+    .sort(compareRefs);
+
+  const added: PlannedApprovedScopeAdd[] = [];
+  const egressUpdated: PlannedApprovedScopeEgressUpdate[] = [];
+  const removed: ApprovedScopeColumnRef[] = [];
+
+  for (const [key, req] of requestedMap.entries()) {
+    const existing = existingMap.get(key);
+    if (!existing) {
+      const defaultMode: ColumnEgressMode = isSensitiveColumnName(req.ref.column)
+        ? 'block_egress'
+        : 'inherit';
+      const candidateMode = req.egressMode ?? defaultMode;
+      const candidateRule = req.maskingRule !== undefined ? req.maskingRule : null;
+      const validated = validateColumnEgressTightening(
+        dataSourcePolicy,
+        candidateMode,
+        candidateRule,
+      );
+      if (!validated.ok) {
+        return { ok: false, reason: validated.reason, ref: req.ref };
+      }
+      added.push({
+        ref: req.ref,
+        egressMode: validated.egressMode,
+        maskingRule: validated.maskingRule,
+      });
+      continue;
+    }
+
+    if (req.egressMode === undefined && req.maskingRule === undefined) {
+      continue;
+    }
+
+    const previousMode: ColumnEgressMode = existing.egressMode ?? 'inherit';
+    const previousMaskingRule: ColumnMaskingRule | null = existing.maskingRule ?? null;
+    const candidateMode: ColumnEgressMode = req.egressMode ?? previousMode;
+    const candidateRule: ColumnMaskingRule | null =
+      req.maskingRule !== undefined
+        ? req.maskingRule
+        : candidateMode === 'masked'
+          ? previousMaskingRule
+          : null;
+
+    const validated = validateColumnEgressTightening(
+      dataSourcePolicy,
+      candidateMode,
+      candidateRule,
+    );
+    if (!validated.ok) {
+      return { ok: false, reason: validated.reason, ref: req.ref };
+    }
+
+    if (
+      validated.egressMode !== previousMode ||
+      validated.maskingRule !== previousMaskingRule
+    ) {
+      egressUpdated.push({
+        ref: req.ref,
+        previousMode,
+        previousMaskingRule,
+        nextMode: validated.egressMode,
+        nextMaskingRule: validated.maskingRule,
+      });
+    }
+  }
+
+  for (const [key, existing] of existingMap.entries()) {
+    if (!requestedMap.has(key)) {
+      removed.push({
+        database: existing.database,
+        schema: existing.schema,
+        table: existing.table,
+        column: existing.column,
+      });
+    }
+  }
+
+  return {
+    ok: true,
+    normalizedRefs,
+    added: added.sort((a, b) => compareRefs(a.ref, b.ref)),
+    removed: removed.sort(compareRefs),
+    egressUpdated: egressUpdated.sort((a, b) => compareRefs(a.ref, b.ref)),
+  };
+}
+
 function rowToSnapshot(row: SchemaSnapshotDbRow, dialect: DataSourceDialect): SchemaSnapshot {
   const truncatedBy =
     row.truncated && Array.isArray(row.truncated_by) && row.truncated_by.length > 0
@@ -396,6 +575,8 @@ function rowToApprovedInput(row: ApprovedColumnDbRow): ApprovedScopeRowInput {
     column: row.column_name,
     approvedBy: row.approved_by,
     approvedAt: row.approved_at,
+    egressMode: row.egress_mode,
+    maskingRule: row.masking_rule,
   };
 }
 
@@ -699,8 +880,12 @@ export class DataSourceSchemaService {
     const now = this.clock.now();
 
     const updated = await this.db.runInTransaction(async (manager) => {
-      const dsRows = await this.db.query<{ id: string; dialect: DataSourceDialect }>(
-        'SELECT id, dialect FROM abi_data_source WHERE id = $1 FOR UPDATE',
+      const dsRows = await this.db.query<{
+        id: string;
+        dialect: DataSourceDialect;
+        egress_policy: DataSourceEgressPolicy;
+      }>(
+        'SELECT id, dialect, egress_policy FROM abi_data_source WHERE id = $1 FOR UPDATE',
         [dataSourceId],
         manager,
       );
@@ -720,8 +905,35 @@ export class DataSourceSchemaService {
       const snapshot = snapshotRow ? rowToSnapshot(snapshotRow, ds.dialect) : null;
       const existingInputs = existingRows.map(rowToApprovedInput);
 
-      const validation = validateApprovedScopeSelection(
+      const egressPlan = planApprovedScopeEgress(
+        ds.egress_policy,
         input.columns,
+        existingInputs,
+      );
+      if (!egressPlan.ok) {
+        const messageKey =
+          egressPlan.reason === 'cannot_relax_metadata_only'
+            ? 'dataSource.egressPolicyRelaxForbidden'
+            : 'dataSource.invalidEgressConfig';
+        throw new BadRequestException({
+          errorCode: 'VALIDATION_ERROR',
+          messageKey,
+          errors: [
+            {
+              field: 'columns',
+              message:
+                egressPlan.reason === 'cannot_relax_metadata_only'
+                  ? `Cannot set column ${formatRefForAudit(egressPlan.ref)} to masked on a metadata_only data source`
+                  : egressPlan.reason === 'masking_rule_not_allowed'
+                    ? `Masking rule is only allowed when egressMode is masked for ${formatRefForAudit(egressPlan.ref)}`
+                    : `Conflicting duplicate egress settings for column ${formatRefForAudit(egressPlan.ref)}`,
+            },
+          ],
+        });
+      }
+
+      const validation = validateApprovedScopeSelection(
+        egressPlan.normalizedRefs,
         snapshot?.tables ?? null,
         existingInputs,
       );
@@ -741,10 +953,8 @@ export class DataSourceSchemaService {
         });
       }
 
-      const diff = diffApprovedScope(existingInputs, validation.normalized);
-
-      if (diff.removed.length > 0) {
-        for (const ref of diff.removed) {
+      if (egressPlan.removed.length > 0) {
+        for (const ref of egressPlan.removed) {
           await this.db.query(
             `DELETE FROM abi_data_source_approved_column
              WHERE data_source_id = $1
@@ -758,20 +968,46 @@ export class DataSourceSchemaService {
         }
       }
 
-      if (diff.added.length > 0) {
+      if (egressPlan.added.length > 0) {
         const repo = manager.getRepository(DataSourceApprovedColumnEntity);
-        const entities = diff.added.map((ref) =>
+        const entities = egressPlan.added.map((item) =>
           repo.create({
             dataSourceId,
-            databaseName: ref.database,
-            schemaName: ref.schema,
-            tableName: ref.table,
-            columnName: ref.column,
+            databaseName: item.ref.database,
+            schemaName: item.ref.schema,
+            tableName: item.ref.table,
+            columnName: item.ref.column,
+            egressMode: item.egressMode,
+            maskingRule: item.maskingRule,
             approvedBy: actor.userId,
             approvedAt: now,
           }),
         );
         await repo.save(entities);
+      }
+
+      if (egressPlan.egressUpdated.length > 0) {
+        for (const change of egressPlan.egressUpdated) {
+          await this.db.query(
+            `UPDATE abi_data_source_approved_column
+             SET egress_mode = $1, masking_rule = $2
+             WHERE data_source_id = $3
+               AND database_name = $4
+               AND schema_name = $5
+               AND table_name = $6
+               AND column_name = $7`,
+            [
+              change.nextMode,
+              change.nextMaskingRule,
+              dataSourceId,
+              change.ref.database,
+              change.ref.schema,
+              change.ref.table,
+              change.ref.column,
+            ],
+            manager,
+          );
+        }
       }
 
       await this.audit.recordOperation(
@@ -787,15 +1023,33 @@ export class DataSourceSchemaService {
           ipAddress: meta.ipAddress,
           userAgent: meta.userAgent,
           detail: {
+            egressPolicy: ds.egress_policy,
             beforeCount: existingInputs.length,
-            afterCount: validation.normalized.length,
-            addedCount: diff.added.length,
-            removedCount: diff.removed.length,
-            added: diff.added.slice(0, MAX_AUDIT_DIFF_ENTRIES).map(formatRefForAudit),
-            removed: diff.removed.slice(0, MAX_AUDIT_DIFF_ENTRIES).map(formatRefForAudit),
+            afterCount: egressPlan.normalizedRefs.length,
+            addedCount: egressPlan.added.length,
+            removedCount: egressPlan.removed.length,
+            egressUpdatedCount: egressPlan.egressUpdated.length,
+            added: egressPlan.added.slice(0, MAX_AUDIT_DIFF_ENTRIES).map((item) => formatRefForAudit(item.ref)),
+            addedEgressDefaults: egressPlan.added
+              .filter((item) => item.egressMode !== 'inherit')
+              .slice(0, MAX_AUDIT_DIFF_ENTRIES)
+              .map((item) => ({
+                column: formatRefForAudit(item.ref),
+                egressMode: item.egressMode,
+                maskingRule: item.maskingRule,
+              })),
+            removed: egressPlan.removed.slice(0, MAX_AUDIT_DIFF_ENTRIES).map(formatRefForAudit),
+            egressUpdated: egressPlan.egressUpdated.slice(0, MAX_AUDIT_DIFF_ENTRIES).map((change) => ({
+              column: formatRefForAudit(change.ref),
+              previousMode: change.previousMode,
+              previousMaskingRule: change.previousMaskingRule,
+              nextMode: change.nextMode,
+              nextMaskingRule: change.nextMaskingRule,
+            })),
             diffTruncated:
-              diff.added.length > MAX_AUDIT_DIFF_ENTRIES ||
-              diff.removed.length > MAX_AUDIT_DIFF_ENTRIES,
+              egressPlan.added.length > MAX_AUDIT_DIFF_ENTRIES ||
+              egressPlan.removed.length > MAX_AUDIT_DIFF_ENTRIES ||
+              egressPlan.egressUpdated.length > MAX_AUDIT_DIFF_ENTRIES,
           },
         },
         manager,
@@ -897,9 +1151,12 @@ export class DataSourceSchemaService {
 
     return {
       dataSourceId,
+      name: ds.name,
       dialect: ds.dialect,
       database: ds.database_name,
       status: ds.status,
+      egressPolicy: ds.egress_policy,
+      allowExport: Boolean(ds.allow_export),
       syncedAt: snapshot ? snapshot.fetchedAt : null,
       tables,
       activeEntries,
@@ -921,7 +1178,6 @@ export class DataSourceSchemaService {
     userId: string,
     auditAction: string,
   ): Promise<DataSourceConnRow> {
-    const ds = await this.loadDataSourceConnRowOrThrow(dataSourceId);
     const canManage = await this.authz.hasResourceAccess({
       userId,
       requiredPermission: 'data_source.manage',
@@ -942,7 +1198,7 @@ export class DataSourceSchemaService {
       });
     }
 
-    return ds;
+    return this.loadDataSourceConnRowOrThrow(dataSourceId);
   }
 
   private async loadDataSourceConnRowOrThrow(
@@ -951,7 +1207,7 @@ export class DataSourceSchemaService {
   ): Promise<DataSourceConnRow> {
     const rows = await this.db.query<DataSourceConnRow>(
       `SELECT
-         id, name, dialect, status, host, port, database_name, default_schema,
+         id, name, dialect, status, egress_policy, allow_export, host, port, database_name, default_schema,
          username, tls_enabled, tls_allow_self_signed, connect_timeout_ms, pool_max
        FROM abi_data_source
        WHERE id = $1`,
@@ -990,7 +1246,7 @@ export class DataSourceSchemaService {
   ): Promise<ApprovedColumnDbRow[]> {
     return this.db.query<ApprovedColumnDbRow>(
       `SELECT
-         database_name, schema_name, table_name, column_name, approved_by, approved_at
+         database_name, schema_name, table_name, column_name, egress_mode, masking_rule, approved_by, approved_at
        FROM abi_data_source_approved_column
        WHERE data_source_id = $1
        ORDER BY database_name ASC, schema_name ASC, table_name ASC, column_name ASC`,

@@ -8,6 +8,30 @@
       "taskTypes": ["structured_answer", "comparison", "decomposition"],
       "entry": "structured-answer/1.0.0/SKILL.md",
       "sha256": "f9987616c3dc6a77223ac254f1ccff9ed703a6f02a9ab6aa82d7069bd39bdacb"
+    },
+    {
+      "id": "data-discovery",
+      "version": "1.0.0",
+      "description": "Guides read-only inspection of approved schemas, table grain, confirmed business semantics, drift warnings, and ambiguities before querying.",
+      "taskTypes": ["data_discovery", "semantic_lookup", "clarification"],
+      "entry": "data-discovery/1.0.0/SKILL.md",
+      "sha256": "a127c17b9c3c9651388666661daf5039cccc8f1dc5db3a6b6c913561e6994ae6"
+    },
+    {
+      "id": "sql-development",
+      "version": "1.0.0",
+      "description": "Guides authoring of explicit-column, dialect-safe, parameterized read-only SQL queries obeying Approved Scope and Egress Policy.",
+      "taskTypes": ["sql_development", "query_authoring", "aggregation"],
+      "entry": "sql-development/1.0.0/SKILL.md",
+      "sha256": "cd0bdf77d8d96bba1d854023c6ecc1c93d5a7f7e142cc69e80ee22b5e2c76dba"
+    },
+    {
+      "id": "trend-analysis",
+      "version": "1.0.0",
+      "description": "Guides time-series interpretation, period-over-period comparisons, gap honesty, caveats, and grounded trend summaries without inventing numbers.",
+      "taskTypes": ["trend_analysis", "time_series", "comparison"],
+      "entry": "trend-analysis/1.0.0/SKILL.md",
+      "sha256": "15d4b0d602e1e9707e2ed5658c080d9f44c539d3c25825b1e65ffa4bb2bf6a62"
     }
   ]
 }

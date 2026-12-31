@@ -1,7 +1,8 @@
-import type {
-  DemoSourceProvisionResponse,
-  DemoSourceRemoveResponse,
-  SnapshotTable,
+import {
+  isSensitiveColumnName,
+  type DemoSourceProvisionResponse,
+  type DemoSourceRemoveResponse,
+  type SnapshotTable,
 } from '@abi/shared';
 import { Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
 import pg from 'pg';
@@ -34,6 +35,7 @@ import {
 import type { DialectConnectionConfig } from './dialects/dialect-adapter.js';
 import { DialectRegistryService } from './dialects/dialect-registry.service.js';
 import { ExternalPoolManagerService } from './pool-manager/external-pool-manager.service.js';
+import { seedDemoSemanticsInTx } from './semantic-catalog.service.js';
 
 const { Client } = pg;
 
@@ -316,11 +318,23 @@ export class DemoSourceService {
             schemaName: ref.schema,
             tableName: ref.table,
             columnName: ref.column,
+            egressMode: isSensitiveColumnName(ref.column) ? 'block_egress' : 'inherit',
+            maskingRule: null,
             approvedBy: actor.userId,
             approvedAt: now,
           })),
         );
       }
+
+      const seededSemantics = await seedDemoSemanticsInTx({
+        db: this.db,
+        manager,
+        dataSourceId: demoId,
+        database: demoDb.database,
+        schema: 'public',
+        actorUserId: actor.userId,
+        now,
+      });
 
       await this.audit.recordOperation(
         {
@@ -340,6 +354,7 @@ export class DemoSourceService {
             approvedColumnCount: scopeSelection.approvedColumns.length,
             excludedSensitiveColumnCount: scopeSelection.excludedColumns.length,
             excludedColumns: scopeSelection.excludedColumns.map((c) => `${c.table}.${c.column}`),
+            seededSemantics,
           },
         },
         manager,

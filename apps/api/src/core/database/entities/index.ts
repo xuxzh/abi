@@ -7,6 +7,9 @@ import { DataSourceApprovedColumnEntity } from './data-source-approved-column.en
 import { DataSourceSchemaSnapshotEntity } from './data-source-schema-snapshot.entity.js';
 import { DataSourceSecretEntity } from './data-source-secret.entity.js';
 import { DataSourceEntity } from './data-source.entity.js';
+import { ExplorationClarificationEntity } from './exploration-clarification.entity.js';
+import { ExplorationPresentationEntity } from './exploration-presentation.entity.js';
+import { ExplorationQueryResultEntity } from './exploration-query-result.entity.js';
 import { InstanceMetaEntity } from './instance-meta.entity.js';
 import { ModelProviderSecretEntity } from './model-provider-secret.entity.js';
 import { ModelProviderEntity } from './model-provider.entity.js';
@@ -16,6 +19,10 @@ import { ResourceGrantEntity } from './resource-grant.entity.js';
 import { RoleMemberEntity } from './role-member.entity.js';
 import { RolePermissionEntity } from './role-permission.entity.js';
 import { RoleEntity } from './role.entity.js';
+import { SemanticColumnEntity } from './semantic-column.entity.js';
+import { SemanticRelationEntity } from './semantic-relation.entity.js';
+import { SemanticTableEntity } from './semantic-table.entity.js';
+import { SemanticTermEntity } from './semantic-term.entity.js';
 import { SystemSettingEntity } from './system-setting.entity.js';
 import { UserInvitationEntity } from './user-invitation.entity.js';
 import { UserSessionRefreshHistoryEntity } from './user-session-refresh-history.entity.js';
@@ -32,6 +39,9 @@ export {
   DataSourceEntity,
   DataSourceSchemaSnapshotEntity,
   DataSourceSecretEntity,
+  ExplorationClarificationEntity,
+  ExplorationPresentationEntity,
+  ExplorationQueryResultEntity,
   InstanceMetaEntity,
   ModelEntity,
   ModelProviderEntity,
@@ -41,6 +51,10 @@ export {
   RoleEntity,
   RoleMemberEntity,
   RolePermissionEntity,
+  SemanticColumnEntity,
+  SemanticRelationEntity,
+  SemanticTableEntity,
+  SemanticTermEntity,
   SystemSettingEntity,
   UserEntity,
   UserInvitationEntity,
@@ -65,10 +79,17 @@ export const PLATFORM_ENTITIES = [
   DataSourceSecretEntity,
   DataSourceSchemaSnapshotEntity,
   DataSourceApprovedColumnEntity,
+  SemanticTableEntity,
+  SemanticColumnEntity,
+  SemanticRelationEntity,
+  SemanticTermEntity,
   AgentConversationEntity,
   AgentTaskEntity,
   AgentMessageEntity,
   AgentTaskEventEntity,
+  ExplorationQueryResultEntity,
+  ExplorationPresentationEntity,
+  ExplorationClarificationEntity,
   ModelProviderEntity,
   ModelProviderSecretEntity,
   ModelEntity,

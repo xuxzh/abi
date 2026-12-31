@@ -2,6 +2,7 @@ import {
   DATA_SOURCE_DIALECTS,
   translateSharedMessage,
   type DataSourceDialect,
+  type DataSourceEgressPolicy,
   type DataSourceStatus,
   type DataSourceSummary,
 } from '@abi/shared';
@@ -27,6 +28,7 @@ import { useUiStore } from '@/stores/ui-store';
 import { DataSourceAccessGrantsTab } from './DataSourceAccessGrantsTab';
 import { DataSourceForm } from './DataSourceForm';
 import { DataSourceSchemaScopeTab } from './DataSourceSchemaScopeTab';
+import { DataSourceSemanticsTab } from './DataSourceSemanticsTab';
 import {
   DemoSourceButtons,
   DemoSourceConfirmBanner,
@@ -47,7 +49,7 @@ import {
 const SELECT_CLASS_NAME =
   'flex h-9 w-full rounded-sm border border-input bg-card px-3 py-1 text-sm text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50';
 
-type DetailTabId = 'connection' | 'scope' | 'grants';
+type DetailTabId = 'connection' | 'scope' | 'semantics' | 'grants';
 
 function extractErrorMessage(error: unknown): string {
   if (error instanceof ApiClientError) {
@@ -208,11 +210,22 @@ export function DataSourcesPage() {
     return <Badge variant="secondary">{t('dataSources:statusUnverified')}</Badge>;
   }
 
+  function egressPolicyBadge(policy: DataSourceEgressPolicy) {
+    if (policy === 'metadata_only') {
+      return <Badge variant="warning">{t('dataSources:egressBadgeMetadataOnly')}</Badge>;
+    }
+    if (policy === 'controlled_detail') {
+      return <Badge variant="outline">{t('dataSources:egressBadgeControlledDetail')}</Badge>;
+    }
+    return <Badge variant="secondary">{t('dataSources:egressBadgeControlledAggregate')}</Badge>;
+  }
+
   const detailTabs: Array<{ id: DetailTabId; label: string }> = [
     { id: 'connection', label: t('dataSources:tabConnection') },
     ...(effectiveSelected?.canManage
       ? [
           { id: 'scope' as const, label: t('dataSources:tabScope') },
+          { id: 'semantics' as const, label: t('dataSources:tabSemantics') },
           { id: 'grants' as const, label: t('dataSources:tabGrants') },
         ]
       : []),
@@ -396,6 +409,10 @@ export function DataSourcesPage() {
                           </Badge>
                         )}
                         {verificationBadge(ds)}
+                        {egressPolicyBadge(ds.egressPolicy)}
+                        {!ds.allowExport && (
+                          <Badge variant="outline">{t('dataSources:exportDisabledBadge')}</Badge>
+                        )}
                       </div>
                     </button>
                   );
@@ -447,6 +464,10 @@ export function DataSourcesPage() {
                       )}
                       {effectiveSelected.canUse && (
                         <Badge variant="outline">{t('dataSources:capUse')}</Badge>
+                      )}
+                      {egressPolicyBadge(effectiveSelected.egressPolicy)}
+                      {!effectiveSelected.allowExport && (
+                        <Badge variant="outline">{t('dataSources:exportDisabledBadge')}</Badge>
                       )}
                     </div>
                     <CardDescription className="font-mono text-xs">
@@ -611,6 +632,8 @@ export function DataSourcesPage() {
                   )
                 ) : effectiveTab === 'scope' ? (
                   <DataSourceSchemaScopeTab dataSource={effectiveSelected} />
+                ) : effectiveTab === 'semantics' ? (
+                  <DataSourceSemanticsTab dataSource={effectiveSelected} />
                 ) : (
                   <DataSourceAccessGrantsTab
                     dataSourceId={effectiveSelected.id}

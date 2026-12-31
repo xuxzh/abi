@@ -2,6 +2,7 @@ import {
   DataSourceSummarySchema,
   type ConnectionVerificationStatus,
   type DataSourceDialect,
+  type DataSourceEgressPolicy,
   type DataSourceStatus,
   type DataSourceSummary,
   type DialectErrorCode,
@@ -14,6 +15,8 @@ export interface DataSourceSummarySource {
   readonly dialect: DataSourceDialect;
   readonly status: DataSourceStatus;
   readonly isDemo: boolean;
+  readonly egressPolicy: DataSourceEgressPolicy;
+  readonly allowExport: boolean;
   readonly host: string;
   readonly port: number;
   readonly databaseName: string;
@@ -62,6 +65,8 @@ export function toDataSourceSummary(
     dialect: source.dialect,
     status: source.status,
     isDemo: source.isDemo,
+    egressPolicy: source.egressPolicy,
+    allowExport: source.allowExport,
     connectionConfig: {
       host: source.host,
       port: source.port,

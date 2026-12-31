@@ -1,4 +1,8 @@
-import type { ConversationStatus } from '@abi/shared';
+import type {
+  ConversationStatus,
+  DataSourceScopeMode,
+  ExplorationConfirmedContext,
+} from '@abi/shared';
 import {
   Column,
   CreateDateColumn,
@@ -23,6 +27,15 @@ export class AgentConversationEntity {
 
   @Column({ type: 'varchar', length: 16, default: 'active' })
   status!: ConversationStatus;
+
+  @Column({ name: 'active_data_source_mode', type: 'varchar', length: 24, default: 'none' })
+  activeDataSourceMode!: DataSourceScopeMode;
+
+  @Column({ name: 'active_data_source_id', type: 'uuid', nullable: true })
+  activeDataSourceId!: string | null;
+
+  @Column({ name: 'confirmed_context', type: 'jsonb', default: () => "'{}'::jsonb" })
+  confirmedContext!: ExplorationConfirmedContext;
 
   @Column({ name: 'context_start_task_id', type: 'uuid', nullable: true })
   contextStartTaskId!: string | null;

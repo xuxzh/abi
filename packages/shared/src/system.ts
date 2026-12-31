@@ -1,4 +1,13 @@
 import { z } from 'zod';
+import {
+  EGRESS_DEFAULT_MAX_MODEL_BYTES,
+  EGRESS_DEFAULT_MAX_MODEL_CELL_CHARS,
+  EGRESS_DEFAULT_MAX_MODEL_ROWS,
+  EXPLORATION_EXPORT_DEFAULT_MAX_BYTES,
+  EXPLORATION_EXPORT_DEFAULT_MAX_ROWS,
+  EXPLORATION_EXPORT_DEFAULT_RATE_LIMIT_PER_MINUTE,
+  EXPLORATION_RESULT_DEFAULT_RETENTION_DAYS,
+} from './egress-gate.js';
 import { paginatedResponseSchema } from './http.js';
 import { LocaleSchema, type Locale } from './i18n.js';
 import {
@@ -10,6 +19,7 @@ import {
   TASK_MAX_MODEL_RETRIES,
   TASK_MAX_OUTPUT_TOKENS,
   TASK_MAX_TOOL_CALLS,
+  TASK_MAX_TOOL_CALLS_CEILING,
   TASK_MODEL_REQUEST_TIMEOUT_MS,
   TASK_RATE_LIMIT_PER_USER_PER_MINUTE,
   TASK_TIMEOUT_MS,
@@ -25,6 +35,7 @@ export const SYSTEM_SETTING_KEYS = [
   'conversation.retentionDays',
   'taskEvent.retentionDays',
   'modelUsage.retentionDays',
+  'explorationResult.retentionDays',
   'model.defaultModelId',
   'agent.maxActiveTasksPerUser',
   'agent.maxActiveTasksGlobal',
@@ -38,6 +49,12 @@ export const SYSTEM_SETTING_KEYS = [
   'agent.modelRequestTimeoutMs',
   'agent.upstreamIdleTimeoutMs',
   'agent.cancelGraceMs',
+  'exploration.maxModelRows',
+  'exploration.maxModelBytes',
+  'exploration.maxModelCellChars',
+  'exploration.exportMaxRows',
+  'exploration.exportMaxBytes',
+  'exploration.exportRateLimitPerUserPerMinute',
 ] as const;
 
 export const SystemSettingKeySchema = z.enum(SYSTEM_SETTING_KEYS);
@@ -61,19 +78,26 @@ export const SystemSettingValueSchemas = {
   'conversation.retentionDays': z.number().int().min(7).max(3650),
   'taskEvent.retentionDays': z.number().int().min(7).max(3650),
   'modelUsage.retentionDays': z.number().int().min(7).max(3650),
+  'explorationResult.retentionDays': z.number().int().min(1).max(90),
   'model.defaultModelId': z.string().uuid().nullable(),
   'agent.maxActiveTasksPerUser': z.number().int().min(1).max(20),
   'agent.maxActiveTasksGlobal': z.number().int().min(1).max(64),
   'agent.taskRateLimitPerUserPerMinute': z.number().int().min(1).max(300),
   'agent.maxModelCallsPerTask': z.number().int().min(1).max(20),
   'agent.maxModelRetriesPerStep': z.number().int().min(0).max(5),
-  'agent.maxToolCallsPerTask': z.number().int().min(0).max(50),
+  'agent.maxToolCallsPerTask': z.number().int().min(0).max(TASK_MAX_TOOL_CALLS_CEILING),
   'agent.maxInputBytes': z.number().int().min(1024).max(262_144),
   'agent.maxOutputTokens': z.number().int().min(128).max(32_768),
   'agent.taskTimeoutMs': z.number().int().min(5_000).max(600_000),
   'agent.modelRequestTimeoutMs': z.number().int().min(1_000).max(300_000),
   'agent.upstreamIdleTimeoutMs': z.number().int().min(1_000).max(120_000),
   'agent.cancelGraceMs': z.number().int().min(500).max(30_000),
+  'exploration.maxModelRows': z.number().int().min(1).max(500),
+  'exploration.maxModelBytes': z.number().int().min(1024).max(65_536),
+  'exploration.maxModelCellChars': z.number().int().min(16).max(4_096),
+  'exploration.exportMaxRows': z.number().int().min(100).max(10_000),
+  'exploration.exportMaxBytes': z.number().int().min(65_536).max(52_428_800),
+  'exploration.exportRateLimitPerUserPerMinute': z.number().int().min(1).max(60),
 } as const;
 
 export interface SystemSettingsMap {
@@ -85,6 +109,7 @@ export interface SystemSettingsMap {
   'conversation.retentionDays': number;
   'taskEvent.retentionDays': number;
   'modelUsage.retentionDays': number;
+  'explorationResult.retentionDays': number;
   'model.defaultModelId': string | null;
   'agent.maxActiveTasksPerUser': number;
   'agent.maxActiveTasksGlobal': number;
@@ -98,6 +123,12 @@ export interface SystemSettingsMap {
   'agent.modelRequestTimeoutMs': number;
   'agent.upstreamIdleTimeoutMs': number;
   'agent.cancelGraceMs': number;
+  'exploration.maxModelRows': number;
+  'exploration.maxModelBytes': number;
+  'exploration.maxModelCellChars': number;
+  'exploration.exportMaxRows': number;
+  'exploration.exportMaxBytes': number;
+  'exploration.exportRateLimitPerUserPerMinute': number;
 }
 
 export const DEFAULT_SYSTEM_SETTINGS: Readonly<SystemSettingsMap> = {
@@ -113,6 +144,7 @@ export const DEFAULT_SYSTEM_SETTINGS: Readonly<SystemSettingsMap> = {
   'conversation.retentionDays': 180,
   'taskEvent.retentionDays': 30,
   'modelUsage.retentionDays': 365,
+  'explorationResult.retentionDays': EXPLORATION_RESULT_DEFAULT_RETENTION_DAYS,
   'model.defaultModelId': null,
   'agent.maxActiveTasksPerUser': TASK_MAX_ACTIVE_PER_USER,
   'agent.maxActiveTasksGlobal': TASK_MAX_ACTIVE_GLOBAL,
@@ -126,6 +158,12 @@ export const DEFAULT_SYSTEM_SETTINGS: Readonly<SystemSettingsMap> = {
   'agent.modelRequestTimeoutMs': TASK_MODEL_REQUEST_TIMEOUT_MS,
   'agent.upstreamIdleTimeoutMs': TASK_UPSTREAM_IDLE_TIMEOUT_MS,
   'agent.cancelGraceMs': TASK_CANCEL_GRACE_MS,
+  'exploration.maxModelRows': EGRESS_DEFAULT_MAX_MODEL_ROWS,
+  'exploration.maxModelBytes': EGRESS_DEFAULT_MAX_MODEL_BYTES,
+  'exploration.maxModelCellChars': EGRESS_DEFAULT_MAX_MODEL_CELL_CHARS,
+  'exploration.exportMaxRows': EXPLORATION_EXPORT_DEFAULT_MAX_ROWS,
+  'exploration.exportMaxBytes': EXPLORATION_EXPORT_DEFAULT_MAX_BYTES,
+  'exploration.exportRateLimitPerUserPerMinute': EXPLORATION_EXPORT_DEFAULT_RATE_LIMIT_PER_MINUTE,
 };
 
 const settingMetaShape = {
@@ -188,6 +226,13 @@ export const SystemSettingItemSchema = z.discriminatedUnion('key', [
     .object({
       key: z.literal('modelUsage.retentionDays'),
       value: SystemSettingValueSchemas['modelUsage.retentionDays'],
+      ...settingMetaShape,
+    })
+    .strict(),
+  z
+    .object({
+      key: z.literal('explorationResult.retentionDays'),
+      value: SystemSettingValueSchemas['explorationResult.retentionDays'],
       ...settingMetaShape,
     })
     .strict(),
@@ -279,6 +324,48 @@ export const SystemSettingItemSchema = z.discriminatedUnion('key', [
     .object({
       key: z.literal('agent.cancelGraceMs'),
       value: SystemSettingValueSchemas['agent.cancelGraceMs'],
+      ...settingMetaShape,
+    })
+    .strict(),
+  z
+    .object({
+      key: z.literal('exploration.maxModelRows'),
+      value: SystemSettingValueSchemas['exploration.maxModelRows'],
+      ...settingMetaShape,
+    })
+    .strict(),
+  z
+    .object({
+      key: z.literal('exploration.maxModelBytes'),
+      value: SystemSettingValueSchemas['exploration.maxModelBytes'],
+      ...settingMetaShape,
+    })
+    .strict(),
+  z
+    .object({
+      key: z.literal('exploration.maxModelCellChars'),
+      value: SystemSettingValueSchemas['exploration.maxModelCellChars'],
+      ...settingMetaShape,
+    })
+    .strict(),
+  z
+    .object({
+      key: z.literal('exploration.exportMaxRows'),
+      value: SystemSettingValueSchemas['exploration.exportMaxRows'],
+      ...settingMetaShape,
+    })
+    .strict(),
+  z
+    .object({
+      key: z.literal('exploration.exportMaxBytes'),
+      value: SystemSettingValueSchemas['exploration.exportMaxBytes'],
+      ...settingMetaShape,
+    })
+    .strict(),
+  z
+    .object({
+      key: z.literal('exploration.exportRateLimitPerUserPerMinute'),
+      value: SystemSettingValueSchemas['exploration.exportRateLimitPerUserPerMinute'],
       ...settingMetaShape,
     })
     .strict(),
@@ -351,6 +438,13 @@ export const UpdateSystemSettingItemSchema = z.discriminatedUnion('key', [
     .strict(),
   z
     .object({
+      key: z.literal('explorationResult.retentionDays'),
+      value: SystemSettingValueSchemas['explorationResult.retentionDays'],
+      version: z.number().int().min(1),
+    })
+    .strict(),
+  z
+    .object({
       key: z.literal('model.defaultModelId'),
       value: SystemSettingValueSchemas['model.defaultModelId'],
       version: z.number().int().min(1),
@@ -437,6 +531,48 @@ export const UpdateSystemSettingItemSchema = z.discriminatedUnion('key', [
     .object({
       key: z.literal('agent.cancelGraceMs'),
       value: SystemSettingValueSchemas['agent.cancelGraceMs'],
+      version: z.number().int().min(1),
+    })
+    .strict(),
+  z
+    .object({
+      key: z.literal('exploration.maxModelRows'),
+      value: SystemSettingValueSchemas['exploration.maxModelRows'],
+      version: z.number().int().min(1),
+    })
+    .strict(),
+  z
+    .object({
+      key: z.literal('exploration.maxModelBytes'),
+      value: SystemSettingValueSchemas['exploration.maxModelBytes'],
+      version: z.number().int().min(1),
+    })
+    .strict(),
+  z
+    .object({
+      key: z.literal('exploration.maxModelCellChars'),
+      value: SystemSettingValueSchemas['exploration.maxModelCellChars'],
+      version: z.number().int().min(1),
+    })
+    .strict(),
+  z
+    .object({
+      key: z.literal('exploration.exportMaxRows'),
+      value: SystemSettingValueSchemas['exploration.exportMaxRows'],
+      version: z.number().int().min(1),
+    })
+    .strict(),
+  z
+    .object({
+      key: z.literal('exploration.exportMaxBytes'),
+      value: SystemSettingValueSchemas['exploration.exportMaxBytes'],
+      version: z.number().int().min(1),
+    })
+    .strict(),
+  z
+    .object({
+      key: z.literal('exploration.exportRateLimitPerUserPerMinute'),
+      value: SystemSettingValueSchemas['exploration.exportRateLimitPerUserPerMinute'],
       version: z.number().int().min(1),
     })
     .strict(),
@@ -593,6 +729,9 @@ export const DataRetentionPurgeResponseSchema = z
     deletedModelUsage: z.number().int().min(0),
     rateBucketCutoff: z.string().datetime({ offset: true }),
     deletedRateBuckets: z.number().int().min(0),
+    explorationResultRetentionDays: z.number().int().min(1).max(90).optional(),
+    explorationResultCutoff: z.string().datetime({ offset: true }).optional(),
+    purgedExplorationResults: z.number().int().min(0).optional(),
   })
   .strict();
 export type DataRetentionPurgeResponse = z.infer<typeof DataRetentionPurgeResponseSchema>;

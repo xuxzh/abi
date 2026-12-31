@@ -50,8 +50,33 @@ export interface SkillResolutionResult {
 
 const SLASH_COMMAND_PATTERN = /^\/([a-z0-9]+(?:-[a-z0-9]+)*)(?:\s+([\s\S]*))?$/;
 
-const AUTO_STRUCTURED_ANSWER_PATTERN =
-  /(?:step[- ]by[- ]step|pros\s+and\s+cons|compare\b|comparison\b|breakdown\b|trade[- ]?offs?\b|方案比较|对比分析|问题拆解|分步拆解|结构化回答|结构化分析)/i;
+interface AutoMatchRule {
+  readonly skillId: string;
+  readonly pattern: RegExp;
+}
+
+const AUTO_MATCH_RULES: readonly AutoMatchRule[] = [
+  {
+    skillId: 'data-discovery',
+    pattern:
+      /(?:data[- ]discovery|schema\b|catalog\b|table\s+grain|metric\s+definition|semantic\s+catalog|数据发现|数据目录|表结构|字段说明|指标口径|语义目录)/i,
+  },
+  {
+    skillId: 'sql-development',
+    pattern:
+      /(?:sql[- ]development|\bwrite\s+(?:a\s+)?sql\b|\bgenerate\s+sql\b|\bsql\s+query\b|\bjoin\b|\bcte\b|写.*sql|生成.*sql|sql\s*开发|查询优化|编写.*查询)/i,
+  },
+  {
+    skillId: 'trend-analysis',
+    pattern:
+      /(?:trend[- ]analysis|\btrend\b|\bmom\b|\byoy\b|period[- ]over[- ]period|growth\s+rate|inflection|趋势分析|趋势|同比|环比|拐点|波动)/i,
+  },
+  {
+    skillId: 'structured-answer',
+    pattern:
+      /(?:step[- ]by[- ]step|pros\s+and\s+cons|compare\b|comparison\b|breakdown\b|trade[- ]?offs?\b|方案比较|对比分析|问题拆解|分步拆解|结构化回答|结构化分析)/i,
+  },
+];
 
 function computeSha256Hex(buffer: Buffer): string {
   return createHash('sha256').update(buffer).digest('hex');
@@ -210,7 +235,7 @@ export class SkillCatalogService implements OnModuleInit {
 
   /**
    * Resolves at most one skill for a new task submission.
-   * Precedence: explicit `skillId` > `/structured-answer` slash prefix > deterministic auto-match.
+   * Precedence: explicit `skillId` > `/<skill-id>` slash prefix > deterministic auto-match.
    * Explicitly requesting a missing, invalid, or integrity-failed skill throws.
    * Plain chat without a selected skill continues working even if a skill failed validation.
    */
@@ -219,8 +244,11 @@ export class SkillCatalogService implements OnModuleInit {
     readonly explicitSkillId: string | null | undefined;
   }): SkillResolutionResult {
     const slashMatch = SLASH_COMMAND_PATTERN.exec(input.content.trimStart());
-    const slashSkillId =
-      slashMatch && slashMatch[1] === 'structured-answer' ? slashMatch[1] : null;
+    const slashCandidate = slashMatch?.[1] ?? null;
+    const isKnownSlashSkill =
+      slashCandidate !== null &&
+      (this.validSkills.has(slashCandidate) || this.invalidSkills.has(slashCandidate));
+    const slashSkillId = isKnownSlashSkill ? slashCandidate : null;
     const strippedSlashContent =
       slashSkillId && slashMatch
         ? (slashMatch[2] ?? '').trim() || input.content
@@ -241,7 +269,7 @@ export class SkillCatalogService implements OnModuleInit {
       };
     }
 
-    // 2. Explicit `/structured-answer` slash command wins over auto-selection.
+    // 2. Explicit `/<skill-id>` slash command wins over auto-selection and fails closed if tampered.
     if (slashSkillId) {
       const entry = this.requireValidSkill(slashSkillId);
       return {
@@ -265,21 +293,20 @@ export class SkillCatalogService implements OnModuleInit {
     }
 
     // 4. Deterministic auto-match (at most 1 skill, only if valid and loaded).
-    if (
-      this.validSkills.has('structured-answer') &&
-      AUTO_STRUCTURED_ANSWER_PATTERN.test(input.content)
-    ) {
-      const entry = this.validSkills.get('structured-answer')!;
-      return {
-        pinned: {
-          id: entry.metadata.id,
-          version: entry.metadata.version,
-          sha256: entry.metadata.sha256,
-          entry: entry.entry,
-          selectionSource: 'auto_match',
-        },
-        effectiveContent: input.content,
-      };
+    for (const rule of AUTO_MATCH_RULES) {
+      const entry = this.validSkills.get(rule.skillId);
+      if (entry && rule.pattern.test(input.content)) {
+        return {
+          pinned: {
+            id: entry.metadata.id,
+            version: entry.metadata.version,
+            sha256: entry.metadata.sha256,
+            entry: entry.entry,
+            selectionSource: 'auto_match',
+          },
+          effectiveContent: input.content,
+        };
+      }
     }
 
     return {
