@@ -70,6 +70,32 @@ _Avoid_: Data Dictionary, Metric Engine, Semantic Layer
 受控只读探索查询在服务端有界保存的结果快照及其声明式呈现绑定（指标卡、表格、图表与披露信息）；历史重读、模型上下文引用与导出均实时复核权限与范围。
 _Avoid_: Query Cache, Saved Dataset, Report Snapshot
 
+## Pages & Sandbox
+
+**Page**:
+独立持久化、具备自身身份与生命周期的 AI 原生交互分析页面，拥有单一所有者与独立的 **Resource Grant** 访问资格。其创建来源 **Conversation** 被删除后，页面本身与修订历史仍完整保留，并可在新会话中续改。
+_Avoid_: Report, Board, Saved Dashboard
+
+**Page Workspace**:
+承载某一 **Page** 当前可继续编辑的源文件、**Query Binding** 与编译检查状态的草稿工作环境；同一时刻可由一个 **Conversation** 聚焦编辑，并发写入通过草稿版本防覆盖保护。
+_Avoid_: Project Repo, Report Designer, Draft Tab
+
+**Page Revision**:
+对某一 **Page** 的源码、**Query Binding** 与编译校验结果生成的不可变版本快照；发布只指向已通过检查的修订，恢复历史会前向生成新修订而不抹除既有记录。
+_Avoid_: Version Branch, Report Artifact, Overwritable Draft
+
+**Query Binding**:
+随 **Page Revision** 一同版本化保存的命名参数化只读查询定义，明确目标 **Data Source**、参数约束与结果上限；运行期仅接受绑定标识与受校验参数，不向浏览器开放任意 SQL 提交。
+_Avoid_: Dataset, API Source, Raw SQL Prop
+
+**Sandbox**:
+与主站身份及凭据完全隔离的页面运行环境，仅在受限通信协议下渲染已编译页面并代为请求获准的 **Query Binding**；不可用时严格拒绝执行，不得回退到主站上下文。
+_Avoid_: Iframe Preview, Main-App Renderer, Eval Runner
+
+**Page Disclosure**:
+挂接在 **Data Source** 上、允许其 **Approved Scope** 内获准数据通过已发布 **Page** 向不具备源库直接查询资格的查看者披露的独立源方授权边界，独立于面向模型的 **Egress Policy** 与页面 **Resource Grant**。
+_Avoid_: Public Access, Anonymous Share, Bypass Grant
+
 ## Conversations & Tasks
 
 **Conversation**:
